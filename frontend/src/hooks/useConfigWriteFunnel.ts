@@ -299,6 +299,19 @@ export interface ConfigWriteFunnel {
    * funnel always provides it.
    */
   subscribe?: (listener: () => void) => () => void;
+  /**
+   * Issue #783: mark a write as imminent before it is queued. A target
+   * change fetches columns and defaults before it enqueues its replace;
+   * the funnel is idle then, yet a preset load or undo started in that
+   * window is overwritten by the replace. While any hold is open
+   * `isHeld()` is true and `subscribe` listeners run on the change. The
+   * returned release is idempotent. A hold is not a flush: `isFlushing()`
+   * is unchanged. Optional so hand-written test stubs need not implement
+   * it; the real funnel always provides it.
+   */
+  holdPending?: () => () => void;
+  /** True while at least one `holdPending` hold is open. */
+  isHeld?: () => boolean;
 }
 
 export function useConfigWriteFunnel(
@@ -422,6 +435,20 @@ export function useConfigWriteFunnel(
     [],
   );
 
+  const holdsRef = useRef(0);
+  const isHeld = useCallback(() => holdsRef.current > 0, []);
+  const holdPending = useCallback(() => {
+    holdsRef.current += 1;
+    notifyPending();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      holdsRef.current -= 1;
+      notifyPending();
+    };
+  }, [notifyPending]);
+
   const subscribe = useCallback((listener: () => void) => {
     listenersRef.current.add(listener);
     return () => {
@@ -453,7 +480,9 @@ export function useConfigWriteFunnel(
       enqueueWrite,
       isFlushing,
       subscribe,
+      holdPending,
+      isHeld,
     }),
-    [enqueueWrite, isFlushing, subscribe],
+    [enqueueWrite, isFlushing, subscribe, holdPending, isHeld],
   );
 }

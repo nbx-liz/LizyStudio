@@ -108,6 +108,10 @@ export function useTargetSelection({
       if (inFlightRef.current || writeFunnel?.isFlushing()) return;
       inFlightRef.current = true;
       setSelecting(true);
+      // Issue #783: keep preset load and undo / redo refused from the pick
+      // until the write committed or failed, including the fetches that
+      // run before the write is queued.
+      const releaseHold = writeFunnel?.holdPending?.();
       // The selection the server holds before this change, restored when
       // the server refuses the target-select write (P-0110). The restored
       // selection's sync key is recorded too: the sync effect had already
@@ -226,6 +230,7 @@ export function useTargetSelection({
       } catch (err) {
         toast.error(`Column detection failed: ${getErrorMessage(err)}`);
       } finally {
+        releaseHold?.();
         inFlightRef.current = false;
         setSelecting(false);
         setSyncSuppressed(false);

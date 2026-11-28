@@ -469,6 +469,119 @@ describe("useTargetSelection", () => {
       expect(mocks.toastError).toHaveBeenCalledTimes(0);
     });
 
+    // Issue #783: the funnel does not flush while the column / defaults
+    // fetches run, so the change holds the funnel's pending state from the
+    // pick until its write has committed or failed.
+    describe("holds the funnel pending for the whole change (Issue #783)", () => {
+      function renderHeld(write: () => Promise<WriteResult>) {
+        const release = vi.fn();
+        const holdPending = vi.fn(() => release);
+        const enqueueWrite = vi.fn(write);
+        const { result } = renderHook(
+          () =>
+            useTargetSelection({
+              target: "old_target",
+              columns: PRIOR_COLUMNS,
+              overrides: PRIOR_OVERRIDES,
+              task: "regression",
+              cv: PRIOR_CV,
+              blocked: INITIAL_BLOCKED_STATE,
+              dataPath: "/data/x.csv",
+              uiSchema: undefined,
+              setSyncSuppressed: fn(),
+              setTarget: fn(),
+              setTask: fn(),
+              setCv: fn(),
+              setBlocked: fn(),
+              setColumns: fn(),
+              setOverrides: fn(),
+              preseedSyncKey: fn(),
+              onDataChanged: fn(),
+              onTaskChanged: fn(),
+              writeFunnel: {
+                enqueueWrite,
+                isFlushing: () => false,
+                holdPending,
+              },
+            }),
+          { wrapper: createWrapper() },
+        );
+        return { hook: result, holdPending, release };
+      }
+
+      const OK: WriteResult = {
+        ok: true,
+        saved: { config: {}, validation_errors: [] },
+      };
+
+      it("holds while the write is pending and releases once it committed", async () => {
+        let settle: (r: WriteResult) => void = () => {};
+        const { hook, holdPending, release } = renderHeld(
+          () =>
+            new Promise<WriteResult>((resolve) => {
+              settle = resolve;
+            }),
+        );
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        expect(holdPending).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(0);
+        await act(async () => {
+          settle(OK);
+          await change;
+        });
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("holds before the write is queued, while the fetches run", async () => {
+        let resolveColumns: (c: ColumnsResponse) => void = () => {};
+        mocks.fetchColumns.mockReturnValue(
+          new Promise<ColumnsResponse>((resolve) => {
+            resolveColumns = resolve;
+          }),
+        );
+        const { hook, holdPending, release } = renderHeld(async () => OK);
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        expect(holdPending).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(0);
+        await act(async () => {
+          resolveColumns(COLS_OK);
+          await change;
+        });
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("releases when the write is refused", async () => {
+        const { hook, holdPending, release } = renderHeld(async () => ({
+          ok: false,
+          error: "rejected",
+          details: validationProblem(),
+        }));
+        await act(async () => {
+          await hook.current.handleTargetChange("a");
+        });
+        expect(holdPending).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("releases when a fetch fails", async () => {
+        mocks.fetchColumns.mockRejectedValue(new Error("column load failed"));
+        const { hook, holdPending, release } = renderHeld(async () => OK);
+        await act(async () => {
+          await hook.current.handleTargetChange("a");
+        });
+        expect(holdPending).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it("ignores a second change while the first is still in progress", async () => {
       let settle: (r: WriteResult) => void = () => {};
       const { hook, enqueueWrite, deps } = renderWithFunnel(
