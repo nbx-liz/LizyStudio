@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from lizystudio.api import workspace as ws_api
 from lizystudio.services import subprocess_runner, training
+from lizystudio.services._child_barrier import _MAX_WAIT as _BARRIER_MAX_WAIT
 from lizystudio.services._child_barrier import ENV_VAR
 from tests.regression.p0119_harness import (
     CHILD_WAIT,
@@ -222,8 +223,14 @@ def test_697_window2_interrupt_at_child_core_entry_ends_cancelled(
     cenv.barrier.arm("core_entry")
     assert cenv.post(f"/api/jobs/{job_id}/unpause").status_code == 200
     cenv.barrier.wait_reached("core_entry")
+    started = time.monotonic()
     assert cenv.post(f"/api/jobs/{job_id}/cancel").status_code == 200
-    cenv.join()
+    # The child is already running, so only the cancel can end it. Bound the
+    # join well below the barrier's own timeout: a child that outlives it
+    # would end through that timeout, not through the cancel (#786).
+    join_worker(cenv.client, _BARRIER_MAX_WAIT / 2)
+    elapsed = time.monotonic() - started
+    assert elapsed < _BARRIER_MAX_WAIT / 2, f"cancel took {elapsed:.1f}s"
     cenv.barrier.release("core_entry")
     assert cenv.children[-1].returncode != 0
     assert cenv.status(job_id) == "cancelled"

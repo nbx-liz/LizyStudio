@@ -70,4 +70,4 @@ def test_exit_raises_when_a_child_survives(
             proc.wait(10)
         for thread in live_job_threads(baseline):
             thread.join(15)
-    assert live_job_threads(baseline) == []
+        assert live_job_threads(baseline) == []
