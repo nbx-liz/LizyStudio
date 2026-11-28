@@ -421,6 +421,55 @@ describe("useConfigSync", () => {
       // No setQueryData on failure — cache must remain untouched.
       expect(queryClient.getQueryData(queryKeys.config())).toBeUndefined();
     });
+
+    // P-0124 (INV-W2): the no-funnel branch caches the answered view.
+    it("caches the answered view, not the merged body (P-0124)", async () => {
+      const view = {
+        ...baseConfig,
+        tuning: { optuna: { params: { n_trials: 7 } } },
+      };
+      mocks.updateConfig.mockResolvedValue({
+        config: view,
+        validation_errors: [],
+      });
+      const { queryClient, wrapper } = testWrapper;
+      renderHook(() => useConfigSync(defaultParams()), { wrapper });
+
+      await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(queryClient.getQueryData(queryKeys.config())).toEqual(view),
+      );
+      const [payload] = mocks.updateConfig.mock.calls[0];
+      expect(payload).not.toEqual(view);
+    });
+
+    // P-0124 change 2: a malformed 2xx keeps develop's behaviour on this
+    // branch (cache the sent body) and logs once. String and array
+    // `config` values are rejected, not cached.
+    it.each([
+      ["no config", {}],
+      ["string config", { config: "x", validation_errors: [] }],
+      ["array config", { config: [1], validation_errors: [] }],
+    ])(
+      "a malformed 2xx (%s) caches the sent body and logs once",
+      async (_l, answer) => {
+        const errorSpy = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        mocks.updateConfig.mockResolvedValue(answer);
+        const onDataChanged = vi.fn();
+        const { queryClient, wrapper } = testWrapper;
+        renderHook(() => useConfigSync(defaultParams({ onDataChanged })), {
+          wrapper,
+        });
+
+        await waitFor(() => expect(onDataChanged).toHaveBeenCalledTimes(1));
+        const [payload] = mocks.updateConfig.mock.calls[0];
+        expect(queryClient.getQueryData(queryKeys.config())).toEqual(payload);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        errorSpy.mockRestore();
+      },
+    );
   });
 
   // -------------------------------------------------------------------------

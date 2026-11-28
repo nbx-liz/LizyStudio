@@ -808,4 +808,93 @@ describe("useTargetSelection", () => {
       expect(deps.onDataChanged).toHaveBeenCalledTimes(1);
     });
   });
+
+  // P-0124 (INV-W2): the no-funnel branch caches the answered view; a
+  // malformed 2xx keeps develop's behaviour (cache the sent body) and logs
+  // once. String and array `config` values are rejected.
+  describe("no-funnel cache write (P-0124)", () => {
+    const DEFAULTS = {
+      config_version: 1,
+      task: "binary",
+      data: {},
+      features: {},
+      split: { method: "kfold", n_splits: 5 },
+      model: { name: "lgbm", params: {} },
+    };
+
+    function renderLegacy(answer: unknown) {
+      mocks.fetchColumns.mockResolvedValue(COLS_OK);
+      mocks.fetchConfigDefaults.mockResolvedValue(DEFAULTS);
+      const putConfig = vi.fn(async (_body: Record<string, unknown>) => answer);
+      const setQueryData = vi.fn((_config: Record<string, unknown>) => {});
+      const { result } = renderHook(
+        () =>
+          useTargetSelection({
+            target: null,
+            columns: [],
+            overrides: {},
+            task: null,
+            cv: INITIAL_CV_STATE,
+            blocked: INITIAL_BLOCKED_STATE,
+            dataPath: "/data/x.csv",
+            setTarget: fn(),
+            setTask: fn(),
+            setCv: fn(),
+            setBlocked: fn(),
+            setColumns: fn(),
+            setOverrides: fn(),
+            setSyncSuppressed: fn(),
+            preseedSyncKey: fn(),
+            onDataChanged: fn(),
+            onTaskChanged: fn(),
+            writeFunnel: null,
+            legacyUpdateConfig: { putConfig, setQueryData },
+          }),
+        { wrapper: createWrapper() },
+      );
+      return { result, putConfig, setQueryData };
+    }
+
+    it("caches the answered view, not the merged body", async () => {
+      const view = {
+        ...DEFAULTS,
+        tuning: { optuna: { params: { n_trials: 7 } } },
+      };
+      const { result, putConfig, setQueryData } = renderLegacy({
+        config: view,
+        validation_errors: [],
+      });
+      await act(async () => {
+        await result.current.handleTargetChange("a");
+      });
+      expect(putConfig).toHaveBeenCalledTimes(1);
+      expect(putConfig.mock.calls[0][0]).not.toEqual(view);
+      expect(setQueryData).toHaveBeenCalledTimes(1);
+      expect(setQueryData.mock.calls[0][0]).toEqual(view);
+    });
+
+    it.each([
+      ["no config", {}],
+      ["string config", { config: "x", validation_errors: [] }],
+      ["array config", { config: [1], validation_errors: [] }],
+    ])(
+      "a malformed 2xx (%s) caches the sent body and logs once",
+      async (_l, answer) => {
+        const errorSpy = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        const { result, putConfig, setQueryData } = renderLegacy(answer);
+        await act(async () => {
+          await result.current.handleTargetChange("a");
+        });
+        expect(putConfig).toHaveBeenCalledTimes(1);
+        expect(setQueryData).toHaveBeenCalledTimes(1);
+        expect(setQueryData.mock.calls[0][0]).toEqual(
+          putConfig.mock.calls[0][0],
+        );
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        errorSpy.mockRestore();
+      },
+    );
+  });
 });
