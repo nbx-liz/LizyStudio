@@ -18,6 +18,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
+import type { ConfigUpdateResponse } from "@/api/types";
 import { renderWithRealFunnel } from "@/test/realFunnelHarness";
 import { useModelPanelData } from "./useModelPanelData";
 
@@ -45,8 +46,9 @@ function viewOf(body: Config, tuning: unknown): Config {
   return tuning === undefined ? rest : { ...rest, tuning };
 }
 
-function answer(config: unknown) {
-  return { config, validation_errors: [] };
+// The stub answers are typed as the real response; malformed ones are cast.
+function answer(config: unknown): ConfigUpdateResponse {
+  return { config, validation_errors: [] } as ConfigUpdateResponse;
 }
 
 const OVERRIDES_TUNING = { optuna: { params: { n_trials: 7 } } };
