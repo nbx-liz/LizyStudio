@@ -55,12 +55,13 @@ class Gate:
         self._once = once
         self._lock = threading.Lock()
         self.calls = 0
-        if _TEARDOWN.active:
-            # Created during teardown: never blocks and is never registered.
-            self.release.set()
-        else:
-            # Last, so a teardown snapshot never sees a half-built gate.
-            _GATES.append(self)
+        with _REGISTRY_LOCK:
+            if _TEARDOWN.active:
+                # Created during teardown: never blocks, never registered.
+                self.release.set()
+            else:
+                # Last, so a teardown snapshot never sees a half-built gate.
+                _GATES.append(self)
 
     def hold(self) -> None:
         with self._lock:
@@ -433,6 +434,8 @@ class Env:
 
 
 _GATES: list[Gate] = []
+# Guards _GATES and _TEARDOWN.active; never held across a join or a wait.
+_REGISTRY_LOCK = threading.Lock()
 
 
 class _Teardown:
@@ -445,14 +448,15 @@ _TEARDOWN = _Teardown()
 _POOL_THREAD_PREFIXES = ("AnyIO", "asyncio-portal", "ThreadPoolExecutor")
 
 
-def release_gates(since: int = 0) -> None:
-    """Release every gate created after index *since* (teardown, any outcome),
+def release_gates(snapshot: list[Gate]) -> None:
+    """Release the gates of a registry *snapshot* (teardown, any outcome),
     then forget them so gates do not accumulate across tests."""
-    for gate in list(_GATES[since:]):
+    for gate in snapshot:
         gate.release.set()
-        # Gate defines no __eq__, so remove() is by identity; a gate a worker
-        # registered meanwhile stays registered for the next release.
-        _GATES.remove(gate)
+        with _REGISTRY_LOCK:
+            # Gate defines no __eq__, so remove() is by identity; a gate
+            # registered meanwhile stays registered for the next release.
+            _GATES.remove(gate)
 
 
 def live_job_threads(baseline: set[threading.Thread]) -> list[threading.Thread]:
@@ -504,9 +508,11 @@ def reap(
     launched while the workers wound down is caught. Returns the counts still
     alive as ``(processes, threads)``. A ``Gate`` created while it runs starts
     released and is not registered."""
-    _TEARDOWN.active = True
+    with _REGISTRY_LOCK:
+        _TEARDOWN.active = True
+        snapshot = list(_GATES[gate_mark:])
     try:
-        release_gates(gate_mark)
+        release_gates(snapshot)
         # A worker waiting on a live child cannot finish before the child is
         # stopped, so the first join is short; the second has the full
         # allowance.
@@ -515,7 +521,8 @@ def reap(
         _join_workers(baseline, _REAP_WAIT)
         _stop_children(children)
     finally:
-        _TEARDOWN.active = False
+        with _REGISTRY_LOCK:
+            _TEARDOWN.active = False
     return (
         sum(proc.poll() is None for proc in children),
         len(live_job_threads(baseline)),
