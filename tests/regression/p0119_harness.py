@@ -50,12 +50,17 @@ class Gate:
 
     def __init__(self, *, once: bool = True, timeout: float = WAIT) -> None:
         self.timeout = timeout
-        _GATES.append(self)
         self.reached = threading.Event()
         self.release = threading.Event()
         self._once = once
         self._lock = threading.Lock()
         self.calls = 0
+        if _TEARDOWN.active:
+            # Created during teardown: never blocks and is never registered.
+            self.release.set()
+        else:
+            # Last, so a teardown snapshot never sees a half-built gate.
+            _GATES.append(self)
 
     def hold(self) -> None:
         with self._lock:
@@ -428,6 +433,15 @@ class Env:
 
 
 _GATES: list[Gate] = []
+
+
+class _Teardown:
+    """True from the start of a reap until it ends (see :func:`reap`)."""
+
+    active = False
+
+
+_TEARDOWN = _Teardown()
 _POOL_THREAD_PREFIXES = ("AnyIO", "asyncio-portal", "ThreadPoolExecutor")
 
 
@@ -488,14 +502,20 @@ def reap(
     """Teardown for any exit path. Release the held gates, join the worker
     threads, stop the recorded children, join again and stop again, so a child
     launched while the workers wound down is caught. Returns the counts still
-    alive as ``(processes, threads)``."""
-    release_gates(gate_mark)
-    # A worker still waiting on a live child cannot finish before the child is
-    # stopped, so the first join is short; the second has the full allowance.
-    _join_workers(baseline, 3.0)
-    _stop_children(children)
-    _join_workers(baseline, _REAP_WAIT)
-    _stop_children(children)
+    alive as ``(processes, threads)``. A ``Gate`` created while it runs starts
+    released and is not registered."""
+    _TEARDOWN.active = True
+    try:
+        release_gates(gate_mark)
+        # A worker waiting on a live child cannot finish before the child is
+        # stopped, so the first join is short; the second has the full
+        # allowance.
+        _join_workers(baseline, 3.0)
+        _stop_children(children)
+        _join_workers(baseline, _REAP_WAIT)
+        _stop_children(children)
+    finally:
+        _TEARDOWN.active = False
     return (
         sum(proc.poll() is None for proc in children),
         len(live_job_threads(baseline)),
