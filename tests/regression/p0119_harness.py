@@ -434,9 +434,11 @@ _POOL_THREAD_PREFIXES = ("AnyIO", "asyncio-portal", "ThreadPoolExecutor")
 def release_gates(since: int = 0) -> None:
     """Release every gate created after index *since* (teardown, any outcome),
     then forget them so gates do not accumulate across tests."""
-    for gate in _GATES[since:]:
+    for gate in list(_GATES[since:]):
         gate.release.set()
-    del _GATES[since:]
+        # Gate defines no __eq__, so remove() is by identity; a gate a worker
+        # registered meanwhile stays registered for the next release.
+        _GATES.remove(gate)
 
 
 def live_job_threads(baseline: set[threading.Thread]) -> list[threading.Thread]:
