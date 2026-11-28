@@ -73,6 +73,14 @@ test.describe("A refused import is not cleared by an older validation (Issue #78
     });
 
     const saved = page.waitForResponse(IS_CONFIG_PUT_WITHOUT_F1);
+    // The released validation must succeed with no errors: the stale result
+    // that would re-enable Fit.
+    const validated = page.waitForResponse(async (res) => {
+      if (!res.url().endsWith("/api/workspace/config/validate")) return false;
+      if (res.status() !== 200) return false;
+      const body = await res.json();
+      return Array.isArray(body.errors) && body.errors.length === 0;
+    });
     expect(await fastClick(chip(page, "f1"))).toBe(true);
     await saved;
     await started; // the validation request is now in flight
@@ -83,7 +91,14 @@ test.describe("A refused import is not cleared by an older validation (Issue #78
 
     // Let the stale validation (valid config, no errors) come back.
     openGate();
-    await page.waitForTimeout(1000);
+    await validated;
+    // Let the app process the response before looking at Fit.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => setTimeout(resolve, 0)),
+        ),
+    );
     await expect(fit).toBeDisabled();
   });
 
@@ -100,11 +115,13 @@ test.describe("A refused import is not cleared by an older validation (Issue #78
 
     const saved = page.waitForResponse(IS_CONFIG_PUT_WITHOUT_F1);
     expect(await fastClick(chip(page, "f1"))).toBe(true);
+    // The edit is saved, and its debounced validation armed, before the
+    // import starts.
+    await saved;
     await importRefusedConfig(page, bad);
 
     await expect(page.getByText(/Import failed/)).toBeVisible();
     await expect(fit).toBeDisabled();
-    await saved; // the edit itself was saved
 
     // Past the 500 ms debounce plus the validation round trip.
     await page.waitForTimeout(2500);

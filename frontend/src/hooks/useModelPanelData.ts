@@ -134,17 +134,33 @@ export function useModelPanelData({
   // in-flight validation of an older edit cannot overwrite a refusal.
   const validationGen = useRef(0);
   // A writer (edit, import, undo, redo) takes its generation when its
-  // request STARTS and cancels any pending validation. Its response may
-  // publish errors or schedule a validation only while that generation is
-  // still the newest, so neither an older response arriving late nor a
-  // refusal arriving after a newer save can overwrite the newer outcome.
+  // request STARTS. Its response may publish errors or schedule a
+  // validation only while that generation is still the newest, so neither
+  // an older response arriving late nor a refusal arriving after a newer
+  // save can overwrite the newer outcome. Publishing also cancels any
+  // pending debounced validation. A writer whose outcome is toast-only
+  // (lock, generic failure, malformed upload) publishes nothing, so it
+  // releases its generation and an older writer stays eligible.
   const startWriter = useCallback((): number => {
-    clearTimeout(validateTimer.current);
     validationGen.current += 1;
     return validationGen.current;
   }, []);
   const isNewestWriter = useCallback(
     (generation: number) => generation === validationGen.current,
+    [],
+  );
+  const releaseWriter = useCallback((generation: number) => {
+    if (validationGen.current === generation) {
+      validationGen.current = generation - 1;
+    }
+  }, []);
+  const publishErrors = useCallback(
+    (generation: number, next: ConfigError[]): boolean => {
+      if (validationGen.current !== generation) return false;
+      clearTimeout(validateTimer.current);
+      setErrors(next);
+      return true;
+    },
     [],
   );
   useEffect(() => {
@@ -182,13 +198,14 @@ export function useModelPanelData({
         // controls already explain the lock) and re-fetch so the form
         // resyncs to the locked-in config.
         if (isWorkspaceLocked(err)) {
+          releaseWriter(generation);
           toast.info("Config is locked while a job is running");
           queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           return;
         }
         const validationErrors = getValidationErrors(err);
         if (validationErrors !== null) {
-          if (isNewestWriter(generation)) setErrors(validationErrors);
+          publishErrors(generation, validationErrors);
           toast.error(
             `Config not saved: ${summarizeValidationErrors(validationErrors)}`,
           );
@@ -197,6 +214,7 @@ export function useModelPanelData({
           queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           return;
         }
+        releaseWriter(generation);
         toast.error("Failed to update config");
       };
       try {
@@ -209,6 +227,7 @@ export function useModelPanelData({
           if (!result.ok) {
             // An aborted write means the funnel tore down: not a refusal.
             if (result.error !== "aborted") rejectWrite(result.details);
+            else releaseWriter(generation);
             return false;
           }
         } else {
@@ -222,9 +241,8 @@ export function useModelPanelData({
       history.push(newConfig);
       // A newer writer started while this save was in flight: its outcome
       // owns the errors state and the validation schedule.
-      if (!isNewestWriter(generation)) return true;
       // Successful save clears any prior rejection errors.
-      setErrors([]);
+      if (!publishErrors(generation, [])) return true;
 
       validateTimer.current = setTimeout(async () => {
         try {
@@ -245,6 +263,8 @@ export function useModelPanelData({
       writeFunnel,
       startWriter,
       isNewestWriter,
+      releaseWriter,
+      publishErrors,
     ],
   );
 
@@ -258,7 +278,7 @@ export function useModelPanelData({
       const generation = startWriter();
       try {
         const result = await uploadConfig(file);
-        if (isNewestWriter(generation)) setErrors(result.validation_errors);
+        publishErrors(generation, result.validation_errors);
         queryClient.invalidateQueries({ queryKey: queryKeys.config() });
         toast.success("Config imported");
       } catch (err) {
@@ -267,16 +287,19 @@ export function useModelPanelData({
         const validationErrors = getValidationErrors(err);
         if (validationErrors !== null) {
           // A refusal that arrives after a newer save must not disable Fit.
-          if (isNewestWriter(generation)) setErrors(validationErrors);
+          publishErrors(generation, validationErrors);
           toast.error(
             `Import failed: ${summarizeValidationErrors(validationErrors)}`,
           );
           return;
         }
+        // Toast-only failure (e.g. a malformed upload): it publishes no
+        // errors, so it must not keep an older edit's outcome out.
+        releaseWriter(generation);
         toast.error(`Import failed: ${getErrorMessage(err)}`);
       }
     },
-    [queryClient, startWriter, isNewestWriter],
+    [queryClient, startWriter, publishErrors, releaseWriter],
   );
 
   // P-0092 Q-1 Phase 4: undo/redo route through the funnel when one is
@@ -325,20 +348,22 @@ export function useModelPanelData({
   const reportHistoryFailure = useCallback(
     (label: "Undo" | "Redo", err: unknown, generation: number) => {
       if (isWorkspaceLocked(err)) {
+        releaseWriter(generation);
         toast.info("Config is locked while a job is running");
         return;
       }
       const validationErrors = getValidationErrors(err);
       if (validationErrors !== null) {
-        if (isNewestWriter(generation)) setErrors(validationErrors);
+        publishErrors(generation, validationErrors);
         toast.error(
           `${label} failed: ${summarizeValidationErrors(validationErrors)}`,
         );
         return;
       }
+      releaseWriter(generation);
       toast.error(`${label} failed`);
     },
-    [isNewestWriter],
+    [publishErrors, releaseWriter],
   );
 
   // P-0110: the cursor moves only after the backend accepted the PUT, so
@@ -367,7 +392,7 @@ export function useModelPanelData({
     // Owner ruling (PR #781 delta check): only clear the entries a refused
     // undo / redo stored, and start no validation of its own. The writer
     // generation taken above already cancelled an older edit's validation.
-    if (isNewestWriter(generation)) setErrors([]);
+    publishErrors(generation, []);
     toast.info("Config undone");
   }, [
     history,
@@ -376,7 +401,7 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     startWriter,
-    isNewestWriter,
+    publishErrors,
   ]);
 
   const handleRedo = useCallback(async () => {
@@ -397,7 +422,7 @@ export function useModelPanelData({
       queryClient.setQueryData(queryKeys.config(), next);
     }
     // Same as undo: clear the refusal errors, start no validation.
-    if (isNewestWriter(generation)) setErrors([]);
+    publishErrors(generation, []);
     toast.info("Config redone");
   }, [
     history,
@@ -406,7 +431,7 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     startWriter,
-    isNewestWriter,
+    publishErrors,
   ]);
 
   // --------------------------------------------------------------------

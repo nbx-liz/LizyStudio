@@ -949,6 +949,67 @@ describe("useModelPanelData", () => {
       expect(result.current.fitEnabled).toBe(false);
     });
 
+    it("a toast-only malformed upload does not keep an outstanding edit's outcome out", async () => {
+      const result = await mount();
+      // A 422 is displayed.
+      vi.mocked(uploadConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      await act(async () => {
+        await result.current.handleImport(file());
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+
+      // A valid edit is outstanding while a malformed upload gets a 400.
+      const save = deferred<typeof SAVED>();
+      vi.mocked(updateConfig).mockReturnValueOnce(save.promise);
+      let edit: Promise<boolean> = Promise.resolve(false);
+      await act(async () => {
+        edit = result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      vi.mocked(uploadConfig).mockRejectedValueOnce(new Error("malformed"));
+      await act(async () => {
+        await result.current.handleImport(file());
+      });
+      await act(async () => {
+        save.resolve(SAVED);
+        await edit;
+      });
+      // The saved edit clears the old refusal and schedules its validation.
+      expect(result.current.errors).toEqual([]);
+      expect(result.current.fitEnabled).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(1);
+    });
+
+    it("an older import refusal delivered after a newer successful redo does not disable Fit", async () => {
+      const result = await mount();
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "B" } });
+      });
+      await act(async () => {
+        await result.current.handleUndo();
+      });
+      const upload = deferred<never>();
+      vi.mocked(uploadConfig).mockReturnValueOnce(upload.promise);
+      let importing: Promise<void> = Promise.resolve();
+      await act(async () => {
+        importing = result.current.handleImport(file());
+      });
+      await act(async () => {
+        await result.current.handleRedo();
+      });
+      await act(async () => {
+        upload.reject(validationProblem(REFUSAL));
+        await importing;
+      });
+      expect(result.current.errors).toEqual([]);
+      expect(result.current.fitEnabled).toBe(true);
+    });
+
     it("a refused redo publishes its 422 over an older pending validation", async () => {
       const result = await mount();
       await act(async () => {

@@ -477,17 +477,22 @@ describe("useTargetSelection", () => {
         const release = vi.fn();
         const holdPending = vi.fn(() => release);
         const enqueueWrite = vi.fn(write);
+        // The funnel instance's lifetime: aborts when its owner (the
+        // Workspace) unmounts.
+        const lifetimeController = new AbortController();
         const funnel = {
           enqueueWrite,
           isFlushing: () => false,
           holdPending,
+          lifetime: () => lifetimeController.signal,
         };
-        return { funnel, release, holdPending, enqueueWrite };
+        const dispose = () => lifetimeController.abort();
+        return { funnel, release, holdPending, enqueueWrite, dispose };
       }
 
       function renderHeld(write: () => Promise<WriteResult>) {
         const made = makeFunnel(write);
-        const { release, holdPending, enqueueWrite } = made;
+        const { release, holdPending, enqueueWrite, dispose } = made;
         const { result, unmount, rerender } = renderHook(
           ({ funnel }: { funnel: typeof made.funnel }) =>
             useTargetSelection({
@@ -523,6 +528,7 @@ describe("useTargetSelection", () => {
           enqueueWrite,
           unmount,
           rerender,
+          dispose,
         };
       }
 
@@ -598,41 +604,65 @@ describe("useTargetSelection", () => {
         expect(release).toHaveBeenCalledTimes(1);
       });
 
-      it("unmounting aborts the fetches, releases the hold and never enqueues", async () => {
+      it("unmounting the panel (a mobile tab switch) does not discard the pick", async () => {
         const resolveColumns = deferredColumns();
-        const { hook, holdPending, release, enqueueWrite, unmount } =
-          renderHeld(async () => OK);
+        const { hook, release, enqueueWrite, unmount } = renderHeld(
+          async () => OK,
+        );
         let change: Promise<void> = Promise.resolve();
         await act(async () => {
           change = hook.current.handleTargetChange("a");
           await new Promise((r) => setTimeout(r, 10));
         });
-        expect(holdPending).toHaveBeenCalledTimes(1);
+        const signal = mocks.fetchColumns.mock.calls[0][1] as AbortSignal;
+        unmount();
+        // Still held, not aborted: the funnel (the Workspace) is alive.
+        expect(signal.aborted).toBe(false);
+        expect(release).toHaveBeenCalledTimes(0);
+
+        await act(async () => {
+          resolveColumns(COLS_OK);
+          await change;
+        });
+        expect(enqueueWrite).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("disposing the funnel aborts the fetches, releases the hold and never enqueues", async () => {
+        const resolveColumns = deferredColumns();
+        const { hook, release, enqueueWrite, dispose } = renderHeld(
+          async () => OK,
+        );
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
         const signal = mocks.fetchColumns.mock.calls[0][1] as AbortSignal;
         expect(signal.aborted).toBe(false);
 
-        unmount();
+        dispose();
         expect(signal.aborted).toBe(true);
-        expect(release).toHaveBeenCalledTimes(1);
 
         // Even if the request still resolves, the pick does not continue.
         await act(async () => {
           resolveColumns(COLS_OK);
           await change;
         });
+        expect(release).toHaveBeenCalledTimes(1);
         expect(mocks.fetchConfigDefaults).toHaveBeenCalledTimes(0);
         expect(enqueueWrite).toHaveBeenCalledTimes(0);
         expect(mocks.toastError).toHaveBeenCalledTimes(0);
       });
 
-      it("unmounting during the defaults fetch never enqueues", async () => {
+      it("disposing the funnel during the defaults fetch never enqueues", async () => {
         let resolveDefaults: (d: Record<string, unknown>) => void = () => {};
         mocks.fetchConfigDefaults.mockReturnValue(
           new Promise<Record<string, unknown>>((resolve) => {
             resolveDefaults = resolve;
           }),
         );
-        const { hook, release, enqueueWrite, unmount } = renderHeld(
+        const { hook, release, enqueueWrite, dispose } = renderHeld(
           async () => OK,
         );
         let change: Promise<void> = Promise.resolve();
@@ -642,17 +672,17 @@ describe("useTargetSelection", () => {
         });
         const signal = mocks.fetchConfigDefaults.mock
           .calls[0][2] as AbortSignal;
-        unmount();
+        dispose();
         expect(signal.aborted).toBe(true);
-        expect(release).toHaveBeenCalledTimes(1);
         await act(async () => {
           resolveDefaults({ config_version: 1, task: "binary" });
           await change;
         });
+        expect(release).toHaveBeenCalledTimes(1);
         expect(enqueueWrite).toHaveBeenCalledTimes(0);
       });
 
-      it("a stalled old pick never writes through the funnel of a re-entered Workspace", async () => {
+      it("a stalled pick of a disposed funnel never writes through the funnel of a re-entered Workspace", async () => {
         const resolveOld = deferredColumns();
         const old = renderHeld(async () => OK);
         let oldChange: Promise<void> = Promise.resolve();
@@ -660,8 +690,10 @@ describe("useTargetSelection", () => {
           oldChange = old.hook.current.handleTargetChange("a");
           await new Promise((r) => setTimeout(r, 10));
         });
+        // Leaving Workspace: the panel unmounts and its funnel is disposed.
         old.unmount();
-        expect(old.release).toHaveBeenCalledTimes(1);
+        old.dispose();
+        expect(old.release).toHaveBeenCalledTimes(0);
 
         // Workspace is entered again: a fresh funnel and a fresh hook.
         mocks.fetchColumns.mockResolvedValue(COLS_OK);
@@ -679,8 +711,35 @@ describe("useTargetSelection", () => {
           resolveOld(COLS_OK);
           await oldChange;
         });
+        expect(old.release).toHaveBeenCalledTimes(1);
         expect(old.enqueueWrite).toHaveBeenCalledTimes(0);
         expect(fresh.enqueueWrite).toHaveBeenCalledTimes(1);
+        expect(mocks.toastError).toHaveBeenCalledTimes(0);
+      });
+
+      it("replacing the funnel instance under a mounted caller cancels the pick", async () => {
+        const resolveColumns = deferredColumns();
+        const { hook, release, enqueueWrite, rerender } = renderHeld(
+          async () => OK,
+        );
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        const signal = mocks.fetchColumns.mock.calls[0][1] as AbortSignal;
+        const fresh = makeFunnel(async () => OK);
+        rerender({ funnel: fresh.funnel });
+        expect(signal.aborted).toBe(true);
+        expect(release).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          resolveColumns(COLS_OK);
+          await change;
+        });
+        expect(enqueueWrite).toHaveBeenCalledTimes(0);
+        expect(fresh.enqueueWrite).toHaveBeenCalledTimes(0);
+        expect(fresh.holdPending).toHaveBeenCalledTimes(0);
         expect(mocks.toastError).toHaveBeenCalledTimes(0);
       });
 

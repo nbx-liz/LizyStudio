@@ -12,6 +12,7 @@ import {
 import { evalMetricMap } from "@/components/workspace/metric-options";
 import { surfaceWriteFailure } from "./surfaceWriteFailure";
 import type { ConfigWriteFunnel } from "./useConfigWriteFunnel";
+import { isWritePending } from "./useConfigWritePending";
 import {
   buildMergedConfig,
   buildOverridesFromColumns,
@@ -102,29 +103,32 @@ export function useTargetSelection({
   // funnel's own pending flag does not.
   const inFlightRef = useRef(false);
   const [selecting, setSelecting] = useState(false);
-  // Issue #783: the pick in progress. Unmounting cancels it: its fetches
-  // abort, it never enqueues, and its hold is released. A hold lives in the
-  // funnel instance that took it (its own counter), so the funnel of a
-  // re-entered Workspace never sees an old hold, and a cancelled pick never
-  // writes through that fresh funnel. (The funnel object's identity is not
-  // stable across renders, so it cannot be the cancellation key.)
+  // Issue #783: the pick in progress. Its lifetime belongs to the funnel
+  // instance (the Workspace), not to this panel: the mobile layout unmounts
+  // the Data panel on a tab switch and the pick must still land. The pick is
+  // cancelled when the funnel is disposed (its fetches abort, it never
+  // enqueues, its hold is released) or when the funnel instance is replaced
+  // under a mounted caller. The funnel object itself is rebuilt on most
+  // renders, so identity is the stable `lifetime` signal.
+  const lifetime = writeFunnel?.lifetime?.();
+  const lifetimeRef = useRef(lifetime);
+  lifetimeRef.current = lifetime;
   const pickRef = useRef<{
     controller: AbortController;
     release: (() => void) | undefined;
+    lifetime: AbortSignal | undefined;
   } | null>(null);
   useEffect(() => {
-    return () => {
-      const pick = pickRef.current;
-      if (!pick) return;
-      pick.controller.abort();
-      pick.release?.();
-      pickRef.current = null;
-    };
-  }, []);
+    const pick = pickRef.current;
+    if (!pick || pick.lifetime === lifetime) return;
+    pick.controller.abort();
+    pick.release?.();
+    pickRef.current = null;
+  }, [lifetime]);
 
   const handleTargetChange = useCallback(
     async (value: string) => {
-      if (inFlightRef.current || writeFunnel?.isFlushing()) return;
+      if (inFlightRef.current || isWritePending(writeFunnel)) return;
       inFlightRef.current = true;
       setSelecting(true);
       // Issue #783: keep preset load and undo / redo refused from the pick
@@ -133,10 +137,17 @@ export function useTargetSelection({
       const pick = {
         controller: new AbortController(),
         release: writeFunnel?.holdPending?.(),
+        lifetime: writeFunnel?.lifetime?.(),
       };
       pickRef.current = pick;
       const isCurrent = () =>
-        pickRef.current === pick && !pick.controller.signal.aborted;
+        pickRef.current === pick &&
+        !pick.controller.signal.aborted &&
+        lifetimeRef.current === pick.lifetime;
+      // Funnel disposed (Workspace unmounted): cancel the pick.
+      const onDispose = () => pick.controller.abort();
+      if (pick.lifetime?.aborted) onDispose();
+      pick.lifetime?.addEventListener("abort", onDispose, { once: true });
       // The selection the server holds before this change, restored when
       // the server refuses the target-select write (P-0110). The restored
       // selection's sync key is recorded too: the sync effect had already
@@ -265,6 +276,7 @@ export function useTargetSelection({
         toast.error(`Column detection failed: ${getErrorMessage(err)}`);
       } finally {
         pick.release?.();
+        pick.lifetime?.removeEventListener("abort", onDispose);
         if (pickRef.current === pick) pickRef.current = null;
         inFlightRef.current = false;
         setSelecting(false);

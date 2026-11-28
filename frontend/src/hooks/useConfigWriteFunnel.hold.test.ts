@@ -16,6 +16,36 @@ function renderFunnel() {
   );
 }
 
+describe("lifetime (Issue #783)", () => {
+  it("is one signal across renders and aborts when the owner unmounts", () => {
+    const { result, rerender, unmount } = renderFunnel();
+    const first = result.current.lifetime?.();
+    expect(first?.aborted).toBe(false);
+    rerender();
+    expect(result.current.lifetime?.()).toBe(first);
+    unmount();
+    expect(first?.aborted).toBe(true);
+  });
+});
+
+describe("a torn-down funnel (Issue #783)", () => {
+  it("refuses a write enqueued after unmount without a network call", async () => {
+    const putConfig = vi.fn();
+    const { result, unmount } = renderHook(() =>
+      useConfigWriteFunnel({ getCachedConfig: () => undefined, putConfig }),
+    );
+    const { enqueueWrite } = result.current;
+    unmount();
+    const out = await enqueueWrite({
+      kind: "replace",
+      config: { task: "binary" },
+      reason: "target-select",
+    });
+    expect(out).toEqual({ ok: false, error: "aborted" });
+    expect(putConfig).toHaveBeenCalledTimes(0);
+  });
+});
+
 describe("holdPending (Issue #783)", () => {
   it("is held between holdPending() and its release, and notifies listeners", () => {
     const { result } = renderFunnel();
