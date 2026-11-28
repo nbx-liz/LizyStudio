@@ -473,12 +473,23 @@ describe("useTargetSelection", () => {
     // fetches run, so the change holds the funnel's pending state from the
     // pick until its write has committed or failed.
     describe("holds the funnel pending for the whole change (Issue #783)", () => {
-      function renderHeld(write: () => Promise<WriteResult>) {
+      function makeFunnel(write: () => Promise<WriteResult>) {
         const release = vi.fn();
         const holdPending = vi.fn(() => release);
         const enqueueWrite = vi.fn(write);
-        const { result } = renderHook(
-          () =>
+        const funnel = {
+          enqueueWrite,
+          isFlushing: () => false,
+          holdPending,
+        };
+        return { funnel, release, holdPending, enqueueWrite };
+      }
+
+      function renderHeld(write: () => Promise<WriteResult>) {
+        const made = makeFunnel(write);
+        const { release, holdPending, enqueueWrite } = made;
+        const { result, unmount, rerender } = renderHook(
+          ({ funnel }: { funnel: typeof made.funnel }) =>
             useTargetSelection({
               target: "old_target",
               columns: PRIOR_COLUMNS,
@@ -498,15 +509,31 @@ describe("useTargetSelection", () => {
               preseedSyncKey: fn(),
               onDataChanged: fn(),
               onTaskChanged: fn(),
-              writeFunnel: {
-                enqueueWrite,
-                isFlushing: () => false,
-                holdPending,
-              },
+              writeFunnel: funnel,
             }),
-          { wrapper: createWrapper() },
+          {
+            wrapper: createWrapper(),
+            initialProps: { funnel: made.funnel },
+          },
         );
-        return { hook: result, holdPending, release };
+        return {
+          hook: result,
+          holdPending,
+          release,
+          enqueueWrite,
+          unmount,
+          rerender,
+        };
+      }
+
+      function deferredColumns() {
+        let resolveColumns: (c: ColumnsResponse) => void = () => {};
+        mocks.fetchColumns.mockReturnValue(
+          new Promise<ColumnsResponse>((resolve) => {
+            resolveColumns = resolve;
+          }),
+        );
+        return (c: ColumnsResponse) => resolveColumns(c);
       }
 
       const OK: WriteResult = {
@@ -569,6 +596,92 @@ describe("useTargetSelection", () => {
         });
         expect(holdPending).toHaveBeenCalledTimes(1);
         expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("unmounting aborts the fetches, releases the hold and never enqueues", async () => {
+        const resolveColumns = deferredColumns();
+        const { hook, holdPending, release, enqueueWrite, unmount } =
+          renderHeld(async () => OK);
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        expect(holdPending).toHaveBeenCalledTimes(1);
+        const signal = mocks.fetchColumns.mock.calls[0][1] as AbortSignal;
+        expect(signal.aborted).toBe(false);
+
+        unmount();
+        expect(signal.aborted).toBe(true);
+        expect(release).toHaveBeenCalledTimes(1);
+
+        // Even if the request still resolves, the pick does not continue.
+        await act(async () => {
+          resolveColumns(COLS_OK);
+          await change;
+        });
+        expect(mocks.fetchConfigDefaults).toHaveBeenCalledTimes(0);
+        expect(enqueueWrite).toHaveBeenCalledTimes(0);
+        expect(mocks.toastError).toHaveBeenCalledTimes(0);
+      });
+
+      it("unmounting during the defaults fetch never enqueues", async () => {
+        let resolveDefaults: (d: Record<string, unknown>) => void = () => {};
+        mocks.fetchConfigDefaults.mockReturnValue(
+          new Promise<Record<string, unknown>>((resolve) => {
+            resolveDefaults = resolve;
+          }),
+        );
+        const { hook, release, enqueueWrite, unmount } = renderHeld(
+          async () => OK,
+        );
+        let change: Promise<void> = Promise.resolve();
+        await act(async () => {
+          change = hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        const signal = mocks.fetchConfigDefaults.mock
+          .calls[0][2] as AbortSignal;
+        unmount();
+        expect(signal.aborted).toBe(true);
+        expect(release).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          resolveDefaults({ config_version: 1, task: "binary" });
+          await change;
+        });
+        expect(enqueueWrite).toHaveBeenCalledTimes(0);
+      });
+
+      it("a stalled old pick never writes through the funnel of a re-entered Workspace", async () => {
+        const resolveOld = deferredColumns();
+        const old = renderHeld(async () => OK);
+        let oldChange: Promise<void> = Promise.resolve();
+        await act(async () => {
+          oldChange = old.hook.current.handleTargetChange("a");
+          await new Promise((r) => setTimeout(r, 10));
+        });
+        old.unmount();
+        expect(old.release).toHaveBeenCalledTimes(1);
+
+        // Workspace is entered again: a fresh funnel and a fresh hook.
+        mocks.fetchColumns.mockResolvedValue(COLS_OK);
+        const fresh = renderHeld(async () => OK);
+        // The old hold is not visible to, or taken from, the fresh funnel.
+        expect(fresh.holdPending).toHaveBeenCalledTimes(0);
+        await act(async () => {
+          await fresh.hook.current.handleTargetChange("a");
+        });
+        expect(fresh.enqueueWrite).toHaveBeenCalledTimes(1);
+        expect(fresh.release).toHaveBeenCalledTimes(1);
+
+        // The old request finally resolves: it must not enqueue anywhere.
+        await act(async () => {
+          resolveOld(COLS_OK);
+          await oldChange;
+        });
+        expect(old.enqueueWrite).toHaveBeenCalledTimes(0);
+        expect(fresh.enqueueWrite).toHaveBeenCalledTimes(1);
+        expect(mocks.toastError).toHaveBeenCalledTimes(0);
       });
 
       it("releases when a fetch fails", async () => {

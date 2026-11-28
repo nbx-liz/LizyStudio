@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/api/errors";
 import type { ColumnInfo, UiSchema } from "@/api/types";
@@ -102,6 +102,25 @@ export function useTargetSelection({
   // funnel's own pending flag does not.
   const inFlightRef = useRef(false);
   const [selecting, setSelecting] = useState(false);
+  // Issue #783: the pick in progress. Unmounting cancels it: its fetches
+  // abort, it never enqueues, and its hold is released. A hold lives in the
+  // funnel instance that took it (its own counter), so the funnel of a
+  // re-entered Workspace never sees an old hold, and a cancelled pick never
+  // writes through that fresh funnel. (The funnel object's identity is not
+  // stable across renders, so it cannot be the cancellation key.)
+  const pickRef = useRef<{
+    controller: AbortController;
+    release: (() => void) | undefined;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      const pick = pickRef.current;
+      if (!pick) return;
+      pick.controller.abort();
+      pick.release?.();
+      pickRef.current = null;
+    };
+  }, []);
 
   const handleTargetChange = useCallback(
     async (value: string) => {
@@ -111,7 +130,13 @@ export function useTargetSelection({
       // Issue #783: keep preset load and undo / redo refused from the pick
       // until the write committed or failed, including the fetches that
       // run before the write is queued.
-      const releaseHold = writeFunnel?.holdPending?.();
+      const pick = {
+        controller: new AbortController(),
+        release: writeFunnel?.holdPending?.(),
+      };
+      pickRef.current = pick;
+      const isCurrent = () =>
+        pickRef.current === pick && !pick.controller.signal.aborted;
       // The selection the server holds before this change, restored when
       // the server refuses the target-select write (P-0110). The restored
       // selection's sync key is recorded too: the sync effect had already
@@ -131,7 +156,8 @@ export function useTargetSelection({
       setSyncSuppressed(true);
       setTarget(value);
       try {
-        const cols = await fetchColumns(value);
+        const cols = await fetchColumns(value, pick.controller.signal);
+        if (!isCurrent()) return;
         setColumns(cols.columns);
 
         let detectedTask: TaskType | null = task;
@@ -158,7 +184,12 @@ export function useTargetSelection({
         setOverrides(newOverrides);
 
         if (detectedTask) {
-          const defaults = await fetchConfigDefaults(detectedTask, value);
+          const defaults = await fetchConfigDefaults(
+            detectedTask,
+            value,
+            pick.controller.signal,
+          );
+          if (!isCurrent()) return;
           // Issue #529: seed `evaluation.metrics` from the UiSchema's
           // task-keyed eval registry. Without this the merged-config PUT
           // ships `evaluation.metrics: []`, which lets MetricsChips'
@@ -194,6 +225,7 @@ export function useTargetSelection({
               config: merged,
               reason: "target-select",
             });
+            if (!isCurrent()) return;
             if (!result.ok) {
               // P-0110: the server refused the write (422 / 409 / network)
               // and still holds its previous config. Say why, put the
@@ -228,9 +260,12 @@ export function useTargetSelection({
           onDataChanged();
         }
       } catch (err) {
+        // A cancelled pick (unmount, new funnel) aborts its own fetches.
+        if (!isCurrent()) return;
         toast.error(`Column detection failed: ${getErrorMessage(err)}`);
       } finally {
-        releaseHold?.();
+        pick.release?.();
+        if (pickRef.current === pick) pickRef.current = null;
         inFlightRef.current = false;
         setSelecting(false);
         setSyncSuppressed(false);

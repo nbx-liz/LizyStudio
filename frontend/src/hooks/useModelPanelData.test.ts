@@ -771,6 +771,208 @@ describe("useModelPanelData", () => {
   // Issue #783 case 4: a refused import must not be overwritten by an older
   // debounced / in-flight validation of a previous edit.
   // -------------------------------------------------------------------------
+  // A writer (edit, import, undo, redo) takes its generation when its
+  // request starts; its response publishes errors or schedules validation
+  // only while no newer writer has started.
+  describe("writer ordering by start, not by arrival (Issue #783)", () => {
+    const REFUSAL = [{ path: "calibration.method", message: "bad method" }];
+    const REFUSED = [asServedEntry(REFUSAL[0])];
+    const SAVED = { config: {}, validation_errors: [] };
+
+    function deferred<T>() {
+      let resolve: (v: T) => void = () => {};
+      let reject: (e: unknown) => void = () => {};
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function mount() {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { wrapper } = makeWrapper();
+      const view = renderHook(
+        () => useModelPanelData({ hasData: true, running: false }),
+        { wrapper },
+      );
+      await waitFor(() => expect(view.result.current.config).toBeDefined());
+      return view.result;
+    }
+
+    const file = () => new File(["x"], "c.yaml");
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("an older edit saved after a newer import 422 does not clear the refusal", async () => {
+      const result = await mount();
+      const save = deferred<typeof SAVED>();
+      vi.mocked(updateConfig).mockReturnValueOnce(save.promise);
+      vi.mocked(uploadConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+
+      let edit: Promise<boolean> = Promise.resolve(false);
+      await act(async () => {
+        edit = result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleImport(file());
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+
+      await act(async () => {
+        save.resolve(SAVED);
+        await edit;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      // The edit was saved, but the import started later and owns the errors.
+      expect(result.current.errors).toEqual(REFUSED);
+      expect(result.current.fitEnabled).toBe(false);
+      expect(validateConfig).toHaveBeenCalledTimes(0);
+    });
+
+    it("an import 422 arriving after a newer edit was saved does not disable Fit", async () => {
+      const result = await mount();
+      const upload = deferred<never>();
+      vi.mocked(uploadConfig).mockReturnValueOnce(upload.promise);
+
+      let importing: Promise<void> = Promise.resolve();
+      await act(async () => {
+        importing = result.current.handleImport(file());
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        upload.reject(validationProblem(REFUSAL));
+        await importing;
+      });
+      expect(result.current.errors).toEqual([]);
+      expect(result.current.fitEnabled).toBe(true);
+
+      // The newer edit keeps its own validation.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(1);
+      expect(validateConfig).toHaveBeenCalledWith({ model: { name: "A" } });
+    });
+
+    it("undo cancels a pending validation and its 422 keeps the refusal", async () => {
+      const result = await mount();
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "B" } });
+      });
+      // B's debounced validation is still pending here.
+      vi.mocked(updateConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      await act(async () => {
+        await result.current.handleUndo();
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(0);
+      expect(result.current.errors).toEqual(REFUSED);
+      expect(result.current.fitEnabled).toBe(false);
+    });
+
+    it("a successful undo drops an in-flight validation of the replaced snapshot", async () => {
+      const result = await mount();
+      const validation = deferred<{ valid: boolean; errors: never[] }>();
+      vi.mocked(validateConfig).mockReturnValueOnce(
+        validation.promise as never,
+      );
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "B" } });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await result.current.handleUndo();
+      });
+      await act(async () => {
+        validation.resolve({
+          valid: false,
+          errors: [
+            { path: "model", message: "stale", severity: "error" },
+          ] as never,
+        });
+        await Promise.resolve();
+      });
+      expect(result.current.errors).toEqual([]);
+      expect(result.current.fitEnabled).toBe(true);
+    });
+
+    it("a redo saved after a newer import 422 does not clear the refusal", async () => {
+      const result = await mount();
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "B" } });
+      });
+      await act(async () => {
+        await result.current.handleUndo();
+      });
+      expect(result.current.history.peekRedo()).toEqual({
+        model: { name: "B" },
+      });
+
+      const save = deferred<typeof SAVED>();
+      vi.mocked(updateConfig).mockReturnValueOnce(save.promise);
+      vi.mocked(uploadConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      let redo: Promise<void> = Promise.resolve();
+      await act(async () => {
+        redo = result.current.handleRedo();
+      });
+      await act(async () => {
+        await result.current.handleImport(file());
+      });
+      await act(async () => {
+        save.resolve(SAVED);
+        await redo;
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+      expect(result.current.fitEnabled).toBe(false);
+    });
+
+    it("a refused redo publishes its 422 over an older pending validation", async () => {
+      const result = await mount();
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "A" } });
+      });
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "B" } });
+      });
+      await act(async () => {
+        await result.current.handleUndo();
+      });
+      vi.mocked(updateConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      await act(async () => {
+        await result.current.handleRedo();
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(result.current.errors).toEqual(REFUSED);
+      expect(result.current.fitEnabled).toBe(false);
+    });
+  });
+
   describe("a refused import outranks an older validation (Issue #783)", () => {
     const REFUSAL = [{ path: "calibration.method", message: "bad method" }];
 
@@ -921,6 +1123,25 @@ describe("useModelPanelData", () => {
     });
     expect(enqueueWrite).toHaveBeenCalledTimes(3);
     expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    // The redo stack now holds B. Redo under a hold must leave it alone.
+    expect(result.current.history.peekRedo()).toEqual({ model: { name: "B" } });
+    setHeld(true);
+    await act(async () => {
+      await result.current.handleRedo();
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(3);
+    expect(result.current.history.peekRedo()).toEqual({ model: { name: "B" } });
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    setHeld(false);
+    await act(async () => {
+      await result.current.handleRedo();
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(4);
+    expect(result.current.history.peekRedo()).toBeNull();
+    expect(infoSpy).toHaveBeenCalledTimes(2);
+    expect(infoSpy).toHaveBeenLastCalledWith("Config redone");
 
     localStorage.removeItem("lizystudio-config-presets");
     successSpy.mockRestore();

@@ -6,6 +6,7 @@ import {
   seed,
   setupHistoryAndPreset,
 } from "./helpers/issue-783";
+import { isMobileProject } from "./helpers/mobile";
 
 /**
  * Issue #783 case 1 regression: the target-select window.
@@ -25,6 +26,13 @@ test.describe("Target-select window blocks preset load and Undo (Issue #783)", (
     page,
     request,
   }, testInfo) => {
+    // On the mobile layout the Target combobox (Data tab) and Undo / Load
+    // preset (Model tab) are never on screen together, and leaving the Data
+    // tab unmounts the pick and cancels it, so this window cannot be hit.
+    test.skip(
+      isMobileProject(testInfo),
+      "Data and Model are separate tabs on mobile; a tab switch cancels the pick",
+    );
     test.setTimeout(120_000);
     await seed(page, request, testInfo);
     await setupHistoryAndPreset(page, request);

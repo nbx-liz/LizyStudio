@@ -133,10 +133,20 @@ export function useModelPanelData({
   // only if no such write happened since it was scheduled, so a pending or
   // in-flight validation of an older edit cannot overwrite a refusal.
   const validationGen = useRef(0);
-  const supersedeValidation = useCallback(() => {
+  // A writer (edit, import, undo, redo) takes its generation when its
+  // request STARTS and cancels any pending validation. Its response may
+  // publish errors or schedule a validation only while that generation is
+  // still the newest, so neither an older response arriving late nor a
+  // refusal arriving after a newer save can overwrite the newer outcome.
+  const startWriter = useCallback((): number => {
     clearTimeout(validateTimer.current);
     validationGen.current += 1;
+    return validationGen.current;
   }, []);
+  const isNewestWriter = useCallback(
+    (generation: number) => generation === validationGen.current,
+    [],
+  );
   useEffect(() => {
     return () => clearTimeout(validateTimer.current);
   }, []);
@@ -154,6 +164,7 @@ export function useModelPanelData({
       if (cached && equal(cached, newConfig)) {
         return true;
       }
+      const generation = startWriter();
       // INV-A1/A2/A3 (Issue #276) + P-0110: a blocking validation
       // rejection is a 422 Problem Details error, never a 200. The
       // backend kept the prior config, so the cache, history, and errors
@@ -177,8 +188,7 @@ export function useModelPanelData({
         }
         const validationErrors = getValidationErrors(err);
         if (validationErrors !== null) {
-          supersedeValidation();
-          setErrors(validationErrors);
+          if (isNewestWriter(generation)) setErrors(validationErrors);
           toast.error(
             `Config not saved: ${summarizeValidationErrors(validationErrors)}`,
           );
@@ -210,15 +220,16 @@ export function useModelPanelData({
       }
       queryClient.setQueryData(queryKeys.config(), newConfig);
       history.push(newConfig);
+      // A newer writer started while this save was in flight: its outcome
+      // owns the errors state and the validation schedule.
+      if (!isNewestWriter(generation)) return true;
       // Successful save clears any prior rejection errors.
       setErrors([]);
 
-      supersedeValidation();
-      const generation = validationGen.current;
       validateTimer.current = setTimeout(async () => {
         try {
           const result = await validateConfig(newConfig);
-          if (generation !== validationGen.current) return;
+          if (!isNewestWriter(generation)) return;
           setErrors(result.errors);
         } catch {
           // silent — validation failures are surfaced via the errors
@@ -227,7 +238,14 @@ export function useModelPanelData({
       }, VALIDATION_DEBOUNCE_MS);
       return true;
     },
-    [queryClient, running, history.push, writeFunnel, supersedeValidation],
+    [
+      queryClient,
+      running,
+      history.push,
+      writeFunnel,
+      startWriter,
+      isNewestWriter,
+    ],
   );
 
   // --------------------------------------------------------------------
@@ -235,10 +253,12 @@ export function useModelPanelData({
   // --------------------------------------------------------------------
   const handleImport = useCallback(
     async (file: File) => {
+      // Issue #783: the import is a writer from its start, so an older
+      // pending or in-flight validation cannot clear its outcome.
+      const generation = startWriter();
       try {
         const result = await uploadConfig(file);
-        supersedeValidation();
-        setErrors(result.validation_errors);
+        if (isNewestWriter(generation)) setErrors(result.validation_errors);
         queryClient.invalidateQueries({ queryKey: queryKeys.config() });
         toast.success("Config imported");
       } catch (err) {
@@ -246,10 +266,8 @@ export function useModelPanelData({
         // with saved=false — show why, and keep the prior config.
         const validationErrors = getValidationErrors(err);
         if (validationErrors !== null) {
-          // Issue #783: the refusal outranks an older pending or in-flight
-          // validation, which would otherwise clear it and re-enable Fit.
-          supersedeValidation();
-          setErrors(validationErrors);
+          // A refusal that arrives after a newer save must not disable Fit.
+          if (isNewestWriter(generation)) setErrors(validationErrors);
           toast.error(
             `Import failed: ${summarizeValidationErrors(validationErrors)}`,
           );
@@ -258,7 +276,7 @@ export function useModelPanelData({
         toast.error(`Import failed: ${getErrorMessage(err)}`);
       }
     },
-    [queryClient, supersedeValidation],
+    [queryClient, startWriter, isNewestWriter],
   );
 
   // P-0092 Q-1 Phase 4: undo/redo route through the funnel when one is
@@ -305,14 +323,14 @@ export function useModelPanelData({
   // the quiet info toast; a 422 fills the errors state and names the
   // first blocking entry; anything else keeps the generic message.
   const reportHistoryFailure = useCallback(
-    (label: "Undo" | "Redo", err: unknown) => {
+    (label: "Undo" | "Redo", err: unknown, generation: number) => {
       if (isWorkspaceLocked(err)) {
         toast.info("Config is locked while a job is running");
         return;
       }
       const validationErrors = getValidationErrors(err);
       if (validationErrors !== null) {
-        setErrors(validationErrors);
+        if (isNewestWriter(generation)) setErrors(validationErrors);
         toast.error(
           `${label} failed: ${summarizeValidationErrors(validationErrors)}`,
         );
@@ -320,7 +338,7 @@ export function useModelPanelData({
       }
       toast.error(`${label} failed`);
     },
-    [],
+    [isNewestWriter],
   );
 
   // P-0110: the cursor moves only after the backend accepted the PUT, so
@@ -333,12 +351,13 @@ export function useModelPanelData({
     if (isWritePending(writeFunnel)) return;
     const prev = history.peekUndo();
     if (!prev) return;
+    const generation = startWriter();
     const { ok, viaFunnel, error } = await sendThroughFunnelOrLegacy(
       prev,
       "undo",
     );
     if (!ok) {
-      reportHistoryFailure("Undo", error);
+      reportHistoryFailure("Undo", error, generation);
       return;
     }
     history.undo();
@@ -346,9 +365,9 @@ export function useModelPanelData({
       queryClient.setQueryData(queryKeys.config(), prev);
     }
     // Owner ruling (PR #781 delta check): only clear the entries a refused
-    // undo / redo stored. No validation is started here, so no late result
-    // can overwrite the errors of a later refused write.
-    setErrors([]);
+    // undo / redo stored, and start no validation of its own. The writer
+    // generation taken above already cancelled an older edit's validation.
+    if (isNewestWriter(generation)) setErrors([]);
     toast.info("Config undone");
   }, [
     history,
@@ -356,18 +375,21 @@ export function useModelPanelData({
     sendThroughFunnelOrLegacy,
     reportHistoryFailure,
     writeFunnel,
+    startWriter,
+    isNewestWriter,
   ]);
 
   const handleRedo = useCallback(async () => {
     if (isWritePending(writeFunnel)) return;
     const next = history.peekRedo();
     if (!next) return;
+    const generation = startWriter();
     const { ok, viaFunnel, error } = await sendThroughFunnelOrLegacy(
       next,
       "redo",
     );
     if (!ok) {
-      reportHistoryFailure("Redo", error);
+      reportHistoryFailure("Redo", error, generation);
       return;
     }
     history.redo();
@@ -375,7 +397,7 @@ export function useModelPanelData({
       queryClient.setQueryData(queryKeys.config(), next);
     }
     // Same as undo: clear the refusal errors, start no validation.
-    setErrors([]);
+    if (isNewestWriter(generation)) setErrors([]);
     toast.info("Config redone");
   }, [
     history,
@@ -383,6 +405,8 @@ export function useModelPanelData({
     sendThroughFunnelOrLegacy,
     reportHistoryFailure,
     writeFunnel,
+    startWriter,
+    isNewestWriter,
   ]);
 
   // --------------------------------------------------------------------
