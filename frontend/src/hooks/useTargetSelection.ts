@@ -164,11 +164,14 @@ export function useTargetSelection({
         setBlocked(blocked);
         preseedSyncKey(buildSyncKey(target, task, overrides, cv, blocked));
       };
+      // A pick cancelled by teardown or funnel replacement shows the prior
+      // selection again, like a refused write does.
+      const cancelPick = () => restorePrior();
       setSyncSuppressed(true);
       setTarget(value);
       try {
         const cols = await fetchColumns(value, pick.controller.signal);
-        if (!isCurrent()) return;
+        if (!isCurrent()) return cancelPick();
         setColumns(cols.columns);
 
         let detectedTask: TaskType | null = task;
@@ -200,7 +203,7 @@ export function useTargetSelection({
             value,
             pick.controller.signal,
           );
-          if (!isCurrent()) return;
+          if (!isCurrent()) return cancelPick();
           // Issue #529: seed `evaluation.metrics` from the UiSchema's
           // task-keyed eval registry. Without this the merged-config PUT
           // ships `evaluation.metrics: []`, which lets MetricsChips'
@@ -236,7 +239,7 @@ export function useTargetSelection({
               config: merged,
               reason: "target-select",
             });
-            if (!isCurrent()) return;
+            if (!isCurrent()) return cancelPick();
             if (!result.ok) {
               // P-0110: the server refused the write (422 / 409 / network)
               // and still holds its previous config. Say why, put the
@@ -272,7 +275,7 @@ export function useTargetSelection({
         }
       } catch (err) {
         // A cancelled pick (unmount, new funnel) aborts its own fetches.
-        if (!isCurrent()) return;
+        if (!isCurrent()) return cancelPick();
         toast.error(`Column detection failed: ${getErrorMessage(err)}`);
       } finally {
         pick.release?.();

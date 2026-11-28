@@ -493,6 +493,7 @@ describe("useTargetSelection", () => {
       function renderHeld(write: () => Promise<WriteResult>) {
         const made = makeFunnel(write);
         const { release, holdPending, enqueueWrite, dispose } = made;
+        const setTarget = fn<[string | null]>();
         const { result, unmount, rerender } = renderHook(
           ({ funnel }: { funnel: typeof made.funnel }) =>
             useTargetSelection({
@@ -505,7 +506,7 @@ describe("useTargetSelection", () => {
               dataPath: "/data/x.csv",
               uiSchema: undefined,
               setSyncSuppressed: fn(),
-              setTarget: fn(),
+              setTarget,
               setTask: fn(),
               setCv: fn(),
               setBlocked: fn(),
@@ -529,6 +530,7 @@ describe("useTargetSelection", () => {
           unmount,
           rerender,
           dispose,
+          setTarget,
         };
       }
 
@@ -719,7 +721,7 @@ describe("useTargetSelection", () => {
 
       it("replacing the funnel instance under a mounted caller cancels the pick", async () => {
         const resolveColumns = deferredColumns();
-        const { hook, release, enqueueWrite, rerender } = renderHeld(
+        const { hook, release, enqueueWrite, rerender, setTarget } = renderHeld(
           async () => OK,
         );
         let change: Promise<void> = Promise.resolve();
@@ -727,6 +729,8 @@ describe("useTargetSelection", () => {
           change = hook.current.handleTargetChange("a");
           await new Promise((r) => setTimeout(r, 10));
         });
+        // The new value is displayed optimistically.
+        expect(setTarget).toHaveBeenLastCalledWith("a");
         const signal = mocks.fetchColumns.mock.calls[0][1] as AbortSignal;
         const fresh = makeFunnel(async () => OK);
         rerender({ funnel: fresh.funnel });
@@ -737,6 +741,8 @@ describe("useTargetSelection", () => {
           resolveColumns(COLS_OK);
           await change;
         });
+        // The cancelled pick shows the prior target again.
+        expect(setTarget).toHaveBeenLastCalledWith("old_target");
         expect(enqueueWrite).toHaveBeenCalledTimes(0);
         expect(fresh.enqueueWrite).toHaveBeenCalledTimes(0);
         expect(fresh.holdPending).toHaveBeenCalledTimes(0);

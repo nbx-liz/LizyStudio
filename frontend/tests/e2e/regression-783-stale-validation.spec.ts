@@ -9,7 +9,11 @@ import { chip, fastClick, getConfig, seed } from "./helpers/issue-783";
  * debounce, or already in flight) came back later, replaced the errors with
  * an empty list and enabled Fit again (measured 50/50 back to back).
  *
- * Each test checks that the edit really was saved (a PUT carrying the metric
+ * The pending-timer variant (a refused import cancels the armed debounce)
+ * is covered by the unit test in useModelPanelData.test.ts: the timer state
+ * is not observable from the browser.
+ *
+ * The test checks that the edit really was saved (a PUT carrying the metric
  * change succeeded), so a missed click cannot pass vacuously, and controls
  * the response ordering instead of relying on timing.
  */
@@ -99,32 +103,6 @@ test.describe("A refused import is not cleared by an older validation (Issue #78
           requestAnimationFrame(() => setTimeout(resolve, 0)),
         ),
     );
-    await expect(fit).toBeDisabled();
-  });
-
-  test("a pending debounced validation of the earlier edit is cancelled", async ({
-    page,
-    request,
-  }, testInfo) => {
-    test.setTimeout(120_000);
-    await seed(page, request, testInfo);
-    const fit = page.getByRole("button", { name: "Fit", exact: true });
-    await expect(fit).toBeEnabled();
-    const bad = JSON.parse(JSON.stringify(await getConfig(request)));
-    bad.calibration = { method: "x" };
-
-    const saved = page.waitForResponse(IS_CONFIG_PUT_WITHOUT_F1);
-    expect(await fastClick(chip(page, "f1"))).toBe(true);
-    // The edit is saved, and its debounced validation armed, before the
-    // import starts.
-    await saved;
-    await importRefusedConfig(page, bad);
-
-    await expect(page.getByText(/Import failed/)).toBeVisible();
-    await expect(fit).toBeDisabled();
-
-    // Past the 500 ms debounce plus the validation round trip.
-    await page.waitForTimeout(2500);
     await expect(fit).toBeDisabled();
   });
 });

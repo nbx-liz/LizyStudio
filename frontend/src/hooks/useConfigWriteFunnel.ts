@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { ApiError } from "@/api/client";
 import { isWorkspaceLocked } from "@/api/errors";
 import { updateConfig } from "@/api/workspace";
@@ -495,7 +501,9 @@ export function useConfigWriteFunnel(
     }
     return lifetimeRef.current.signal;
   }, []);
-  useEffect(() => {
+  // A layout effect, so a StrictMode remount resets the flag before any
+  // passive effect of a descendant replays and enqueues a write.
+  useLayoutEffect(() => {
     disposedRef.current = false;
     if (lifetimeRef.current?.signal.aborted) {
       lifetimeRef.current = new AbortController();
