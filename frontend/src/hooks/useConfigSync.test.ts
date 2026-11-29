@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +43,9 @@ import {
   validationProblem,
   workspaceLockedProblem,
 } from "@/test/problemDetails";
+import { commitWriteAnswer } from "./configWriteAnswer";
 import { useConfigSync } from "./useConfigSync";
+import { useConfigWriteFunnel } from "./useConfigWriteFunnel";
 import type { ColumnOverride, TaskType } from "./useDataPanel.types";
 
 function makeQueryWrapper() {
@@ -470,6 +476,49 @@ describe("useConfigSync", () => {
         errorSpy.mockRestore();
       },
     );
+  });
+
+  // P-0124 change 2: the production writer behind the real funnel, wired
+  // with the production `onWriteCommitted`. A malformed 2xx is a success
+  // (onDataChanged runs, no toast), the cache is left as it was, and the
+  // answer is logged once.
+  describe("a malformed 2xx through the real funnel (P-0124)", () => {
+    it.each([
+      ["no config", { validation_errors: [] }],
+      ["string config", { config: "x", validation_errors: [] }],
+    ])("(%s) runs onDataChanged and leaves the cache", async (_l, answer) => {
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      mocks.updateConfig.mockResolvedValue(answer);
+      const seeded = {
+        ...baseConfig,
+        tuning: { optuna: { params: { timeout: 120 } } },
+      };
+      const { queryClient, wrapper } = testWrapper;
+      queryClient.setQueryData(queryKeys.config(), seeded);
+      const onDataChanged = vi.fn();
+      renderHook(
+        () => {
+          const client = useQueryClient();
+          const funnel = useConfigWriteFunnel({
+            getCachedConfig: () =>
+              client.getQueryData<Record<string, unknown>>(queryKeys.config()),
+            onWriteCommitted: (saved) => commitWriteAnswer(client, saved),
+            putConfig: mocks.updateConfig,
+          });
+          return useConfigSync(
+            defaultParams({ onDataChanged, writeFunnel: funnel }),
+          );
+        },
+        { wrapper },
+      );
+
+      await waitFor(() => expect(onDataChanged).toHaveBeenCalledTimes(1));
+      expect(mocks.updateConfig).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError).toHaveBeenCalledTimes(0);
+      expect(queryClient.getQueryData(queryKeys.config())).toEqual(seeded);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      errorSpy.mockRestore();
+    });
   });
 
   // -------------------------------------------------------------------------

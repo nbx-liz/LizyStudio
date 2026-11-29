@@ -16,6 +16,9 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
 
 const CSV_PATH = "/tmp/e2e_tune_retune_settings.csv";
 const N_ROUNDS = 3;
+// The unpause test's per-round budget: long enough for the browser to
+// reach the Pause control before the last round starts.
+const TRIALS_PER_ROUND = 25;
 
 function createBinaryCsv(): void {
   const rows = ["id,age,target"];
@@ -121,14 +124,16 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
 
   // P-0122 acceptance 3 (Decision Q4, e2e half; the lineage at the pause is
   // pinned by the integration test in test_unpause_study_continuation.py).
-  // The workspace has no pause / unpause control (only the Jobs page does),
-  // so the Tune starts from the Tune tab and the pause / unpause go through
-  // the same HTTP endpoints, posted at once so the pause lands in round 1.
+  // The Tune starts from the Tune tab; the pause and the resume use the
+  // browser controls of the job's detail on the Jobs page (JobDetail), the
+  // only place the UI offers them. A pause takes effect when the running
+  // round closes, so the per-round budget leaves time to click it before
+  // the last round.
   test("a Tune-tab Re-tune job paused and unpaused finishes all its rounds", async ({
     page,
     request,
   }, testInfo) => {
-    test.setTimeout(180_000);
+    test.setTimeout(420_000);
     if (isMobileProject(testInfo)) {
       test.skip(true, "Mobile layout collapses the Tune tab into a bottom-tab");
     }
@@ -138,13 +143,13 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
     await page.getByRole("tab", { name: "Tune", exact: true }).click();
     const tuneButton = page.getByRole("button", { name: "Tune", exact: true });
     await expect(tuneButton).toBeEnabled({ timeout: 15_000 });
-    // 2 trials per round, 3 rounds: 6 trials in total.
+    // TRIALS_PER_ROUND trials per round, 3 rounds.
     await page
       .getByRole("button", { name: "Custom", exact: true })
       .first()
       .click();
     const custom = page.getByPlaceholder("Value").first();
-    await custom.fill("2");
+    await custom.fill(String(TRIALS_PER_ROUND));
     await custom.blur();
     await page
       .getByRole("switch", { name: "Enable Re-tune (multi-round)" })
@@ -160,7 +165,7 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
         },
         { timeout: 10_000 },
       )
-      .toEqual([2, N_ROUNDS]);
+      .toEqual([TRIALS_PER_ROUND, N_ROUNDS]);
 
     const tuneResponse = page.waitForResponse(
       (res) =>
@@ -173,8 +178,22 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
     expect(response.status(), await response.text()).toBe(200);
     const { job_id: jobId } = await response.json();
 
-    const pause = await request.post(`/api/jobs/${jobId}/pause`);
-    expect(pause.status(), await pause.text()).toBe(200);
+    // Open this Tune's detail: the only running job under the Run filter.
+    await page.getByRole("link", { name: "Jobs" }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await page
+      .getByRole("button", { name: /#\d+\s*tun/ })
+      .first()
+      .click({ timeout: 15_000 });
+    const pauseResponse = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/jobs/${jobId}/pause`) &&
+        res.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "Pause tuning at next trial" })
+      .click({ timeout: 15_000 });
+    expect((await pauseResponse).status()).toBe(200);
     await expect
       .poll(
         async () =>
@@ -183,9 +202,18 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
       )
       .toBe("paused");
 
-    const unpause = await request.post(`/api/jobs/${jobId}/unpause`);
-    expect(unpause.status(), await unpause.text()).toBe(200);
-    const job = await pollJobUntilTerminal(request, jobId as string);
+    const unpauseResponse = page.waitForResponse(
+      (res) =>
+        res.url().endsWith(`/api/jobs/${jobId}/unpause`) &&
+        res.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "Resume paused tuning" })
+      .click({ timeout: 30_000 });
+    expect((await unpauseResponse).status()).toBe(200);
+    const job = await pollJobUntilTerminal(request, jobId as string, {
+      timeoutMs: 240_000,
+    });
     expect(job.status).toBe("completed");
     const config = job.config as { tuning: { re_tune?: { n_rounds: number } } };
     expect(config.tuning.re_tune?.n_rounds).toBe(N_ROUNDS);
@@ -194,6 +222,6 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
       trials: unknown[];
     };
     expect(result.rounds).toHaveLength(N_ROUNDS);
-    expect(result.trials).toHaveLength(6);
+    expect(result.trials).toHaveLength(TRIALS_PER_ROUND * N_ROUNDS);
   });
 });

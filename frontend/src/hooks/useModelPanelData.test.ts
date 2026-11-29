@@ -1274,7 +1274,8 @@ describe("useModelPanelData", () => {
         config: body,
         validation_errors: [],
       }));
-      const { result, queryClient } = await renderWithRealFunnel(putConfig);
+      const { result, queryClient, enqueue } =
+        await renderWithRealFunnel(putConfig);
 
       await act(async () => {
         await result.current.panel.handleConfigChange({
@@ -1282,6 +1283,13 @@ describe("useModelPanelData", () => {
         });
       });
 
+      // The op handed to the funnel at enqueue time.
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue.mock.calls[0][0]).toEqual({
+        kind: "replace",
+        config: { model: { name: "LGBM" } },
+        reason: "config-form-edit",
+      });
       expect(putConfig).toHaveBeenCalledTimes(1);
       expect(putConfig.mock.calls[0][0]).toEqual({ model: { name: "LGBM" } });
       // Direct updateConfig must NOT have been called when the funnel is wired.

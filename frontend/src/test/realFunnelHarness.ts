@@ -4,11 +4,15 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
-import { expect } from "vitest";
+import { createElement, type ReactNode, useMemo } from "react";
+import { expect, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
 import { commitWriteAnswer } from "@/hooks/configWriteAnswer";
-import { useConfigWriteFunnel } from "@/hooks/useConfigWriteFunnel";
+import {
+  type ConfigWriteFunnel,
+  useConfigWriteFunnel,
+  type WriteOp,
+} from "@/hooks/useConfigWriteFunnel";
 import { useModelPanelData } from "@/hooks/useModelPanelData";
 
 /**
@@ -29,15 +33,28 @@ export async function renderWithRealFunnel(
   });
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client: queryClient }, children);
+  // Every op the panel hands to the funnel, recorded at enqueue time; the
+  // calls pass through to the real funnel unchanged.
+  const enqueue = vi.fn<(op: WriteOp) => void>();
   const { result } = renderHook(
     () => {
       const client = useQueryClient();
-      const funnel = useConfigWriteFunnel({
+      const real = useConfigWriteFunnel({
         getCachedConfig: () =>
           client.getQueryData<Record<string, unknown>>(queryKeys.config()),
         onWriteCommitted: (saved) => commitWriteAnswer(client, saved),
         putConfig,
       });
+      const funnel = useMemo<ConfigWriteFunnel>(
+        () => ({
+          ...real,
+          enqueueWrite: (op) => {
+            enqueue(op);
+            return real.enqueueWrite(op);
+          },
+        }),
+        [real],
+      );
       const panel = useModelPanelData({
         hasData: true,
         running: false,
@@ -48,5 +65,5 @@ export async function renderWithRealFunnel(
     { wrapper },
   );
   await waitFor(() => expect(result.current.panel.config).toBeDefined());
-  return { result, queryClient };
+  return { result, queryClient, enqueue };
 }
