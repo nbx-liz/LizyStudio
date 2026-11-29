@@ -5749,7 +5749,7 @@ regression（server は pytest、frontend は Vitest。Tune の job を走らせ
 - 実装は未着手。P-0123（#788）は #799 root 1 の修正まで保留する（ruling 7241509562）。
 - **Implementation（2026-11-29）:** branch `feat/799-write-answer-view` の PR（番号は未定）で、P-0124 と 1 つの PR として実装した。server は `e527b65` / `0470900` の移植、frontend は preset の読み込みと undo / redo の `tuning: null`。上の決定は変えない。P-0123 は引き続き保留。
 - 2026-11-29 **Re-tune の値の検証（plan A、[#734 comment 7250766811](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7250766811)）:** 次の 4 つを決める。
-  - config の書き込みは、`re_tune` の dict の中の不正な値（例: `boundary_threshold` 0）をそのまま保つ。Re-tune の欄は値を検証も補正もしない。
+  - config の書き込みで送られた `re_tune` の値は、不正な値（例: `boundary_threshold` 0）も含めて、送られたとおりに保存する。値の検証は Tune の worker に任せる。
   - それ以外は受け付けられる Tune は job id を返し、その job が worker の欄ごとのメッセージ（例: `re_tune.boundary_threshold must be in (0.0, 0.5)`）で失敗する（Q3 のとおり、検証は Tune の worker の中で行う）。
   - 読み込んだ preset は、保存した値をそのまま再現する。
   - 欄のエラーを出す途中の ruling（[#734 comment 7250476631](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7250476631)）は、これで置き換える。

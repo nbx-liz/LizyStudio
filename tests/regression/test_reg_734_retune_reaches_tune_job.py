@@ -129,7 +129,16 @@ def test_body_less_tune_after_put_carries_re_tune(
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert _job_config(client, job_id)["tuning"]["re_tune"] == RE_TUNE
-    _wait_terminal(client, job_id)
+    job = _wait_terminal(client, job_id)
+    # HISTORY P-0122 regression: the body-less Tune runs the stored rounds.
+    assert job["status"] == "completed", job.get("error")
+    assert _rounds_run(job) == RE_TUNE["n_rounds"] == 2
+
+
+def _rounds_run(job: dict[str, Any]) -> int:
+    """Rounds a completed Tune ran; a single-round Tune reports none."""
+    rounds = job["tune_result"]["rounds"]
+    return 1 if not rounds else len(rounds)
 
 
 def test_clearing_re_tune_removes_it_from_the_next_job(
@@ -147,7 +156,10 @@ def test_clearing_re_tune_removes_it_from_the_next_job(
     assert r.status_code == 200, r.text
     job_id = r.json()["job_id"]
     assert "re_tune" not in _job_config(client, job_id)["tuning"]
-    _wait_terminal(client, job_id)
+    job = _wait_terminal(client, job_id)
+    # HISTORY P-0122 regression: with Re-tune cleared the Tune runs 1 round.
+    assert job["status"] == "completed", job.get("error")
+    assert _rounds_run(job) == 1
 
 
 def test_tuning_overrides_put_and_tuning_less_put_keep_re_tune(
