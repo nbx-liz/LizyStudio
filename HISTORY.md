@@ -5733,7 +5733,7 @@ regression（server は pytest、frontend は Vitest。Tune の job を走らせ
 - [ ] **Re-tune の表示と reset:** P-0124 の結びついた受入条件（reset が残る、Re-tune、e2e (b)）で満たす。
 - [ ] **多 round の unpause:**
   - integration は `test_unpause_study_continuation.py:65-79`・`:117-132` の手順を使う。paused の時点で lineage に round 1 だけがあり、unpause の後の round ごとの trial の数が `[4, 1, 1]`。pause の時点の lineage は HTTP では読めない（`services/_job_outcome.py:46-64`）ため、integration で確かめる。
-  - e2e は、Tune タブから起動し、Tune タブから pause と unpause をして、最後の round の数を確かめる（3 round・6 trial で完了する）。
+  - e2e は、Tune タブから起動し、Jobs ページのジョブ詳細（JobDetail）で Pause と Resume を押して pause と unpause を行い、同じ job が 3 round で完了することを確かめる（Decision の Q4 の補足、[#734 comment 7249527865](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7249527865)）。
 - [ ] 既存の `workspace-target-select-puts.spec.ts` の PUT_BUDGET と、`workspace-tune-firstmount.spec.ts` が緑のまま。
 - [ ] BLUEPRINT（`GET /config`、Tune タブの書き込み経路）、`docs/api.md`、CHANGELOG。
 - [ ] 上の test は、P-0124 と合わせた 1 つの PR の CI で走る。
@@ -5743,7 +5743,7 @@ regression（server は pytest、frontend は Vitest。Tune の job を走らせ
 - 2026-11-29 **Accepted**（owner、P-0124 と同時。[#734 comment 7243758532](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7243758532)）。範囲は #734 の最小の変更（変更 1・2）に縮め、v6 の変更 3 は落とす（[#734 comment 7241509562](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7241509562)）。P-0124 の Accepted（[#799 comment 7243562207](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-7243562207)）と同時に記録する。
   - **Q1（target の選択）:** 他の全置換の書き手と同じく、Re-tune を OFF に戻す。
   - **Q3（`re_tune` の検証）:** 今のまま Tune の worker の中で検証する。保存の時点の検証は範囲外。
-  - **Q4（受入条件の 3 つ目）:** integration（pause の時点で round 1 だけが記録される）と e2e（Tune タブから pause と unpause をして、最後の round の数を確かめる）に分けて満たす。
+  - **Q4（受入条件の 3 つ目）:** integration（pause の時点で round 1 だけが記録される）と e2e（Tune タブから起動し、JobDetail で pause と unpause をして、同じ job が 3 round で完了することを確かめる）に分けて満たす。
   - **1 つの PR:** P-0124 と 1 つの PR で入れ、squash merge する。`e527b65` / `0470900` を cherry-pick し、frontend の変更 2 と test を足す。#783（`ec71b15`）の上で行う。
   - **全置換の振る舞い:** `tuning` の無い preset・snapshot は Re-tune を OFF にする（ruling 7215094279）。同じ `tuning: null` の body は overrides も空にする（P-0124 の probe 1 と、受入条件の「reset が残る」）。
 - 実装は未着手。P-0123（#788）は #799 root 1 の修正まで保留する（ruling 7241509562）。
