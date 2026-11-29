@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
 import type { ConfigUpdateResponse } from "@/api/types";
 import { renderWithRealFunnel } from "@/test/realFunnelHarness";
+import type { WriteResult } from "./useConfigWriteFunnel";
 import { useModelPanelData } from "./useModelPanelData";
 
 const INITIAL = { model: { name: "lgbm" }, training: { seed: 1 } };
@@ -542,8 +543,9 @@ describe.each(MALFORMED)("a malformed 2xx (%s)", (_label, bad) => {
     const { result, queryClient } = await renderWithRealFunnel(putConfig);
     const before = cacheOf(queryClient);
 
+    let outcome: WriteResult | undefined;
     await act(async () => {
-      await result.current.funnel.enqueueWrite({
+      outcome = await result.current.funnel.enqueueWrite({
         kind: "patch",
         path: ["model", "params", "objective"],
         value: "binary",
@@ -551,6 +553,8 @@ describe.each(MALFORMED)("a malformed 2xx (%s)", (_label, bad) => {
       });
     });
 
+    // P-0124 change 2: a malformed 2xx is still a success for the writer.
+    expect(outcome?.ok).toBe(true);
     expect(putConfig).toHaveBeenCalledTimes(1);
     expect(cacheOf(queryClient)).toEqual(before);
     expect(result.current.panel.history.peekCurrent()).toBeNull();
