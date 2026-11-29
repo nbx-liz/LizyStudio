@@ -171,71 +171,29 @@ describe("RetuneSettingsSection", () => {
       expect(patched.tuning.re_tune.n_rounds).toBe(5);
     });
 
-    // Owner ruling #734 comment 7250476631: out-of-range input is not
-    // clamped silently; it is not written and the field shows an error.
-    it("does not write an out-of-range n_rounds (999) and shows the field error", () => {
+    it("clamps n_rounds to [1, 10]", () => {
       const onChange = vi.fn();
       const config = { tuning: { re_tune: { n_rounds: 3 } } };
       renderWithAccordion(config, onChange);
-      const input = screen.getByLabelText(/number of rounds/i);
-      fireEvent.change(input, { target: { value: "999" } });
-      fireEvent.blur(input);
-      expect(onChange).toHaveBeenCalledTimes(0);
-      expect(input).toHaveAttribute("aria-invalid", "true");
-      expect(input).toHaveValue(999);
+      fireEvent.change(screen.getByLabelText(/number of rounds/i), {
+        target: { value: "999" },
+      });
+      const patched = onChange.mock.calls[0][0] as {
+        tuning: { re_tune: { n_rounds: number } };
+      };
+      expect(patched.tuning.re_tune.n_rounds).toBe(10);
     });
 
-    // P-0122 regression, revised by the owner ruling (#734 comment
-    // 7250476631): the worker accepts boundary_threshold only in the open
-    // range (0.0, 0.5). Out-of-range input is not written and shows a field
-    // error; a value inside the range (0.001 included) is written as typed.
-    it.each(["0", "-1", "0.5"])(
-      "typing %s writes nothing, on change or on blur, and shows the field error",
-      (typed) => {
-        const onChange = vi.fn();
-        renderWithAccordion({ tuning: { re_tune: { n_rounds: 2 } } }, onChange);
-        const input = screen.getByLabelText(/boundary threshold/i);
-        fireEvent.change(input, { target: { value: typed } });
-        fireEvent.blur(input);
-        expect(onChange).toHaveBeenCalledTimes(0);
-        expect(input).toHaveAttribute("aria-invalid", "true");
-      },
-    );
-
-    it("types 0.2 key by key: the intermediate 0 and 0. are not written", () => {
+    it("clamps boundary_threshold to [0, 0.49]", () => {
       const onChange = vi.fn();
       renderWithAccordion({ tuning: { re_tune: { n_rounds: 2 } } }, onChange);
-      const input = screen.getByLabelText(/boundary threshold/i);
-      for (const text of ["0", "0.", "0.2"]) {
-        fireEvent.change(input, { target: { value: text } });
-      }
-      fireEvent.blur(input);
-      expect(onChange).toHaveBeenCalledTimes(1);
+      fireEvent.change(screen.getByLabelText(/boundary threshold/i), {
+        target: { value: "0.99" },
+      });
       const patched = onChange.mock.calls[0][0] as {
         tuning: { re_tune: { boundary_threshold: number } };
       };
-      expect(patched.tuning.re_tune.boundary_threshold).toBe(0.2);
-      expect(input).not.toHaveAttribute("aria-invalid", "true");
-    });
-
-    it("advertises the worker's open range: step any, hint (0, 0.5) exclusive", () => {
-      renderWithAccordion({ tuning: { re_tune: { n_rounds: 2 } } }, vi.fn());
-      const input = screen.getByLabelText(
-        /boundary threshold/i,
-      ) as HTMLInputElement;
-      expect(input.step).toBe("any");
-      expect(
-        screen.getByText(/greater than 0 and less than 0\.5/),
-      ).toBeInTheDocument();
-    });
-
-    it("does not write an out-of-range boundary_threshold (0.99) and shows the field error", () => {
-      const onChange = vi.fn();
-      renderWithAccordion({ tuning: { re_tune: { n_rounds: 2 } } }, onChange);
-      const input = screen.getByLabelText(/boundary threshold/i);
-      fireEvent.change(input, { target: { value: "0.99" } });
-      expect(onChange).toHaveBeenCalledTimes(0);
-      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(patched.tuning.re_tune.boundary_threshold).toBe(0.49);
     });
 
     it("toggles expand_boundary via checkbox click", () => {

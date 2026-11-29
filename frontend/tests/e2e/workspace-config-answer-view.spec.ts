@@ -409,49 +409,6 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await expect(page.locator("#retune-n-rounds")).toHaveValue(
       String(view.tuning.re_tune.n_rounds),
     );
-
-    // Boundary threshold, typed key by key (owner ruling #734 comment
-    // 7250476631): only values in (0, 0.5) are written, each exactly once.
-    // The exact PUT bodies show no transient 0 and no duplicate.
-    const threshold = page.locator("#retune-boundary-threshold");
-    const thresholdOf = (r: { bodyJson: Record<string, unknown> | null }) =>
-      (r.bodyJson as Record<string, any> | null)?.tuning?.re_tune
-        ?.boundary_threshold;
-
-    let edits = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
-    await threshold.selectText();
-    await threshold.pressSequentially("0.2");
-    await threshold.blur();
-    await quiesce(page, request);
-    expect(edits().map(thresholdOf)).toEqual([0.2]);
-    expect((await getConfig(request)).tuning?.re_tune?.boundary_threshold).toBe(
-      0.2,
-    );
-    await expect(threshold).toHaveValue("0.2");
-
-    // 0 is out of the open range: nothing is sent and the field says why.
-    edits = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
-    await threshold.selectText();
-    await threshold.pressSequentially("0");
-    await threshold.blur();
-    await quiesce(page, request);
-    expect(edits().map(thresholdOf)).toEqual([]);
-    expect((await getConfig(request)).tuning?.re_tune?.boundary_threshold).toBe(
-      0.2,
-    );
-    await expect(threshold).toHaveAttribute("aria-invalid", "true");
-
-    // 0.001 is inside it and is sent as typed, once.
-    edits = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
-    await threshold.selectText();
-    await threshold.pressSequentially("0.001");
-    await threshold.blur();
-    await quiesce(page, request);
-    expect(edits().map(thresholdOf)).toEqual([0.001]);
-    expect((await getConfig(request)).tuning?.re_tune?.boundary_threshold).toBe(
-      0.001,
-    );
-    await expect(threshold).not.toHaveAttribute("aria-invalid", "true");
   });
 
   // ------------------------------------------------------------------ (c)

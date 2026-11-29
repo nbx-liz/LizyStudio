@@ -227,4 +227,72 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
     expect(result.rounds).toHaveLength(N_ROUNDS);
     expect(result.trials).toHaveLength(TRIALS_PER_ROUND * N_ROUNDS);
   });
+
+  // Owner ruling #734 comment 7250766811 (plan A): the config write keeps
+  // an invalid re_tune member, an otherwise admissible Tune is admitted and
+  // returns a job id, and the worker fails it with its field-specific
+  // message (Decision Q3). This pins the accepted behaviour.
+  test("a Re-tune boundary threshold of 0 is stored, the Tune starts, and the job fails with the worker's message", async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    if (isMobileProject(testInfo)) {
+      test.skip(true, "Mobile layout collapses the Tune tab into a bottom-tab");
+    }
+    await request.post("/api/workspace/reset");
+    await seedUiWorkspace(page, testInfo, { csvPath: CSV_PATH });
+
+    await page.getByRole("tab", { name: "Tune", exact: true }).click();
+    const tuneButton = page.getByRole("button", { name: "Tune", exact: true });
+    await expect(tuneButton).toBeEnabled({ timeout: 15_000 });
+    await page.getByRole("button", { name: "10", exact: true }).click();
+    await page
+      .getByRole("switch", { name: "Enable Re-tune (multi-round)" })
+      .click();
+    const trigger = page.getByRole("button", {
+      name: "Re-tune (multi-round)",
+      exact: true,
+    });
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+      await trigger.click();
+    }
+    await page.locator("#retune-boundary-threshold").fill("0");
+    await expect
+      .poll(
+        async () => {
+          const cfg = await (await request.get("/api/workspace/config")).json();
+          return cfg.tuning?.re_tune?.boundary_threshold ?? null;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(0);
+
+    const tuneResponse = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/workspace/tune") &&
+        res.request().method() === "POST",
+      { timeout: 30_000 },
+    );
+    await expect(tuneButton).toBeEnabled();
+    await tuneButton.click();
+    const response = await tuneResponse;
+    expect(response.status(), await response.text()).toBe(200);
+    const { job_id: jobId } = await response.json();
+    expect(jobId).toBeTruthy();
+
+    const job = await pollJobUntilTerminal(request, jobId as string);
+    expect(job.status).toBe("failed");
+    expect(String(job.error)).toContain(
+      "re_tune.boundary_threshold must be in (0.0, 0.5)",
+    );
+    // The Results panel (a toast also carries the message).
+    const panels = page.getByTestId("workspace-panels");
+    await expect(panels.getByText("Failed", { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(
+      panels.getByText(/re_tune\.boundary_threshold must be in \(0\.0, 0\.5\)/),
+    ).toBeVisible();
+  });
 });

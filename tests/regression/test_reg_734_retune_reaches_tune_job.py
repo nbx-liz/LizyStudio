@@ -231,4 +231,10 @@ def test_yaml_import_round_trips_through_the_legacy_shims(
     tuning = _job_config(client, job_id)["tuning"]
     assert tuning["re_tune"] == RE_TUNE
     assert tuning["optuna"]["params"]["n_trials"] == 2
-    _wait_terminal(client, job_id)
+    job = _wait_terminal(client, job_id)
+    # HISTORY P-0122 regression: the Tune completes and ran the rounds the
+    # imported re_tune configured.
+    assert job["status"] == "completed", job.get("error")
+    rounds = job["tune_result"]["rounds"]
+    assert rounds is not None
+    assert len(rounds) == RE_TUNE["n_rounds"] == 2
