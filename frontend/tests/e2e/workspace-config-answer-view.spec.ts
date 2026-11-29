@@ -44,24 +44,50 @@ async function getConfig(
   return (await res.json()) as Record<string, any>;
 }
 
-/** Wait until GET /config is unchanged across a window. */
+// PUT /config requests seen per page, so quiescence also waits out a
+// same-result PUT, which never moves GET.
+const putCounters = new WeakMap<Page, { count: number }>();
+
+function putCounter(page: Page): { count: number } {
+  let counter = putCounters.get(page);
+  if (counter === undefined) {
+    const created = { count: 0 };
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url().endsWith(CONFIG_URL)) {
+        created.count += 1;
+      }
+    });
+    putCounters.set(page, created);
+    counter = created;
+  }
+  return counter;
+}
+
+/**
+ * Wait until GET /config and the number of PUT /config requests are both
+ * unchanged across a window (and at least 1.5 s have passed).
+ */
 async function quiesce(
   page: Page,
   request: APIRequestContext,
-  ms = 800,
+  ms = 1000,
 ): Promise<void> {
+  const puts = putCounter(page);
+  const start = Date.now();
   let last = "";
   let stableSince = Date.now();
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    const cur = JSON.stringify(await getConfig(request));
+    const cur = `${puts.count}|${JSON.stringify(await getConfig(request))}`;
     if (cur !== last) {
       last = cur;
       stableSince = Date.now();
-    } else if (Date.now() - stableSince >= ms) return;
+    } else if (Date.now() - stableSince >= ms && Date.now() - start >= 1500) {
+      return;
+    }
     await page.waitForTimeout(80);
   }
-  throw new Error("GET /config never settled");
+  throw new Error("GET /config or the PUT count never settled");
 }
 
 /** Hold the first PUT /config response until `release()` is called. */
@@ -314,6 +340,27 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     expect(stored.find((p) => p.name === "old-empty-tuning")?.config.tuning).toEqual({});
     expect("tuning" in (stored.find((p) => p.name === "new-view")?.config ?? {})).toBe(false);
 
+    // P-0124 bound criterion "reset survives": a Tune override made in the
+    // Tune tab before each load is cleared by the load.
+    async function overrideTrials() {
+      await page.getByRole("tab", { name: "Tune", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Custom", exact: true })
+        .first()
+        .click();
+      const custom = page.getByPlaceholder("Value").first();
+      await custom.fill("7");
+      await custom.blur();
+      await quiesce(page, request);
+      expect((await getConfig(request)).tuning?.optuna?.params?.n_trials).toBe(7);
+      // Load from the Fit tab: on the Tune tab a preset without
+      // `model.params.inner_valid` draws the Tune tab's own inner-split
+      // auto-correction (two more PUTs, the same on develop), which is not
+      // what this test counts.
+      await page.getByRole("tab", { name: "Fit", exact: true }).click();
+      await quiesce(page, request);
+    }
+
     const recorder = installFetchRecorder(page);
     for (const name of [
       "old-empty-tuning",
@@ -321,13 +368,27 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
       "new-view",
       "new-view",
     ]) {
+      await overrideTrials();
       const since = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
       await page.getByRole("button", { name: "Load preset" }).click();
       await page.getByRole("menuitem", { name, exact: true }).click();
       await expect(page.getByText(`Preset "${name}" loaded`).first()).toBeVisible();
       await quiesce(page, request);
-      expect(since().length, `load of ${name}`).toBe(1);
+      expect(
+        since().length,
+        `load of ${name}: ${JSON.stringify(
+          since().map((p) => ({
+            tuning: p.bodyJson?.tuning,
+            training: p.bodyJson?.training,
+            model: p.bodyJson?.model,
+          })),
+        )}`,
+      ).toBe(1);
       expect("tuning" in (await getConfig(request))).toBe(false);
+      const snapshot = await (
+        await request.get(`${API}/workspace/config/tuning-snapshot`)
+      ).json();
+      expect(snapshot.tuning_effective.n_trials).toBe(50);
     }
   });
 });
