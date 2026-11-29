@@ -41,7 +41,8 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
     page,
     request,
   }, testInfo) => {
-    test.setTimeout(120_000);
+    // A loaded runner can take well over 90 s for the 30 trials.
+    test.setTimeout(360_000);
     if (isMobileProject(testInfo)) {
       test.skip(true, "Mobile layout collapses the Tune tab into a bottom-tab");
     }
@@ -98,7 +99,9 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
     expect(response.status(), await response.text()).toBe(200);
     const { job_id: jobId } = await response.json();
 
-    const job = await pollJobUntilTerminal(request, jobId as string);
+    const job = await pollJobUntilTerminal(request, jobId as string, {
+      timeoutMs: 240_000,
+    });
     expect(job.status).toBe("completed");
     const config = job.config as { tuning: { re_tune?: { n_rounds: number } } };
     expect(config.tuning.re_tune?.n_rounds).toBe(N_ROUNDS);
