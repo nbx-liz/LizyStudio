@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import {
   AccordionContent,
   AccordionItem,
@@ -27,6 +27,14 @@ const ON_DEFAULTS: RetuneConfig = {
   expand_boundary: true,
   boundary_threshold: 0.05,
 };
+
+// The Tune worker accepts boundary_threshold only in the open range
+// (0.0, 0.5) (backends/lizyml/config_compat.parse_re_tune), and since
+// P-0122 the value reaches the job. The UI keeps it on the input's step
+// grid inside that range: 0.01 is the smallest valid step value.
+const THRESHOLD_STEP = 0.01;
+const THRESHOLD_MIN = THRESHOLD_STEP;
+const THRESHOLD_MAX = 0.49;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -80,14 +88,34 @@ export function RetuneSettingsSection({
     writeActive({ ...cfg, n_rounds: value });
   };
 
+  // The typed text while the field is being edited. A value below the
+  // minimum (an intermediate "0" or "0." while typing "0.2") is kept here
+  // and not written; blur writes the minimum for it, so a threshold of 0
+  // is never saved.
+  const [thresholdText, setThresholdText] = useState<string | null>(null);
+
   const handleBoundaryThresholdChange = (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
-    const parsed = Number(e.target.value);
-    const value = Number.isNaN(parsed)
-      ? ON_DEFAULTS.boundary_threshold
-      : clamp(parsed, 0, 0.49);
-    writeActive({ ...cfg, boundary_threshold: value });
+    const text = e.target.value;
+    setThresholdText(text);
+    const parsed = Number(text);
+    if (text === "" || Number.isNaN(parsed) || parsed < THRESHOLD_MIN) return;
+    writeActive({
+      ...cfg,
+      boundary_threshold: clamp(parsed, THRESHOLD_MIN, THRESHOLD_MAX),
+    });
+  };
+
+  const handleBoundaryThresholdBlur = () => {
+    if (thresholdText === null) return;
+    const parsed = Number(thresholdText);
+    setThresholdText(null);
+    // An empty or unreadable field keeps the stored value.
+    if (thresholdText === "" || Number.isNaN(parsed)) return;
+    if (parsed < THRESHOLD_MIN) {
+      writeActive({ ...cfg, boundary_threshold: THRESHOLD_MIN });
+    }
   };
 
   const handleExpandBoundaryChange = (checked: boolean | "indeterminate") => {
@@ -170,18 +198,20 @@ export function RetuneSettingsSection({
               <Input
                 id="retune-boundary-threshold"
                 type="number"
-                min={0}
-                max={0.49}
-                step={0.01}
-                value={cfg.boundary_threshold}
+                min={THRESHOLD_MIN}
+                max={THRESHOLD_MAX}
+                step={THRESHOLD_STEP}
+                value={thresholdText ?? cfg.boundary_threshold}
                 onChange={handleBoundaryThresholdChange}
+                onBlur={handleBoundaryThresholdBlur}
                 aria-describedby="retune-threshold-hint"
               />
               <p
                 id="retune-threshold-hint"
                 className="text-xs text-muted-foreground"
               >
-                Relative distance from edge that triggers expansion (0–0.49).
+                Relative distance from edge that triggers expansion (
+                {THRESHOLD_MIN}–{THRESHOLD_MAX}).
               </p>
             </div>
           </div>

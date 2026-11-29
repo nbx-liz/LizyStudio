@@ -997,7 +997,7 @@ LizyML 0.9.0 (H-0068) の **Study Resume + Boundary Expansion** を GUI から�
 
 > **DoS ガード**: バックエンドは `n_rounds <= 20` および `n_trials <= 10,000` を強制する (H-0061)。GUI 側は n_rounds 10 で上限、実際の API は 20 まで許容するが通常利用はしない。
 
-> **書き込み経路（P-0122 / P-0124）**: Re-tune の Switch は他の Tune タブの編集と同じく `PUT /api/workspace/config` で config 全体を書く。`re_tune` は `TuningOverrides` の外にあり、dict のときだけ保存の config に `{"tuning": {"re_tune": …}}` として残り、`GET /config` に出る。`tuning` key の無い body（Apply to Fit）は `re_tune` を保つ。frontend は PUT の答え（保存の view）を cache と undo 履歴に入れる。preset の読み込みと undo / redo は、`tuning` key の無い entry に `tuning: null` を足して送るので、Re-tune を含む Tune 設定は OFF に戻る。
+> **書き込み経路（P-0122 / P-0124）**: Re-tune の Switch は他の Tune タブの編集と同じく `PUT /api/workspace/config` で config 全体を書く。`re_tune` は `TuningOverrides` の外にあり、dict のときだけ保存の config に `{"tuning": {"re_tune": …}}` として残り、`GET /config` に出る。`tuning` key の無い body（Apply to Fit）は `re_tune` を保つ。frontend は、どの `PUT /config` の書き込みでも答え（保存の view）を cache に入れる。undo 履歴に答えを積むのは、履歴を持つ書き手（フォームの編集、preset の読み込み、undo / redo）だけである。Apply to Fit、CV の同期、target の選択は cache だけを更新し、履歴には積まない。preset の読み込みと undo / redo は、`tuning` key の無い entry に `tuning: null` を足して送るので、Re-tune を含む Tune 設定は OFF に戻る。
 
 **Search Space セクション（config.tuning.optuna.space）:**
 

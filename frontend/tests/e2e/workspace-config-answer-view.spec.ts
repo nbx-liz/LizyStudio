@@ -157,6 +157,50 @@ async function holdFirstPut(page: Page) {
   };
 }
 
+/**
+ * Forward the first PUT /config whose body matches `match` to the server,
+ * so the server saves it, and hold only its response until `release()`.
+ * Other requests pass untouched.
+ */
+async function holdPutResponse(
+  page: Page,
+  match: (body: Record<string, any>) => boolean,
+) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let saved: () => void = () => {};
+  const savedOnServer = new Promise<void>((resolve) => {
+    saved = resolve;
+  });
+  let held = false;
+  const handler = async (route: Route) => {
+    const req = route.request();
+    let body: Record<string, any> | null = null;
+    try {
+      body = req.postDataJSON() as Record<string, any>;
+    } catch {
+      body = null;
+    }
+    if (req.method() !== "PUT" || held || body === null || !match(body)) {
+      await route.continue();
+      return;
+    }
+    held = true;
+    const response = await route.fetch();
+    saved();
+    await gate;
+    await route.fulfill({ response });
+  };
+  await page.route(`**${CONFIG_URL}`, handler);
+  return {
+    savedOnServer,
+    release: () => release(),
+    dispose: () => page.unroute(`**${CONFIG_URL}`, handler),
+  };
+}
+
 async function savePresetAs(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name: "Save Preset" }).click();
   const dialog = page.getByRole("dialog");
@@ -262,20 +306,29 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     const recorder = installFetchRecorder(page);
     const since = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
     const measured = markPuts(page);
-    const hold = await holdFirstPut(page);
+    // The PUT carrying seed 7 reaches the server; only its answer is held.
+    const hold = await holdPutResponse(
+      page,
+      (body) => body.training?.seed === 7,
+    );
     await seedBox.fill("7");
-    await hold.firstStarted;
+    await hold.savedOnServer;
+    // The server stored 7 while the answer is still held, so the clear
+    // below is made against a cache that has not seen the answer yet.
+    expect((await getConfig(request)).training?.seed).toBe(7);
     await seedBox.fill("");
     hold.release();
     await quiesce(page, request);
     await hold.dispose();
 
-    // The held PUT and any after it have finished, each with 200.
+    // The held PUT and the clear after it have finished, each with 200,
+    // and the clear removed the stored 7 within the two-PUT budget.
     const writes = expectPutsSucceeded(measured);
-    expect(writes).toBeGreaterThanOrEqual(1);
+    expect(writes).toBe(2);
+    expect(since().length).toBe(2);
+    const firstBody = since()[0].bodyJson as Record<string, any> | null;
+    expect(firstBody?.training?.seed).toBe(7);
     expect((await getConfig(request)).training?.seed).toBeUndefined();
-    expect(since().length).toBeLessThanOrEqual(2);
-    expect(writes).toBe(since().length);
   });
 
   test("(a-ii) clearing a set seed then blurring mid-PUT, or after it settled, saves it cleared", async ({
@@ -356,6 +409,26 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await expect(page.locator("#retune-n-rounds")).toHaveValue(
       String(view.tuning.re_tune.n_rounds),
     );
+
+    // Boundary threshold, typed key by key: 0.2 is saved as typed, and a
+    // 0 is saved as the worker's smallest valid value, never 0.
+    const threshold = page.locator("#retune-boundary-threshold");
+    await threshold.selectText();
+    await threshold.pressSequentially("0.2");
+    await threshold.blur();
+    await quiesce(page, request);
+    expect((await getConfig(request)).tuning?.re_tune?.boundary_threshold).toBe(
+      0.2,
+    );
+    await expect(threshold).toHaveValue("0.2");
+    await threshold.selectText();
+    await threshold.pressSequentially("0");
+    await threshold.blur();
+    await quiesce(page, request);
+    expect((await getConfig(request)).tuning?.re_tune?.boundary_threshold).toBe(
+      0.01,
+    );
+    await expect(threshold).toHaveValue("0.01");
   });
 
   // ------------------------------------------------------------------ (c)
@@ -596,9 +669,20 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     );
     await page.getByRole("button", { name: "Tune", exact: true }).click();
     const { job_id: jobId } = await (await tuneResponse).json();
-    expect((await pollJobUntilTerminal(request, jobId as string)).status).toBe(
-      "completed",
+    const tuned = await pollJobUntilTerminal(request, jobId as string);
+    expect(tuned.status).toBe("completed");
+    // A best parameter that Apply to Fit changes in the Fit config.
+    const bestParams = (tuned.tune_result as { best_params: Record<string, unknown> })
+      .best_params;
+    const before = ((await getConfig(request)).model?.params ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const changedKey = Object.keys(bestParams).find(
+      (k) => JSON.stringify(before[k]) !== JSON.stringify(bestParams[k]),
     );
+    expect(changedKey, JSON.stringify({ bestParams, before })).toBeDefined();
+    const key = changedKey as string;
 
     const applyButton = page.getByRole("button", { name: "Apply to Fit" });
     await expect(applyButton).toBeVisible({ timeout: 15_000 });
@@ -616,10 +700,15 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await quiesce(page, request);
     expect(puts()).toHaveLength(1);
     expect("tuning" in (puts()[0].bodyJson ?? {})).toBe(false);
+    const applyParams = (puts()[0].bodyJson as Record<string, any>).model?.params;
+    expect(JSON.stringify(applyParams?.[key])).toBe(
+      JSON.stringify(bestParams[key]),
+    );
 
     // A Fit-tab edit right after: its body is built from the live cache,
     // with no GET /config refetch in between, so it shows what the cache
-    // holds — the Re-tune the Apply to Fit answer carried.
+    // holds — the best parameter Apply to Fit wrote and the Re-tune its
+    // answer carried.
     const seedBox = page.getByRole("textbox", { name: "Seed", exact: true });
     await seedBox.fill("9");
     await seedBox.blur();
@@ -629,6 +718,9 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     ).toBe(0);
     expect(puts()).toHaveLength(2);
     const fitEdit = puts()[1].bodyJson as Record<string, any> | null;
+    expect(JSON.stringify(fitEdit?.model?.params?.[key])).toBe(
+      JSON.stringify(bestParams[key]),
+    );
     expect(fitEdit?.tuning?.re_tune).toEqual(reTune);
     expect((await getConfig(request)).tuning?.re_tune).toEqual(reTune);
 
