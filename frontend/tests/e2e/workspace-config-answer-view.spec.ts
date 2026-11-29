@@ -566,7 +566,9 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     // The reset survives a load: a Tune-tab override made before each load
     // is cleared by it (GET and snapshot).
     for (const name of ["old-empty-tuning", "new-view"]) {
-      await overrideTrials(page, request, 7);
+      // A preset button: one click, one edit (the Custom path commits the
+      // first preset before the typed value and raced here, 1 run in 4).
+      await overrideTrials(page, request, 100);
       await loadAndCount(name);
       expect(await snapshotTrials(request)).toBe(50);
     }
