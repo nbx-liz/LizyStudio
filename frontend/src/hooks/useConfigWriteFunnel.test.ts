@@ -27,6 +27,39 @@ function flushMicrotasks() {
 }
 
 describe("materializeOp", () => {
+  it("writes canonical array indices and leaves empty or rejected patch paths unchanged", () => {
+    const current = { steps: ["first"] };
+    const patch = (path: string[]) =>
+      materializeOp(
+        { kind: "patch", path, value: "updated", reason: "config-form-edit" },
+        current,
+      );
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(patch([])).toEqual(current);
+      expect(patch(["steps", "0"])).toEqual({ steps: ["updated"] });
+      expect(patch(["steps", "2"])).toEqual({
+        steps: ["first", undefined, "updated"],
+      });
+      expect(error).toHaveBeenCalledTimes(0);
+
+      for (const key of ["x", "-1", "1.5", "", "01", "1e3", " 1", "0x1"]) {
+        const path = ["steps", key];
+        const result = patch(path);
+        expect.soft(error, JSON.stringify(path)).toHaveBeenCalledTimes(1);
+        expect
+          .soft(error)
+          .toHaveBeenCalledWith(
+            `setNestedImmutable: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+          );
+        expect.soft(result, JSON.stringify(path)).toStrictEqual(current);
+        error.mockClear();
+      }
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("replace ops pass through verbatim", () => {
     const op: WriteOp = {
       kind: "replace",

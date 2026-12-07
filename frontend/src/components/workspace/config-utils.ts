@@ -49,28 +49,37 @@ export function setNestedValue(
   path: string[],
   value: unknown,
 ): Record<string, unknown> {
-  if (Array.isArray(obj)) {
-    const result = [...obj];
-    const [first, ...rest] = path;
-    const index = Number(first);
-    result[index] =
+  if (path.length === 0) return obj;
+
+  let ignored = false;
+  function setAtPath(
+    current: Record<string, unknown>,
+    [key, ...rest]: string[],
+  ): Record<string, unknown> {
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key)) {
+        console.error(
+          `setNestedValue: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+        );
+        ignored = true;
+        return current;
+      }
+      const result = [...current];
+      const index = Number(key);
+      result[index] =
+        rest.length === 0 ? value : setAtPath(result[index] ?? {}, rest);
+      return result as unknown as Record<string, unknown>;
+    }
+    const result = { ...current };
+    result[key] =
       rest.length === 0
         ? value
-        : setNestedValue(result[index] ?? {}, rest, value);
-    return result as unknown as Record<string, unknown>;
-  }
-  const result = { ...obj };
-  if (path.length === 1) {
-    result[path[0]] = value;
+        : setAtPath((result[key] as Record<string, unknown>) ?? {}, rest);
     return result;
   }
-  const [first, ...rest] = path;
-  result[first] = setNestedValue(
-    (result[first] as Record<string, unknown>) ?? {},
-    rest,
-    value,
-  );
-  return result;
+
+  const result = setAtPath(obj, path);
+  return ignored ? obj : result;
 }
 
 // --- Schema helpers ---

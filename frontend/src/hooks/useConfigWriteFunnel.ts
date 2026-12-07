@@ -107,7 +107,8 @@ export type WriteResult =
  * ops. Mirrors `setNestedValue` in `config-utils.ts` but stays in
  * this module so the funnel has no implementation dependency on the
  * ConfigForm helpers (which are slated for restructuring in Phases
- * 2 and 4).
+ * 2 and 4). Empty paths are no-ops. Noncanonical array indices are
+ * logged and ignored so materializing the snapshot can continue.
  */
 function setNestedImmutable(
   base: ConfigSnapshot,
@@ -115,21 +116,35 @@ function setNestedImmutable(
   value: unknown,
 ): ConfigSnapshot {
   if (path.length === 0) return base;
-  const [head, ...rest] = path;
-  if (Array.isArray(base)) {
-    const result = [...base];
-    const index = Number(head);
-    result[index] =
-      rest.length === 0
-        ? value
-        : setNestedImmutable(result[index] ?? {}, rest, value);
-    return result as unknown as ConfigSnapshot;
+
+  let ignored = false;
+  function setAtPath(
+    current: ConfigSnapshot,
+    [key, ...rest]: readonly string[],
+  ): ConfigSnapshot {
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key)) {
+        console.error(
+          `setNestedImmutable: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+        );
+        ignored = true;
+        return current;
+      }
+      const result = [...current];
+      const index = Number(key);
+      result[index] =
+        rest.length === 0 ? value : setAtPath(result[index] ?? {}, rest);
+      return result as unknown as ConfigSnapshot;
+    }
+    const child = (current[key] ?? {}) as ConfigSnapshot;
+    return {
+      ...current,
+      [key]: rest.length === 0 ? value : setAtPath(child, rest),
+    };
   }
-  const child = (base[head] ?? {}) as ConfigSnapshot;
-  return {
-    ...base,
-    [head]: rest.length === 0 ? value : setNestedImmutable(child, rest, value),
-  };
+
+  const result = setAtPath(base, path);
+  return ignored ? base : result;
 }
 
 /**

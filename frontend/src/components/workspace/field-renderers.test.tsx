@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Defs, SchemaProperty } from "./config-utils";
@@ -737,6 +738,62 @@ describe("renderField — discriminated union onValueChange", () => {
   afterEach(() => {
     cleanup();
   });
+
+  it.each([
+    {
+      scenario: "without a default",
+      defaultValue: undefined,
+      expected: { mode: "b", enabled: false },
+    },
+    {
+      scenario: "with an object default",
+      defaultValue: { label: "retained" },
+      expected: { mode: "b", enabled: false, label: "retained" },
+    },
+  ])(
+    "keeps the selected anyOf variant $scenario after re-render",
+    async ({ defaultValue, expected }) => {
+      const user = userEvent.setup();
+      const onChange = vi.fn<OnChange>();
+      const defs: Defs = { Disabled: { type: "boolean", const: false } };
+      const prop: SchemaProperty = {
+        title: "Strategy",
+        anyOf: [
+          {
+            type: "object",
+            title: "Option A",
+            properties: { mode: { const: "a" } },
+          },
+          {
+            type: "object",
+            title: "Option B",
+            properties: {
+              mode: { const: "b" },
+              enabled: { $ref: "#/$defs/Disabled" },
+              label: { type: "string" },
+            },
+            default: defaultValue,
+          },
+        ],
+      };
+      const field = (value: unknown) =>
+        renderField(prop, "strategy", ["strategy"], value, onChange, defs);
+      const { rerender } = renderNode(field({ mode: "a" }));
+
+      const trigger = screen.getByRole("combobox", { name: "Strategy" });
+      expect(trigger).toHaveTextContent("Option A");
+      await user.click(trigger);
+      await user.click(await screen.findByRole("option", { name: "Option B" }));
+
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith(["strategy"], expected);
+      const emitted = onChange.mock.calls[0][1];
+      rerender(<TooltipProvider>{field(emitted)}</TooltipProvider>);
+      expect(
+        screen.getByRole("combobox", { name: "Strategy" }),
+      ).toHaveTextContent("Option B");
+    },
+  );
 
   it("discriminated union Select renders with correct initial alternative", () => {
     const prop: SchemaProperty = {

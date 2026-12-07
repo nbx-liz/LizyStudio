@@ -388,7 +388,31 @@ function renderDiscriminatedUnion(
             const idx = Number(v);
             const alt = alternatives[idx];
             if (!alt) return;
-            onChange(path, alt.default ?? {});
+            const defaultValue = alt.default ?? {};
+            if (
+              typeof defaultValue !== "object" ||
+              (Object.getPrototypeOf(defaultValue) !== Object.prototype &&
+                Object.getPrototypeOf(defaultValue) !== null)
+            ) {
+              onChange(path, defaultValue);
+              return;
+            }
+
+            const constEntries: [string, unknown][] = [];
+            for (const [key, property] of Object.entries(
+              alt.properties ?? {},
+            )) {
+              const resolved = resolveSchema(property, defs);
+              if (resolved.const !== undefined) {
+                constEntries.push([key, resolved.const]);
+              }
+            }
+            onChange(
+              path,
+              constEntries.length === 0
+                ? defaultValue
+                : { ...Object.fromEntries(constEntries), ...defaultValue },
+            );
           }}
         >
           <SelectTrigger aria-label={label} className="h-8 text-xs">
