@@ -21,7 +21,7 @@
  */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { queryKeys } from "@/api/queryKeys";
 import type { JobDetail, ProgressMessage } from "@/api/types";
 import { connectJobProgress } from "@/api/websocket";
@@ -50,6 +50,10 @@ export interface UseJobProgress {
   clearProgress: () => void;
   /** Notify once for the selected job's terminal state. */
   fireTerminal: () => void;
+  /** Whether this callback's job has already reported its terminal state. */
+  hasFiredTerminal: () => boolean;
+  /** Keep this job's guard through reselection until the returned cleanup runs. */
+  beginCancel: (jobId: string) => () => void;
 }
 
 export function isTerminalJobStatus(status: string | undefined): boolean {
@@ -70,19 +74,48 @@ export function useJobProgress({
   const [foldLog, setFoldLog] = useState<string[]>([]);
   const [liveWarnings, setLiveWarnings] = useState<string[]>([]);
 
-  // Per-job guard so we never fire ``onTerminal`` twice for the same job
-  // when BOTH the WebSocket ``completed`` message AND the polling-
-  // fallback effect observe the terminal transition (which happens on
-  // every successful cancel / completion because ``onCompleted``
-  // invalidates the job query, which then flips ``job.status`` and
-  // triggers the polling effect with ``prev === "running"``).
-  // A pending cancel retains its job's guard if the selection changes.
-  const terminalGuard = useMemo(() => ({ jobId, fired: false }), [jobId]);
+  // A job id is present once WebSocket, polling, or cancel has reported it.
+  const terminalFiredRef = useRef(new Set<string>());
+  const pendingCancelsRef = useRef(new Map<string, number>());
+  const terminalSelectionRef = useRef<string | null>(null);
+
+  // Reset at commit before the WebSocket effect checks the incoming job.
+  // A pending cancel keeps its job's bit across selection changes.
+  useEffect(() => {
+    if (terminalSelectionRef.current === jobId) return;
+    terminalSelectionRef.current = jobId;
+    for (const firedJobId of terminalFiredRef.current) {
+      if (!pendingCancelsRef.current.has(firedJobId)) {
+        terminalFiredRef.current.delete(firedJobId);
+      }
+    }
+  }, [jobId]);
+
+  const hasFiredTerminal = useCallback(
+    () => jobId !== null && terminalFiredRef.current.has(jobId),
+    [jobId],
+  );
   const fireTerminal = useCallback(() => {
-    if (terminalGuard.jobId === null || terminalGuard.fired) return;
-    terminalGuard.fired = true;
+    if (jobId === null || hasFiredTerminal()) return;
+    terminalFiredRef.current.add(jobId);
     onTerminal?.();
-  }, [onTerminal, terminalGuard]);
+  }, [jobId, hasFiredTerminal, onTerminal]);
+
+  const beginCancel = useCallback((cancelledJobId: string) => {
+    const pendingCancels = pendingCancelsRef.current;
+    pendingCancels.set(
+      cancelledJobId,
+      (pendingCancels.get(cancelledJobId) ?? 0) + 1,
+    );
+    return () => {
+      const remaining = (pendingCancels.get(cancelledJobId) ?? 1) - 1;
+      if (remaining === 0) {
+        pendingCancels.delete(cancelledJobId);
+      } else {
+        pendingCancels.set(cancelledJobId, remaining);
+      }
+    };
+  }, []);
 
   // ------------------------------------------------------------------
   // WebSocket subscription
@@ -109,7 +142,7 @@ export function useJobProgress({
     // Issue #339: skip if we have already observed terminal for this
     // jobId in this hook instance, even when the parent re-render
     // cascade flips ``fireTerminal`` / ``onWsError`` references.
-    if (terminalGuard.fired) return;
+    if (hasFiredTerminal()) return;
 
     const invalidateOnce = () => {
       if (terminalInvalidatedRef.current === jobId) return;
@@ -174,7 +207,7 @@ export function useJobProgress({
     trackFoldLog,
     fireTerminal,
     onWsError,
-    terminalGuard,
+    hasFiredTerminal,
   ]);
 
   // ------------------------------------------------------------------
@@ -218,5 +251,7 @@ export function useJobProgress({
     liveWarnings,
     clearProgress,
     fireTerminal,
+    hasFiredTerminal,
+    beginCancel,
   };
 }
