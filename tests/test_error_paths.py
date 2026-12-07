@@ -19,15 +19,17 @@ pytestmark = pytest.mark.integration
 class TestDataErrors:
     """Error paths for data loading endpoints."""
 
-    def test_load_nonexistent_path(self, client: TestClient) -> None:
+    def test_load_nonexistent_path(self, client: TestClient, tmp_path: Path) -> None:
         """POST /workspace/data/path with missing file returns PATH_NOT_FOUND."""
-        missing_path = "/tmp/nonexistent_e2e_file.csv"  # tmp-literal: expected refused
+        resolved = (tmp_path / "missing.csv").resolve()
         resp = client.post(
             "/api/workspace/data/path",
-            json={"path": missing_path},
+            json={"path": str(resolved)},
         )
         assert resp.status_code == 400
-        assert resp.json()["code"] == "PATH_NOT_FOUND"
+        body = resp.json()
+        assert body["code"] == "PATH_NOT_FOUND"
+        assert body["detail"] == f"Path not found: {resolved}", body["detail"]
 
     def test_load_empty_path(self, client: TestClient) -> None:
         """POST /workspace/data/path with empty path returns PATH_NOT_FOUND."""

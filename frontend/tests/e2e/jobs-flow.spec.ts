@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { e2eTmpPath } from "./helpers/temp-root";
 
@@ -182,7 +181,7 @@ test.describe("Jobs page flow", () => {
     expect(detail.status).toBe("completed");
 
     // POST /jobs/{job_id}/export with type=model
-    const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), "e2e-export-"));
+    const exportDir = fs.mkdtempSync(e2eTmpPath("e2e-export-"));
     const exportPath = path.join(exportDir, "model_export.pkl");
 
     const exportRes = await request.post(`${API}/jobs/${jobId}/export`, {

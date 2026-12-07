@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import {
   API,
@@ -123,10 +124,14 @@ test.describe("Workspace advanced flows", () => {
   // 4. Error: load non-existent file
   // ---------------------------------------------------------------
   test("API: Load non-existent file returns error", async ({ request }) => {
+    const missingPath = e2eTmpPath(`e2e_missing_${randomUUID()}.csv`);
     const loadRes = await request.post(`${API}/workspace/data/path`, {
-      data: { path: "/tmp/nonexistent_file_12345.csv" }, // tmp-literal: expected refused
+      data: { path: missingPath },
     });
-    expect(loadRes.status()).toBeGreaterThanOrEqual(400);
+    expect(loadRes.status()).toBe(400);
+    const body = await loadRes.json();
+    expect(body.code).toBe("PATH_NOT_FOUND");
+    expect(body.detail).toBe(`Path not found: ${missingPath}`);
   });
 
   // ---------------------------------------------------------------
