@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { cancelJob } from "@/api/jobs";
 import { queryKeys } from "@/api/queryKeys";
 import { useJob } from "./useJob";
-import { useJobProgress } from "./useJobProgress";
+import { isTerminalJobStatus, useJobProgress } from "./useJobProgress";
 
 export interface UseJobLifecycleParams {
   jobId: string | null;
@@ -33,13 +33,14 @@ export function useJobLifecycle({
 }: UseJobLifecycleParams) {
   const queryClient = useQueryClient();
   const { data: job, refetch: refetchJob } = useJob(jobId);
-  const { progress, foldLog, liveWarnings, clearProgress } = useJobProgress({
-    jobId,
-    job,
-    onTerminal,
-    trackFoldLog,
-    onWsError,
-  });
+  const { progress, foldLog, liveWarnings, clearProgress, fireTerminal } =
+    useJobProgress({
+      jobId,
+      job,
+      onTerminal,
+      trackFoldLog,
+      onWsError,
+    });
 
   // Issue #238: ``useQueryClient`` returns the same underlying client
   // across renders but the hook's return value itself is not reference-
@@ -54,25 +55,33 @@ export function useJobLifecycle({
   // progress state is cleared regardless of the outcome.
   //
   // Issue #238: deps list only stable references. ``queryClientRef``
-  // is a ref (stable by definition); ``clearProgress`` is memoised in
-  // useJobProgress; ``refetchJob`` is stable via useQuery.
+  // is a ref (stable by definition). ``clearProgress`` and ``fireTerminal``
+  // are memoised in useJobProgress. ``refetchJob`` is stable via useQuery.
   const cancel = useCallback(async () => {
     if (!jobId) return;
+    let cancelSucceeded = false;
     try {
       await cancelJob(jobId);
+      cancelSucceeded = true;
       toast.info("Job cancelled");
     } catch {
       toast.error("Failed to cancel job");
     } finally {
       clearProgress();
-      await refetchJob();
+      const { data: refetchedJob } = await refetchJob();
       queryClientRef.current.invalidateQueries({
         queryKey: queryKeys.job(jobId),
       });
       queryClientRef.current.invalidateQueries({ queryKey: queryKeys.jobs() });
-      onTerminal?.();
+      if (cancelSucceeded || isTerminalJobStatus(refetchedJob?.status)) {
+        fireTerminal();
+      } else {
+        // Issue #237: release the UI after rejection and leave the guard
+        // available to report the still-running job's later completion.
+        onTerminal?.();
+      }
     }
-  }, [jobId, refetchJob, onTerminal, clearProgress]);
+  }, [jobId, refetchJob, onTerminal, clearProgress, fireTerminal]);
 
   return {
     job,
