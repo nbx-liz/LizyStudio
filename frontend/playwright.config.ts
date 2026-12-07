@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { E2E_JOBS_DIR, E2E_TMP_ROOT } from "./tests/e2e/helpers/temp-root";
 
 // Flaky-test strategy (Issue #29):
 // - CI retries failing tests twice before reporting red. Local runs do
@@ -17,9 +18,8 @@ export default defineConfig({
   timeout: 120_000,
   retries: CI ? 2 : 0,
   // Issue #256 / P-0088: before any spec runs, verify the backend on :8501
-  // is the E2E-configured one (LIZYSTUDIO_FILES_ROOT=/tmp). Fails loud if a
-  // developer forgot to stop ``uv run lizystudio --reload`` before invoking
-  // ``pnpm test:e2e``.
+  // uses the E2E temp root. This catches a dev server left running by
+  // ``uv run lizystudio --reload`` before invoking ``pnpm test:e2e``.
   globalSetup: "./tests/e2e/global-setup.ts",
   snapshotPathTemplate:
     "{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}",
@@ -31,8 +31,11 @@ export default defineConfig({
   },
   webServer: [
     {
-      command:
-        "LIZYSTUDIO_FILES_ROOT=/tmp LIZYSTUDIO_JOBS_DIR=/tmp/e2e_jobs uv run lizystudio --port 8501",
+      command: "uv run lizystudio --port 8501",
+      env: {
+        LIZYSTUDIO_FILES_ROOT: E2E_TMP_ROOT,
+        LIZYSTUDIO_JOBS_DIR: E2E_JOBS_DIR,
+      },
       url: "http://localhost:8501/api/workspace/status",
       reuseExistingServer: !process.env.CI,
       cwd: "..",

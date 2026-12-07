@@ -689,7 +689,10 @@ def test_only_the_exact_resource_info_event_is_captured_below_warning(
 @pytest.mark.parametrize(
     ("raw", "clean"),
     [
-        ("cannot open /tmp/pytest-1/x.parquet now", "cannot open <path> now"),
+        (
+            "cannot open /tmp/pytest-1/x.parquet now",  # tmp-literal: never opened
+            "cannot open <path> now",
+        ),
         ("reason=ValueError: '/home/u/My Data/x.csv'", "reason=ValueError: '<path>'"),
         ('path="/srv/data/a b.csv"', 'path="<path>"'),
         ("path=/srv/data/x.csv", "path=<path>"),
@@ -702,7 +705,10 @@ def test_only_the_exact_resource_info_event_is_captured_below_warning(
         ("/abs/at/start", "<path>"),
         # Right after a colon (round 2): a colon is not a URL by itself.
         ("cannot read:/srv/x", "cannot read:<path>"),
-        ("reason=ValueError:/tmp/a/b", "reason=ValueError:<path>"),
+        (
+            "reason=ValueError:/tmp/a/b",  # tmp-literal: never opened
+            "reason=ValueError:<path>",
+        ),
         ("path:/a", "path:<path>"),
     ],
 )

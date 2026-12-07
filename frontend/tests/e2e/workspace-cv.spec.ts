@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { API, createTestCsv } from "./helpers/api";
 import { waitForConfigSettle } from "./helpers/config-reflection";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -34,7 +35,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * its own spec (B-3b, deferred).
  */
 
-const CSV_PATH = "/tmp/e2e_cv_strategy.csv";
+const CSV_PATH = e2eTmpPath("e2e_cv_strategy.csv");
 
 // Allowed top-level keys per strategy. Must match the lizyml Pydantic
 // `*Config.model_fields` for each method. If a backend bump adds or

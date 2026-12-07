@@ -9,11 +9,12 @@
 import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
 function createTestCsv(): string {
-  const csvPath = "/tmp/e2e_retune_test_data.csv";
+  const csvPath = e2eTmpPath("e2e_retune_test_data.csv");
   const rows = ["id,age,income,gender,target"];
   for (let i = 0; i < 100; i++) {
     rows.push(

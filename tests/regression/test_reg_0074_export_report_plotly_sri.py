@@ -54,7 +54,7 @@ def completed_job(job_store: JobStore) -> Job:
         job_type="fit",
     )
     job.status = "completed"
-    job.model_path = "/tmp/fake_model"
+    job.model_path = "/tmp/fake_model"  # tmp-literal: never opened
     job.fit_result = FitSummary(
         metrics={"auc": 0.95},
         fold_count=5,

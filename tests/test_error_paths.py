@@ -8,6 +8,8 @@ and the ``error.code`` string from the StudioError envelope.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,9 +21,10 @@ class TestDataErrors:
 
     def test_load_nonexistent_path(self, client: TestClient) -> None:
         """POST /workspace/data/path with missing file returns PATH_NOT_FOUND."""
+        missing_path = "/tmp/nonexistent_e2e_file.csv"  # tmp-literal: expected refused
         resp = client.post(
             "/api/workspace/data/path",
-            json={"path": "/tmp/nonexistent_e2e_file.csv"},
+            json={"path": missing_path},
         )
         assert resp.status_code == 400
         assert resp.json()["code"] == "PATH_NOT_FOUND"
@@ -129,9 +132,10 @@ class TestJobErrors:
 
     def test_export_nonexistent_job(self, client: TestClient) -> None:
         """POST /jobs/{non_existent_id}/export returns 404."""
+        output_path = "/tmp/out.pkl"  # tmp-literal: expected refused
         resp = client.post(
             "/api/jobs/non-existent-job-id/export",
-            json={"export_type": "model", "output_path": "/tmp/out.pkl"},
+            json={"export_type": "model", "output_path": output_path},
         )
         assert resp.status_code == 404
 
@@ -149,7 +153,9 @@ class TestJobErrors:
 class TestInferenceErrors:
     """Error paths for inference endpoints."""
 
-    def test_inference_nonexistent_job(self, client: TestClient) -> None:
+    def test_inference_nonexistent_job(
+        self, client: TestClient, tmp_path: Path
+    ) -> None:
         """POST /inference/run with non-existent job returns a precise error.
 
         The path validation runs first, so if the data path is outside
@@ -161,7 +167,7 @@ class TestInferenceErrors:
             "/api/inference/run",
             json={
                 "job_id": "nonexistent",
-                "data": {"source_type": "path", "path": "/tmp/data.csv"},
+                "data": {"source_type": "path", "path": str(tmp_path / "data.csv")},
                 "return_shap": False,
                 "evaluate": False,
             },
@@ -198,5 +204,6 @@ class TestFileErrors:
         the 404 so that a later PR adding the endpoint must
         deliberately update this test as well.
         """
-        resp = client.get("/api/files/browse?path=/tmp/nonexistent_dir_xyz")
+        path = "/tmp/nonexistent_dir_xyz"  # tmp-literal: expected refused
+        resp = client.get(f"/api/files/browse?path={path}")
         assert resp.status_code == 404

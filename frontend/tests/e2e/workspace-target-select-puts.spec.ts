@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * Issue #529 regression spec — partial-body PUTs from MetricsChips.
@@ -39,7 +40,7 @@ import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
  *      down further).
  */
 
-const CSV_PATH = "/tmp/e2e_target_select_puts.csv";
+const CSV_PATH = e2eTmpPath("e2e_target_select_puts.csv");
 // Local measurement: 2 PUTs after #529 + #530 fixes (target-select replace +
 // auto-reset patch-many [objective, metric] merged by the funnel). Budget of
 // 3 gives a 1-PUT headroom for CI scheduling variance (e.g. a third PUT only

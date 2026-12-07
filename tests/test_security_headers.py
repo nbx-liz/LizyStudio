@@ -6,6 +6,7 @@ X-Content-Type-Options, and X-Frame-Options headers.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def prod_client(
 ) -> Iterator[TestClient]:
     """TestClient without --reload (production mode)."""
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_path / "jobs"))
-    tmp_root = Path("/tmp").resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
     monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
     import lizystudio.security as sec
 
@@ -101,7 +102,7 @@ class TestDevModeHeaders:
     ) -> Iterator[TestClient]:
         """TestClient in reload/dev mode."""
         monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_path / "jobs"))
-        tmp_root = Path("/tmp").resolve()
+        tmp_root = Path(tempfile.gettempdir()).resolve()
         monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
         import lizystudio.security as sec
 

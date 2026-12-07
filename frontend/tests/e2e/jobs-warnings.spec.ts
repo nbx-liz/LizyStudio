@@ -169,7 +169,7 @@ test.describe("Job warnings banner (P-0117 D4)", () => {
     const baseline = await measure();
 
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    await stubJob(page, "completed", [`path /var/tmp/${"x".repeat(80)}`]);
+    await stubJob(page, "completed", [`path /var/tmp/${"x".repeat(80)}`]); // tmp-literal: never opened
     await page.reload();
     await expect(page.getByTestId("job-warnings")).toBeVisible();
     const withToken = await measure();

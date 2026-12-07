@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
 import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -27,7 +28,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * eventual correctness.
  */
 
-const CSV_PATH = "/tmp/e2e_cv_strategy_puts.csv";
+const CSV_PATH = e2eTmpPath("e2e_cv_strategy_puts.csv");
 const PUT_BUDGET = 2;
 const SPLIT_PREVIEW_BUDGET = 1;
 

@@ -25,9 +25,11 @@ import { expect, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { API, createTestCsv, setupAndFit, waitForJobDone } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const RUN_TAG = randomBytes(4).toString("hex");
-const tmp = (label: string) => `/tmp/e2e_slot_release_${RUN_TAG}_${label}.csv`;
+const tmp = (label: string) =>
+  e2eTmpPath(`e2e_slot_release_${RUN_TAG}_${label}.csv`);
 
 test.describe("Slot release invariants (P-0099 v3-17c)", () => {
   // Fits on the test machine generally finish in 5-15s; allow generous

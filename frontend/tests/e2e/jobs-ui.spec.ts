@@ -8,6 +8,7 @@ import {
   waitForJobDone,
 } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * B-1 (gui-e2e-plan §4.1) — Jobs page UI E2E coverage.
@@ -24,7 +25,7 @@ import { dismissOnboarding } from "./helpers/onboarding";
  * area does not mask regressions elsewhere.
  */
 
-const CSV_PATH = "/tmp/e2e_jobs_ui.csv";
+const CSV_PATH = e2eTmpPath("e2e_jobs_ui.csv");
 
 test.describe("Jobs page UI (B-1)", () => {
   test.setTimeout(120_000);
@@ -323,8 +324,8 @@ test.describe("Jobs page UI (B-1)", () => {
 
       // Pick the format chip (re-selecting "Model" is harmless). This
       // also resets the output-path input to ``./exports/job_N_<fmt>``,
-      // which the backend rejects (outside the allowed ``/tmp`` root) —
-      // so overwrite it with a /tmp path AFTER the chip click.
+      // which the backend rejects (outside the files root) —
+      // so overwrite it with a path inside the files root AFTER the chip click.
       // ``model`` → lizyml ``Model.export(dir)`` writes pkl/metadata into
       // the dir (created if absent); ``report`` → a single .html file
       // (the .html suffix avoids ``export_report``'s "treat as dir" branch).
@@ -336,8 +337,8 @@ test.describe("Jobs page UI (B-1)", () => {
         .click();
       const outPath =
         format === "model"
-          ? `/tmp/e2e_export_model_${jobId}`
-          : `/tmp/e2e_export_report_${jobId}.html`;
+          ? e2eTmpPath(`e2e_export_model_${jobId}`)
+          : e2eTmpPath(`e2e_export_report_${jobId}.html`);
       await dialog.getByRole("textbox").first().fill(outPath);
 
       // The confirm button inside the dialog is also labelled "Export"

@@ -114,13 +114,13 @@ def test_lizyml_adapter_passes_storage_and_study_name_through() -> None:
 
     adapter.tune(
         mock_model,
-        storage="sqlite:///tmp/test.db",
+        storage="sqlite:///tmp/test.db",  # tmp-literal: never opened
         study_name="studio-tune-abc",
     )
 
     mock_model.tune.assert_called_once()
     _, kwargs = mock_model.tune.call_args
-    assert kwargs.get("storage") == "sqlite:///tmp/test.db"
+    assert kwargs.get("storage") == "sqlite:///tmp/test.db"  # tmp-literal: never opened
     assert kwargs.get("study_name") == "studio-tune-abc"
 
 
@@ -134,11 +134,11 @@ def test_lizyml_adapter_passes_storage_when_only_one_set() -> None:
     mock_model = MagicMock()
     mock_model.tune.return_value = _make_mock_tune_result()
 
-    adapter.tune(mock_model, storage="sqlite:///tmp/x.db")
+    adapter.tune(mock_model, storage="sqlite:///tmp/x.db")  # tmp-literal: never opened
 
     _, kwargs = mock_model.tune.call_args
     assert "storage" in kwargs
-    assert kwargs["storage"] == "sqlite:///tmp/x.db"
+    assert kwargs["storage"] == "sqlite:///tmp/x.db"  # tmp-literal: never opened
     assert "study_name" in kwargs
     assert kwargs["study_name"] is None
 
@@ -152,10 +152,11 @@ def test_lizyml_adapter_storage_kwargs_propagate_through_re_tune_rounds() -> Non
     mock_model.tune.return_value = _make_mock_tune_result()
 
     re_tune = {"n_rounds": 3, "n_trials": 5}
+    storage = "sqlite:///tmp/rt.db"  # tmp-literal: never opened
     adapter.tune(
         mock_model,
         re_tune=re_tune,
-        storage="sqlite:///tmp/rt.db",
+        storage=storage,
         study_name="studio-tune-rt",
     )
 
@@ -164,7 +165,7 @@ def test_lizyml_adapter_storage_kwargs_propagate_through_re_tune_rounds() -> Non
     assert mock_model.tune.call_count == 3
     for call in mock_model.tune.call_args_list:
         _, kwargs = call
-        assert kwargs.get("storage") == "sqlite:///tmp/rt.db", (
+        assert kwargs.get("storage") == storage, (
             "Optuna study identity must be stable across re-tune rounds"
         )
         assert kwargs.get("study_name") == "studio-tune-rt"

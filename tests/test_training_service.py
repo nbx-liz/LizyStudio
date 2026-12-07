@@ -70,7 +70,7 @@ def mock_backend() -> MagicMock:
         metric_name="auc",
         direction="maximize",
     )
-    backend.export_model.return_value = "/tmp/model"
+    backend.export_model.return_value = "/tmp/model"  # tmp-literal: never opened
     return backend
 
 

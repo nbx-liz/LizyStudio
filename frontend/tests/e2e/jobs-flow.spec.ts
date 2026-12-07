@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
@@ -10,7 +11,7 @@ const API = "http://localhost:8501/api";
  * Columns: id, age, gender, target (binary classification).
  */
 function createTestCsv(rows = 100): string {
-  const csvPath = "/tmp/e2e_jobs_test_data.csv";
+  const csvPath = e2eTmpPath("e2e_jobs_test_data.csv");
   const lines = ["id,age,gender,target"];
   for (let i = 0; i < rows; i++) {
     lines.push(`${i},${20 + (i % 50)},${i % 2 === 0 ? "M" : "F"},${i % 2}`);

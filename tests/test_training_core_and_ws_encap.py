@@ -363,8 +363,9 @@ def test_run_pickle_preflight_translates_backend_exception() -> None:
         def preflight_checkpoint_dir(self, _job_dir: Path) -> None:
             raise CheckpointPreflightError("schema mismatch")
 
+    job_dir = Path("/tmp/unused")  # tmp-literal: never opened
     with pytest.raises(PicklePreflightFailedError, match="schema mismatch"):
-        _run_pickle_preflight(_StubBackend(), Path("/tmp/unused"))
+        _run_pickle_preflight(_StubBackend(), job_dir)
 
 
 def test_run_pickle_preflight_is_noop_when_backend_accepts() -> None:
@@ -377,8 +378,9 @@ def test_run_pickle_preflight_is_noop_when_backend_accepts() -> None:
         def preflight_checkpoint_dir(self, job_dir: Path) -> None:
             calls.append(job_dir)
 
-    _run_pickle_preflight(_StubBackend(), Path("/tmp/jobdir"))
-    assert calls == [Path("/tmp/jobdir")]
+    job_dir = Path("/tmp/jobdir")  # tmp-literal: never opened
+    _run_pickle_preflight(_StubBackend(), job_dir)
+    assert calls == [job_dir]
 
 
 # --- Issue #240 — _run_subprocess_job optional-kwarg dispatch -------------
@@ -404,7 +406,7 @@ class _StubWsWithData:
     """WorkspaceState stub with a loaded data_ref."""
 
     class _DR:
-        path = "/tmp/data.csv"
+        path = "/tmp/data.csv"  # tmp-literal: never opened
 
     def __init__(self) -> None:
         self.data_ref = _StubWsWithData._DR()
@@ -443,7 +445,7 @@ def _admitted_tune_job(tmp_path: Path) -> tuple[Any, Any, Any]:
         config={},
         data_ref=DataRef(
             source_type="upload",
-            path="/tmp/data.csv",
+            path="/tmp/data.csv",  # tmp-literal: never opened
             filename="data.csv",
             fingerprint="fp",
             shape=(1, 1),

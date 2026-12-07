@@ -141,8 +141,8 @@ for (const scenario of SCENARIOS) {
   test(`capture ${scenario.name}`, async ({ page }, testInfo) => {
     const reset = await page.request.post(`${API}/workspace/reset`);
     expect(reset.status()).toBe(200);
-    // The backend reads paths under LIZYSTUDIO_FILES_ROOT=/tmp.
-    const csvPath = `/tmp/fixture_capture_${scenario.name}.csv`;
+    // The backend reads paths under LIZYSTUDIO_FILES_ROOT=/tmp. tmp-literal: capture driver
+    const csvPath = `/tmp/fixture_capture_${scenario.name}.csv`; // tmp-literal: capture driver
     copyFileSync(resolve(FIXTURES, scenario.name, "data.csv"), csvPath);
 
     await seedUiWorkspace(page, testInfo, {

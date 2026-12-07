@@ -168,7 +168,7 @@ def test_successful_exit_does_not_rewrite_state(
         outcome=Outcome(status="completed"),
         fit_result=None,
         tune_result=None,
-        model_path="/tmp/fake",
+        model_path="/tmp/fake",  # tmp-literal: never opened
     )
 
     _patch_subprocess(monkeypatch, returncode=0)

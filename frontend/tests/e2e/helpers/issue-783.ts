@@ -7,11 +7,12 @@ import type {
 import { expect } from "@playwright/test";
 import * as fs from "node:fs";
 import { API } from "./api";
+import { e2eTmpPath } from "./temp-root";
 import { seedUiWorkspace } from "./workspace-ui";
 
 /** Shared setup for the Issue #783 regression specs. */
 
-export const CSV_PATH = "/tmp/e2e_regression_783.csv";
+export const CSV_PATH = e2eTmpPath("e2e_regression_783.csv");
 
 export function writeCsv(): void {
   const rows = ["id,age,income,target"];

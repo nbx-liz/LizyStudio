@@ -52,7 +52,7 @@ def _seed_running_active_job(store: JobStore) -> str:
     """
     data_ref = DataRef(
         source_type="path",
-        path="/tmp/dummy.csv",
+        path="/tmp/dummy.csv",  # tmp-literal: never opened
         filename="dummy.csv",
         fingerprint="abc",
         shape=(10, 2),
@@ -123,7 +123,7 @@ def test_reset_with_completed_slot_holder_releases_slot(
     store = _get_job_store(client)
     data_ref = DataRef(
         source_type="path",
-        path="/tmp/dummy.csv",
+        path="/tmp/dummy.csv",  # tmp-literal: never opened
         filename="dummy.csv",
         fingerprint="abc",
         shape=(10, 2),

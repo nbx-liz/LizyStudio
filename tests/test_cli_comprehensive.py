@@ -80,7 +80,7 @@ class TestCliAllOptions:
                     "--backend",
                     "custom",
                     "--jobs-dir",
-                    "/tmp/test_jobs",
+                    "/tmp/test_jobs",  # tmp-literal: never opened
                 ]
             )
             mock_run.assert_called_once_with(
@@ -120,9 +120,10 @@ class TestCliAllOptions:
     def test_jobs_dir_is_path_type(self) -> None:
         """--jobs-dir is parsed as a Path, stored as str in env."""
         with patch("uvicorn.run"):
-            main(["--jobs-dir", "/tmp/j"])
+            jobs_dir = "/tmp/j"  # tmp-literal: never opened
+            main(["--jobs-dir", jobs_dir])
             # The env var stores the string representation
-            assert os.environ["LIZYSTUDIO_JOBS_DIR"] == "/tmp/j"
+            assert os.environ["LIZYSTUDIO_JOBS_DIR"] == jobs_dir
 
 
 class TestCliDefaults:

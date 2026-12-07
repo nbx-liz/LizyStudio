@@ -10,7 +10,7 @@ import { waitForStableUI } from "../helpers/visual";
  * and form state visual verification.
  */
 
-// Nightly reuses /tmp/e2e_jobs across runs, so Jobs-page screenshots
+// Nightly reuses the E2E jobs directory across runs, so Jobs-page screenshots
 // capture every stale job an earlier session left behind. Wipe the
 // jobs_dir once per file so ``jobs-dark`` / ``jobs-light`` /
 // ``jobs-empty-state`` reflect a clean slate (matching the golden).
