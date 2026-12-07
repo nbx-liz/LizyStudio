@@ -187,21 +187,53 @@ test.describe("Accessibility scan @a11y", () => {
           theme === "dark" ? 1 : 0,
         );
 
-        let results = await createScanner(page).analyze();
-        let badgeContrastEvaluated = false;
+        const results = await createScanner(page).analyze();
         if (status === "failed") {
-          badgeContrastEvaluated = await wasBadgeContrastEvaluated(
+          const scans = [{ name: "first scan", results }];
+          let badgeContrastEvaluated = await wasBadgeContrastEvaluated(
             results,
             failedBadge,
           );
           if (!badgeContrastEvaluated) {
             await failedBadge.scrollIntoViewIfNeeded();
-            results = await createScanner(page).analyze();
+            const retryResults = await createScanner(page).analyze();
+            scans.push({ name: "retry scan", results: retryResults });
             badgeContrastEvaluated = await wasBadgeContrastEvaluated(
-              results,
+              retryResults,
               failedBadge,
             );
           }
+
+          for (const { name, results: scanResults } of scans) {
+            const { violations } = scanResults;
+            if (violations.length > 0) {
+              console.log(
+                `${view} a11y violations (${theme}, ${name}):`,
+                JSON.stringify(
+                  violations.map((v) => ({
+                    id: v.id,
+                    impact: v.impact,
+                    description: v.description,
+                    nodes: v.nodes.length,
+                  })),
+                  null,
+                  2,
+                ),
+              );
+            }
+            expect
+              .soft(
+                violations,
+                `Found ${violations.length} a11y violations on ${view} (${theme}, ${name})`,
+              )
+              .toHaveLength(0);
+          }
+
+          expect(
+            badgeContrastEvaluated,
+            `${view} (${theme}): Failed badge contrast was not evaluated`,
+          ).toBe(true);
+          return;
         }
 
         if (results.violations.length > 0) {
@@ -220,12 +252,6 @@ test.describe("Accessibility scan @a11y", () => {
           );
         }
 
-        if (status === "failed") {
-          expect(
-            badgeContrastEvaluated,
-            `${view} (${theme}): Failed badge contrast was not evaluated`,
-          ).toBe(true);
-        }
         expect(
           results.violations,
           `Found ${results.violations.length} a11y violations on ${view} (${theme})`,
