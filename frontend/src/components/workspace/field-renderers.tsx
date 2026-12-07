@@ -10,7 +10,12 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { type Defs, resolveSchema, type SchemaProperty } from "./config-utils";
+import {
+  type Defs,
+  matchesAlternativeConst,
+  resolveSchema,
+  type SchemaProperty,
+} from "./config-utils";
 import { FormField } from "./FormField";
 import { NumberInput } from "./NumberInput";
 
@@ -420,15 +425,28 @@ function renderDiscriminatedUnion(
               });
               if (!shared) distinguishingConsts.push([key, constValue]);
             }
-            onChange(
-              path,
-              distinguishingConsts.length === 0
-                ? defaultValue
-                : {
-                    ...defaultValue,
-                    ...Object.fromEntries(distinguishingConsts),
-                  },
-            );
+            if (distinguishingConsts.length === 0) {
+              onChange(path, defaultValue);
+              return;
+            }
+
+            const consts = Object.fromEntries(distinguishingConsts);
+            const nextValue = { ...defaultValue, ...consts };
+            // resolveSchema selects the first alternative with a matching const.
+            for (const earlier of alternatives.slice(0, idx)) {
+              for (const [key, property] of Object.entries(
+                earlier.properties ?? {},
+              )) {
+                if (
+                  Object.hasOwn(nextValue, key) &&
+                  !Object.hasOwn(consts, key) &&
+                  matchesAlternativeConst(property, key, nextValue, defs)
+                ) {
+                  delete nextValue[key];
+                }
+              }
+            }
+            onChange(path, nextValue);
           }}
         >
           <SelectTrigger aria-label={label} className="h-8 text-xs">

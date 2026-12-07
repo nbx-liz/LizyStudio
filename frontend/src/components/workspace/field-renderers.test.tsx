@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Defs, SchemaProperty } from "./config-utils";
+import { type Defs, resolveSchema, type SchemaProperty } from "./config-utils";
 import {
   renderBooleanField,
   renderEnumField,
@@ -741,6 +741,73 @@ describe("renderField — discriminated union onValueChange", () => {
 
   it.each([
     {
+      scenario: "drops a default key that matches an earlier alternative",
+      defaultValue: { kind: "a" },
+      expected: { mode: "b" },
+    },
+    {
+      scenario: "keeps a default key that matches no earlier alternative",
+      defaultValue: { kind: "z" },
+      expected: { kind: "z", mode: "b" },
+    },
+    {
+      scenario: "keeps a default key that only matches a later alternative",
+      defaultValue: { format: "c" },
+      expected: { format: "c", mode: "b" },
+      laterAlternatives: [
+        {
+          type: "object",
+          title: "Option C",
+          properties: { format: { const: "c" } },
+        },
+      ],
+    },
+  ])(
+    "$scenario when switching anyOf variants",
+    async ({ defaultValue, expected, laterAlternatives = [] }) => {
+      const user = userEvent.setup();
+      const onChange = vi.fn<OnChange>();
+      const prop: SchemaProperty = {
+        title: "Strategy",
+        anyOf: [
+          {
+            type: "object",
+            title: "Option A",
+            properties: { kind: { const: "a" } },
+          },
+          {
+            type: "object",
+            title: "Option B",
+            properties: { mode: { const: "b" } },
+            default: defaultValue,
+          },
+          ...laterAlternatives,
+        ],
+      };
+      const field = (value: unknown) =>
+        renderField(prop, "strategy", ["strategy"], value, onChange, emptyDefs);
+      const { rerender } = renderNode(field({ kind: "a" }));
+
+      const trigger = screen.getByRole("combobox", { name: "Strategy" });
+      expect(trigger).toHaveTextContent("Option A");
+      await user.click(trigger);
+      await user.click(await screen.findByRole("option", { name: "Option B" }));
+
+      expect(onChange).toHaveBeenCalledTimes(1);
+      const emitted = onChange.mock.calls[0][1];
+      expect(
+        resolveSchema(prop, emptyDefs, emitted).activeAlternativeIndex,
+      ).toBe(1);
+      expect(onChange.mock.calls[0]).toStrictEqual([["strategy"], expected]);
+      rerender(<TooltipProvider>{field(emitted)}</TooltipProvider>);
+      expect(
+        screen.getByRole("combobox", { name: "Strategy" }),
+      ).toHaveTextContent("Option B");
+    },
+  );
+
+  it.each([
+    {
       scenario: "without a default",
       defaultValue: undefined,
       expected: { mode: "b", enabled: false },
@@ -788,6 +855,7 @@ describe("renderField — discriminated union onValueChange", () => {
       expect(onChange).toHaveBeenCalledTimes(1);
       expect(onChange).toHaveBeenCalledWith(["strategy"], expected);
       const emitted = onChange.mock.calls[0][1];
+      expect(resolveSchema(prop, defs, emitted).activeAlternativeIndex).toBe(1);
       rerender(<TooltipProvider>{field(emitted)}</TooltipProvider>);
       expect(
         screen.getByRole("combobox", { name: "Strategy" }),
@@ -850,6 +918,7 @@ describe("renderField — discriminated union onValueChange", () => {
       expect(onChange.mock.calls[0]).toStrictEqual([["strategy"], expected]);
       if (expected === null) return;
       const emitted = onChange.mock.calls[0][1];
+      expect(resolveSchema(prop, defs, emitted).activeAlternativeIndex).toBe(1);
       rerender(<TooltipProvider>{field(emitted)}</TooltipProvider>);
       expect(
         screen.getByRole("combobox", { name: "Strategy" }),

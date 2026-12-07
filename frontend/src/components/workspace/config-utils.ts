@@ -106,6 +106,20 @@ export function isNullableUnion(anyOf: SchemaProperty[]): boolean {
 
 // --- Schema resolution ---
 
+export function matchesAlternativeConst(
+  property: SchemaProperty,
+  key: string,
+  value: Record<string, unknown>,
+  defs: Defs,
+  visited?: Set<string>,
+): boolean {
+  const resolved = resolveSchema(property, defs, undefined, visited);
+  return (
+    resolved.const !== undefined &&
+    String(resolved.const) === String(value[key])
+  );
+}
+
 export function resolveSchema(
   prop: SchemaProperty,
   defs: Defs,
@@ -170,13 +184,9 @@ export function resolveSchema(
       if (currentObj) {
         const matchIndex = resolvedAlternatives.findIndex((alt) => {
           if (!alt.properties) return false;
-          return Object.entries(alt.properties).some(([k, p]) => {
-            const resolved = resolveSchema(p, defs, undefined, _visited);
-            return (
-              resolved.const !== undefined &&
-              String(resolved.const) === String(currentObj[k])
-            );
-          });
+          return Object.entries(alt.properties).some(([k, p]) =>
+            matchesAlternativeConst(p, k, currentObj, defs, _visited),
+          );
         });
         if (matchIndex >= 0) activeAlternativeIndex = matchIndex;
       }
