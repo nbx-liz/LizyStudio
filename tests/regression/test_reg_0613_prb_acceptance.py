@@ -29,8 +29,12 @@ import pytest
 from lizystudio.backends.types import DataRef
 from lizystudio.services import subprocess_runner
 from lizystudio.services._job_lifecycle import JobLifecycle
-from lizystudio.services._job_lifecycle_types import Outcome, RunToken
-from lizystudio.services._job_outcome_file import read_outcome, write_outcome
+from lizystudio.services._job_lifecycle_types import LifecycleEffects, Outcome, RunToken
+from lizystudio.services._job_outcome_file import (
+    ChildOutcome,
+    read_outcome,
+    write_outcome,
+)
 from lizystudio.services.jobs import Job, JobStore
 from tests.regression import test_reg_0613_restart_and_fence as fence
 from tests.regression.p0119_harness import (
@@ -67,6 +71,53 @@ def _admitted(store: JobStore) -> tuple[Any, Any]:
     return job, token
 
 
+class _ReconciliationCalls:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._reads: list[tuple[Path, ChildOutcome | None]] = []
+        self._commits: list[tuple[RunToken, Outcome, LifecycleEffects | None]] = []
+        read = subprocess_runner.read_outcome
+        commit = JobLifecycle.commit
+
+        def record_read(path: Path) -> ChildOutcome | None:
+            record = read(path)
+            self._reads.append((path, record))
+            return record
+
+        def record_commit(
+            lifecycle: JobLifecycle, token: RunToken, outcome: Outcome
+        ) -> LifecycleEffects | None:
+            effects = commit(lifecycle, token, outcome)
+            self._commits.append((token, outcome, effects))
+            return effects
+
+        monkeypatch.setattr(subprocess_runner, "read_outcome", record_read)
+        monkeypatch.setattr(JobLifecycle, "commit", record_commit)
+
+    def assert_completed_submission(
+        self, path: Path, token: RunToken
+    ) -> LifecycleEffects | None:
+        reads = [record for read_path, record in self._reads if read_path == path]
+        assert len(reads) == 1, (
+            "the parent did not read the job's outcome file exactly once"
+        )
+        record = reads[0]
+        assert record is not None, "the parent did not read a valid child outcome"
+        assert record.outcome.status == "completed"
+        assert record.run_gen == token.run_gen
+
+        commits = [
+            (outcome, effects)
+            for run, outcome, effects in self._commits
+            if run == token
+        ]
+        assert len(commits) == 1, "the parent did not commit exactly once for the run"
+        submitted, effects = commits[0]
+        assert submitted is record.outcome, (
+            "the parent did not commit the outcome it read"
+        )
+        return effects
+
+
 # --- 通知 -----------------------------------------------------------------
 
 
@@ -75,6 +126,7 @@ def test_cancel_after_the_child_outcome_emits_one_cancelled_frame(
 ) -> None:
     """通知: the child finished and wrote ``completed``; the cancel lands
     before the parent's commit. One terminal frame, ``JOB_CANCELLED``."""
+    calls = _ReconciliationCalls(monkeypatch)
     gate = cenv.gate()
     gated_reconcile = gate.wrap(subprocess_runner._reconcile_subprocess_result)
     live_token: RunToken | None = None
@@ -100,6 +152,7 @@ def test_cancel_after_the_child_outcome_emits_one_cancelled_frame(
     gate.release.set()
     cenv.join()
     assert reconcile_returned, "the gated reconciliation did not return normally"
+    calls.assert_completed_submission(outcome_path, live_token)
     assert not outcome_path.exists(), "reconciliation did not consume the outcome file"
     assert cenv.rec.terminal_frames(job_id) == ["error:JOB_CANCELLED"]
     assert cenv.status(job_id) == "cancelled"
@@ -215,9 +268,20 @@ def test_window3_subprocess_a_force_released_childs_outcome_is_dropped(
     )
     children = _HeldChildren()
     monkeypatch.setattr(subprocess_runner, "_supervise_child", children)
+    calls = _ReconciliationCalls(monkeypatch)
+    run_job = subprocess_runner.run_job_in_subprocess
+    launched_tokens: dict[str, RunToken] = {}
+
+    def record_launch(*, token: RunToken, **kwargs: Any) -> Job:
+        launched_tokens[token.job_id] = token
+        return run_job(token=token, **kwargs)
+
+    monkeypatch.setattr(subprocess_runner, "run_job_in_subprocess", record_launch)
     old_id = env.post("/api/workspace/tune").json()["job_id"]
     old_child = children.child(0)
     old_child.gate.wait_reached()
+    old_token = launched_tokens.get(old_id)
+    assert old_token is not None, "the old run's launch token was not recorded"
     old_thread = env.ws.previous_job_thread()
     assert old_thread is not None, "the old worker thread was not registered"
     with short_reset_wait(monkeypatch, 0.3):
@@ -233,6 +297,12 @@ def test_window3_subprocess_a_force_released_childs_outcome_is_dropped(
     assert old_child.hold_returned is True, "the old child's gate expired"
     assert old_child.completed_outcome_written, (
         "the old child did not write a completed outcome"
+    )
+    old_outcome_path = env.store.path_for(old_id, "outcome")
+    effects = calls.assert_completed_submission(old_outcome_path, old_token)
+    assert effects is None, "the old child's completed commit was not dropped"
+    assert not old_outcome_path.exists(), (
+        "reconciliation did not consume the old outcome file"
     )
     expected_fields = {
         "event='lifecycle.stale_commit_dropped'",
