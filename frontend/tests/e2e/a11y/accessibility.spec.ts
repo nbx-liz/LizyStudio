@@ -137,9 +137,7 @@ test.describe("Accessibility scan @a11y", () => {
   for (const theme of ["light", "dark"] as const) {
     for (const status of ["running", "failed"] as const) {
       const view = `Job detail (${status} job)`;
-      test(`${view} has no critical a11y violations (${theme})`, async ({
-        page,
-      }) => {
+      test(`${view} has no a11y violations (${theme})`, async ({ page }) => {
         await page.addInitScript(
           (theme) => localStorage.setItem("theme", theme),
           theme,
@@ -170,15 +168,11 @@ test.describe("Accessibility scan @a11y", () => {
 
         const results = await createScanner(page).analyze();
 
-        const critical = results.violations.filter(
-          (v) => v.impact === "critical" || v.impact === "serious",
-        );
-
-        if (critical.length > 0) {
+        if (results.violations.length > 0) {
           console.log(
             `${view} a11y violations (${theme}):`,
             JSON.stringify(
-              critical.map((v) => ({
+              results.violations.map((v) => ({
                 id: v.id,
                 impact: v.impact,
                 description: v.description,
@@ -191,8 +185,8 @@ test.describe("Accessibility scan @a11y", () => {
         }
 
         expect(
-          critical,
-          `Found ${critical.length} critical/serious a11y violations on ${view} (${theme})`,
+          results.violations,
+          `Found ${results.violations.length} a11y violations on ${view} (${theme})`,
         ).toHaveLength(0);
       });
     }
