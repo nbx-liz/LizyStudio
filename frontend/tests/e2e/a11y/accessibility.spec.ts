@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { dismissOnboarding } from "../helpers/onboarding";
 
 /**
@@ -21,6 +21,26 @@ function createScanner(page: Page) {
   return new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa"])
     .disableRules(KNOWN_ISSUES);
+}
+
+function wasBadgeContrastEvaluated(
+  results: Awaited<ReturnType<AxeBuilder["analyze"]>>,
+  badge: Locator,
+) {
+  const selectors = [...results.passes, ...results.violations]
+    .filter(({ id }) => id === "color-contrast")
+    .flatMap(({ nodes }) => nodes)
+    .flatMap(({ target }) =>
+      target.length === 1 && typeof target[0] === "string" ? [target[0]] : [],
+    );
+
+  return badge.evaluate(
+    (element, selectors) =>
+      selectors.some(
+        (selector) => element.ownerDocument.querySelector(selector) === element,
+      ),
+    selectors,
+  );
 }
 
 const JOB_ID = "e2e-a11y-job-1";
@@ -155,18 +175,34 @@ test.describe("Accessibility scan @a11y", () => {
         ).toBeVisible({
           timeout: 15_000,
         });
+        const failedBadge = page
+          .getByText("\u2717 Failed", { exact: true })
+          .and(page.locator('[data-slot="badge"][data-variant="destructive"]'));
         if (status === "running") {
           await expect(page.getByRole("progressbar")).toBeVisible();
         } else {
-          await expect(
-            page.getByText("\u2717 Failed", { exact: true }),
-          ).toBeVisible();
+          await expect(failedBadge).toBeVisible();
         }
         await expect(page.locator("html.dark")).toHaveCount(
           theme === "dark" ? 1 : 0,
         );
 
-        const results = await createScanner(page).analyze();
+        let results = await createScanner(page).analyze();
+        let badgeContrastEvaluated = false;
+        if (status === "failed") {
+          badgeContrastEvaluated = await wasBadgeContrastEvaluated(
+            results,
+            failedBadge,
+          );
+          if (!badgeContrastEvaluated) {
+            await failedBadge.scrollIntoViewIfNeeded();
+            results = await createScanner(page).analyze();
+            badgeContrastEvaluated = await wasBadgeContrastEvaluated(
+              results,
+              failedBadge,
+            );
+          }
+        }
 
         if (results.violations.length > 0) {
           console.log(
@@ -184,6 +220,12 @@ test.describe("Accessibility scan @a11y", () => {
           );
         }
 
+        if (status === "failed") {
+          expect(
+            badgeContrastEvaluated,
+            `${view} (${theme}): Failed badge contrast was not evaluated`,
+          ).toBe(true);
+        }
         expect(
           results.violations,
           `Found ${results.violations.length} a11y violations on ${view} (${theme})`,
