@@ -18,8 +18,8 @@ export default defineConfig({
   timeout: 120_000,
   retries: CI ? 2 : 0,
   // Issue #256 / P-0088: before any spec runs, verify the backend on :8501
-  // uses the E2E temp root. This catches a dev server left running by
-  // ``uv run lizystudio --reload`` before invoking ``pnpm test:e2e``.
+  // reports the E2E temp root as its files root. The guard also rejects the
+  // home directory as a temp root because a reused dev server reports it too.
   globalSetup: "./tests/e2e/global-setup.ts",
   snapshotPathTemplate:
     "{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}",
@@ -35,6 +35,7 @@ export default defineConfig({
       env: {
         LIZYSTUDIO_FILES_ROOT: E2E_TMP_ROOT,
         LIZYSTUDIO_JOBS_DIR: E2E_JOBS_DIR,
+        TMPDIR: E2E_TMP_ROOT,
       },
       url: "http://localhost:8501/api/workspace/status",
       reuseExistingServer: !process.env.CI,

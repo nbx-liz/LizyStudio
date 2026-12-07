@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
 import type { FullConfig } from "@playwright/test";
 import { E2E_TMP_ROOT } from "./helpers/temp-root";
 
@@ -8,18 +10,23 @@ import { E2E_TMP_ROOT } from "./helpers/temp-root";
  * then kicks off ``pnpm test:e2e``, Playwright's ``reuseExistingServer``
  * hits the already-listening process on port 8501 and skips its own
  * managed backend. That process uses the default ``LIZYSTUDIO_FILES_ROOT``
- * (``$HOME``), so specs that write fixtures under the temp root get a
- * silent 400 PATH_NOT_FOUND. 42/75 functional tests fail for this single
- * reason.
+ * (``$HOME``). Specs can fail to find their fixtures or delete dev jobs.
  *
- * This guard hits ``GET /api/workspace/status`` once before the suite
- * starts and asserts the backend's active ``files_root`` matches the
- * E2E-configured temp root. If it does not, we throw a loud,
- * actionable error pointing the developer at the exact env mismatch.
+ * The guard rejects a temp root equal to the home directory because a reused
+ * dev server would also match. It then checks ``GET /api/workspace/status``
+ * before the suite starts to confirm the backend's active ``files_root``
+ * matches the E2E temp root.
  */
 export default async function globalSetup(
   _config: FullConfig,
 ): Promise<void> {
+  if (E2E_TMP_ROOT === fs.realpathSync(os.homedir())) {
+    throw new Error(
+      "E2E env guard: the temp root equals the home directory, so the " +
+        "files-root check cannot detect a reused dev server. " +
+        "TMPDIR must point at a dedicated directory.",
+    );
+  }
   const expected = E2E_TMP_ROOT;
   const statusUrl = "http://localhost:8501/api/workspace/status";
 
