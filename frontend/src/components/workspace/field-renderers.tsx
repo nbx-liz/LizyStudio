@@ -388,8 +388,9 @@ function renderDiscriminatedUnion(
             const idx = Number(v);
             const alt = alternatives[idx];
             if (!alt) return;
-            const defaultValue = alt.default ?? {};
+            const defaultValue = alt.default === undefined ? {} : alt.default;
             if (
+              defaultValue === null ||
               typeof defaultValue !== "object" ||
               (Object.getPrototypeOf(defaultValue) !== Object.prototype &&
                 Object.getPrototypeOf(defaultValue) !== null)
@@ -398,20 +399,35 @@ function renderDiscriminatedUnion(
               return;
             }
 
-            const constEntries: [string, unknown][] = [];
+            const distinguishingConsts: [string, unknown][] = [];
             for (const [key, property] of Object.entries(
               alt.properties ?? {},
             )) {
-              const resolved = resolveSchema(property, defs);
-              if (resolved.const !== undefined) {
-                constEntries.push([key, resolved.const]);
-              }
+              const { const: constValue } = resolveSchema(property, defs);
+              if (constValue === undefined) continue;
+
+              const shared = alternatives.some((other, otherIdx) => {
+                const otherProperty = other.properties?.[key];
+                if (otherIdx === idx || !otherProperty) return false;
+                const { const: otherConst } = resolveSchema(
+                  otherProperty,
+                  defs,
+                );
+                return (
+                  otherConst !== undefined &&
+                  String(otherConst) === String(constValue)
+                );
+              });
+              if (!shared) distinguishingConsts.push([key, constValue]);
             }
             onChange(
               path,
-              constEntries.length === 0
+              distinguishingConsts.length === 0
                 ? defaultValue
-                : { ...Object.fromEntries(constEntries), ...defaultValue },
+                : {
+                    ...defaultValue,
+                    ...Object.fromEntries(distinguishingConsts),
+                  },
             );
           }}
         >

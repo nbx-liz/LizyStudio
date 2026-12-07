@@ -117,15 +117,24 @@ function setNestedImmutable(
 ): ConfigSnapshot {
   if (path.length === 0) return base;
 
+  function formatPathSegment(segment: unknown): string {
+    try {
+      const text = String(segment);
+      return typeof segment === "string" ? `"${text}"` : text;
+    } catch {
+      return `<unprintable ${typeof segment}>`;
+    }
+  }
+
   let ignored = false;
   function setAtPath(
     current: ConfigSnapshot,
     [key, ...rest]: readonly string[],
   ): ConfigSnapshot {
     if (Array.isArray(current)) {
-      if (!/^(0|[1-9][0-9]*)$/.test(key)) {
+      if (typeof key !== "string" || !/^(0|[1-9][0-9]*)$/.test(key)) {
         console.error(
-          `setNestedImmutable: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+          `setNestedImmutable: ignored non-integer array index ${formatPathSegment(key)} in path [${path.map(formatPathSegment).join(",")}]`,
         );
         ignored = true;
         return current;

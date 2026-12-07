@@ -65,12 +65,44 @@ describe("setNestedValue", () => {
           .toHaveBeenCalledWith(
             `setNestedValue: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
           );
-        expect.soft(result, JSON.stringify(path)).toStrictEqual(obj);
+        expect.soft(result, JSON.stringify(path)).toBe(obj);
         error.mockClear();
       }
+
+      const path = ["steps", "x", Symbol("child"), 1n] as unknown as string[];
+      expect(setNestedValue(obj, path, "updated")).toBe(obj);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        'setNestedValue: ignored non-integer array index "x" in path ["steps","x",Symbol(child),1]',
+      );
     } finally {
       error.mockRestore();
     }
+  });
+
+  describe.each(["root", "nested"])("%s array", (location) => {
+    it.each([
+      { type: "number", key: 1 },
+      { type: "array", key: ["1"] },
+      { type: "symbol", key: Symbol("1") },
+      { type: "bigint", key: 1n },
+      { type: "unprintable object", key: Object.setPrototypeOf({}, null) },
+    ])("ignores and logs a $type index", ({ key }) => {
+      const array = ["first", "second"];
+      const input = (location === "root"
+        ? array
+        : { steps: array }) as unknown as Record<string, unknown>;
+      const path = (location === "root"
+        ? [key]
+        : ["steps", key]) as unknown as string[];
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(setNestedValue(input, path, "updated")).toBe(input);
+        expect(error).toHaveBeenCalledTimes(1);
+      } finally {
+        error.mockRestore();
+      }
+    });
   });
 
   it("sets a top-level key", () => {
