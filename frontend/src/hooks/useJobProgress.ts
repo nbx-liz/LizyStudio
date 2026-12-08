@@ -29,7 +29,11 @@ import { connectJobProgress } from "@/api/websocket";
 export interface UseJobProgressParams {
   jobId: string | null;
   job: JobDetail | undefined;
-  /** Called whenever a terminal state is reached (via WS or polling). */
+  /**
+   * Reports terminal at most once per job per hook instance.
+   * useJobLifecycle may also call it to release the UI after a rejected
+   * cancel (#237), leaving a later terminal report available.
+   */
   onTerminal?: () => void;
   /** When true, accumulate progress ``message`` strings into a log. */
   trackFoldLog?: boolean;
@@ -48,12 +52,10 @@ export interface UseJobProgress {
   liveWarnings: string[];
   /** Manually clear the transient progress state (used by cancel). */
   clearProgress: () => void;
-  /** Notify once for the selected job's terminal state. */
+  /** Report terminal at most once per job per hook instance. */
   fireTerminal: () => void;
   /** Whether this callback's job has already reported its terminal state. */
   hasFiredTerminal: () => boolean;
-  /** Keep this job's guard through reselection until the returned cleanup runs. */
-  beginCancel: (jobId: string) => () => void;
 }
 
 export function isTerminalJobStatus(status: string | undefined): boolean {
@@ -74,22 +76,8 @@ export function useJobProgress({
   const [foldLog, setFoldLog] = useState<string[]>([]);
   const [liveWarnings, setLiveWarnings] = useState<string[]>([]);
 
-  // A job id is present once WebSocket, polling, or cancel has reported it.
+  // Keep each job's terminal report for the lifetime of this hook instance.
   const terminalFiredRef = useRef(new Set<string>());
-  const pendingCancelsRef = useRef(new Map<string, number>());
-  const terminalSelectionRef = useRef<string | null>(null);
-
-  // Reset at commit before the WebSocket effect checks the incoming job.
-  // A pending cancel keeps its job's bit across selection changes.
-  useEffect(() => {
-    if (terminalSelectionRef.current === jobId) return;
-    terminalSelectionRef.current = jobId;
-    for (const firedJobId of terminalFiredRef.current) {
-      if (!pendingCancelsRef.current.has(firedJobId)) {
-        terminalFiredRef.current.delete(firedJobId);
-      }
-    }
-  }, [jobId]);
 
   const hasFiredTerminal = useCallback(
     () => jobId !== null && terminalFiredRef.current.has(jobId),
@@ -100,22 +88,6 @@ export function useJobProgress({
     terminalFiredRef.current.add(jobId);
     onTerminal?.();
   }, [jobId, hasFiredTerminal, onTerminal]);
-
-  const beginCancel = useCallback((cancelledJobId: string) => {
-    const pendingCancels = pendingCancelsRef.current;
-    pendingCancels.set(
-      cancelledJobId,
-      (pendingCancels.get(cancelledJobId) ?? 0) + 1,
-    );
-    return () => {
-      const remaining = (pendingCancels.get(cancelledJobId) ?? 1) - 1;
-      if (remaining === 0) {
-        pendingCancels.delete(cancelledJobId);
-      } else {
-        pendingCancels.set(cancelledJobId, remaining);
-      }
-    };
-  }, []);
 
   // ------------------------------------------------------------------
   // WebSocket subscription
@@ -252,6 +224,5 @@ export function useJobProgress({
     clearProgress,
     fireTerminal,
     hasFiredTerminal,
-    beginCancel,
   };
 }

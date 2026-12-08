@@ -40,7 +40,6 @@ export function useJobLifecycle({
     clearProgress,
     fireTerminal,
     hasFiredTerminal,
-    beginCancel,
   } = useJobProgress({ jobId, job, onTerminal, trackFoldLog, onWsError });
 
   // Issue #238: ``useQueryClient`` returns the same underlying client
@@ -60,7 +59,6 @@ export function useJobLifecycle({
   // ``refetchJob`` is stable via useQuery.
   const cancel = useCallback(async () => {
     if (!jobId) return;
-    const endCancel = beginCancel(jobId);
     let cancelSucceeded = false;
     try {
       await cancelJob(jobId);
@@ -69,34 +67,30 @@ export function useJobLifecycle({
     } catch {
       toast.error("Failed to cancel job");
     } finally {
+      clearProgress();
+      let refetchedStatus: string | undefined;
       try {
-        clearProgress();
-        let refetchedStatus: string | undefined;
-        try {
-          const result = await refetchJob();
-          // The query observer may follow a different job after reselection.
-          if (result.isSuccess && result.data?.job_id === jobId) {
-            refetchedStatus = result.data.status;
-          }
-        } catch {
-          // A rejected refetch leaves the job status unknown.
-          refetchedStatus = undefined;
+        const result = await refetchJob();
+        // The query observer may follow a different job after reselection.
+        if (result.isSuccess && result.data?.job_id === jobId) {
+          refetchedStatus = result.data.status;
         }
-        queryClientRef.current.invalidateQueries({
-          queryKey: queryKeys.job(jobId),
-        });
-        queryClientRef.current.invalidateQueries({
-          queryKey: queryKeys.jobs(),
-        });
-        if (cancelSucceeded || isTerminalJobStatus(refetchedStatus)) {
-          fireTerminal();
-        } else if (!hasFiredTerminal()) {
-          // Issue #237: release the UI after rejection and leave the guard
-          // available to report a later terminal transition.
-          onTerminal?.();
-        }
-      } finally {
-        endCancel();
+      } catch {
+        // A rejected refetch leaves the job status unknown.
+        refetchedStatus = undefined;
+      }
+      queryClientRef.current.invalidateQueries({
+        queryKey: queryKeys.job(jobId),
+      });
+      queryClientRef.current.invalidateQueries({
+        queryKey: queryKeys.jobs(),
+      });
+      if (cancelSucceeded || isTerminalJobStatus(refetchedStatus)) {
+        fireTerminal();
+      } else if (!hasFiredTerminal()) {
+        // Issue #237: release the UI after rejection and leave the guard
+        // available to report a later terminal transition.
+        onTerminal?.();
       }
     }
   }, [
@@ -106,7 +100,6 @@ export function useJobLifecycle({
     clearProgress,
     fireTerminal,
     hasFiredTerminal,
-    beginCancel,
   ]);
 
   return {
