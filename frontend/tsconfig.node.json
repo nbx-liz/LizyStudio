@@ -26,6 +26,7 @@
     "vite.config.ts",
     "vitest.config.ts",
     "playwright.config.ts",
+    "tests/e2e/helpers/temp-root.ts",
     "tailwind.config.ts",
     ".storybook/main.ts"
   ]

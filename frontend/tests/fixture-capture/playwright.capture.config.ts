@@ -33,7 +33,7 @@ export default defineConfig({
     {
       // An explicit --jobs-dir wins over any LIZYSTUDIO_JOBS_DIR in the
       // environment (#737), so the capture always writes to jobsDir.
-      command: `LIZYSTUDIO_FILES_ROOT=/tmp uv run lizystudio --port 8501 --jobs-dir ${jobsDir}`,
+      command: `LIZYSTUDIO_FILES_ROOT=/tmp uv run lizystudio --port 8501 --jobs-dir ${jobsDir}`, // tmp-literal: capture driver
       url: "http://localhost:8501/api/workspace/status",
       reuseExistingServer: false,
       cwd: "../../..",

@@ -7,7 +7,7 @@ Three failure paths from the original issue:
   same path now surfaces ``404 PATH_NOT_FOUND`` rather than leaking a
   stale OS error.
 - "Temporary upload file cleanup after reset" — workspace reset must
-  unlink every tracked tempfile so ``/tmp`` does not fill up across
+  unlink every tracked tempfile so the temp root does not fill up across
   long sessions.
 - "Tempfile cleanup on upload-failure mid-load" — a corrupt CSV must
   not leave a tempfile behind.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import csv
 import io
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -95,7 +96,7 @@ def test_reset_unlinks_tracked_upload_tempfile(
 ) -> None:
     """``/api/workspace/reset`` must unlink every tempfile tracked on
     the WorkspaceState. Without this guarantee, repeatedly uploading
-    + resetting in a long session would fill ``/tmp``.
+    + resetting in a long session would fill the temp root.
     """
     csv_path = _create_csv(tmp_path)
     with csv_path.open("rb") as f:
@@ -107,7 +108,7 @@ def test_reset_unlinks_tracked_upload_tempfile(
     tmp_name = r.json()["data_ref"]["path"]
     assert Path(tmp_name).exists(), "upload should stage a tempfile on disk"
     # Tempfile lives under the OS temp root, not the user-loaded dir.
-    assert tmp_name.startswith("/tmp/")
+    assert Path(tempfile.gettempdir()) in Path(tmp_name).parents
 
     r = client.post("/api/workspace/reset")
     assert r.status_code == 200
@@ -125,7 +126,7 @@ def test_corrupt_upload_does_not_leak_tempfile(
     ``load_dataframe`` exception path; the handler must unlink the
     staged tempfile before re-raising as ``FILE_INVALID``.
     """
-    tmp_root = Path("/tmp")
+    tmp_root = Path(tempfile.gettempdir())
     before = sorted(tmp_root.glob("lizystudio_*"))
 
     bad_payload = io.BytesIO(b"this is plainly not a parquet file\n" * 4)

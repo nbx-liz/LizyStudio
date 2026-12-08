@@ -8,6 +8,7 @@ import {
   waitForConfigSettle,
 } from "./helpers/config-reflection";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -47,7 +48,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * accordion on initial mobile mount. Mobile is covered by B-8.
  */
 
-const CSV_PATH = "/tmp/e2e_feature_weights.csv";
+const CSV_PATH = e2eTmpPath("e2e_feature_weights.csv");
 
 test.describe("Workspace FeatureWeightsEditor reflection (B-4)", () => {
   test.beforeAll(() => {

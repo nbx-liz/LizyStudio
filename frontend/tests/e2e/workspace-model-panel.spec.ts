@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { API, createTestCsv } from "./helpers/api";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * Load data and save config via API so the UI shows a fully configured ModelPanel.
@@ -9,7 +10,7 @@ import { dismissOnboarding } from "./helpers/onboarding";
 async function setupDataAndConfig(
   request: import("@playwright/test").APIRequestContext,
 ): Promise<void> {
-  const csvPath = createTestCsv(100, "/tmp/e2e_model_panel.csv");
+  const csvPath = createTestCsv(100, e2eTmpPath("e2e_model_panel.csv"));
 
   const loadRes = await request.post(`${API}/workspace/data/path`, {
     data: { path: csvPath },

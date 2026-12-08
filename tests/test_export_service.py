@@ -36,7 +36,7 @@ def completed_job(job_store: JobStore) -> Job:
         job_type="fit",
     )
     job.status = "completed"
-    job.model_path = "/tmp/fake_model"
+    job.model_path = "/tmp/fake_model"  # tmp-literal: never opened
     job.fit_result = FitSummary(
         metrics={"auc": 0.95},
         fold_count=5,
@@ -50,7 +50,7 @@ def completed_job(job_store: JobStore) -> Job:
 def mock_backend() -> MagicMock:
     backend = MagicMock()
     backend.load_model.return_value = MagicMock()
-    backend.export_model.return_value = "/tmp/exported"
+    backend.export_model.return_value = "/tmp/exported"  # tmp-literal: never opened
     backend.evaluate_table.return_value = [{"metric": "auc", "IS": 0.95, "OOS": 0.90}]
     backend.model_info.return_value = {
         "task": "binary",
@@ -65,9 +65,9 @@ def test_export_model_success(completed_job: Job, mock_backend: MagicMock) -> No
     result = export_model(
         job=completed_job,
         backend=mock_backend,
-        output_path="/tmp/export_dir",
+        output_path="/tmp/export_dir",  # tmp-literal: never opened
     )
-    assert result == "/tmp/exported"
+    assert result == "/tmp/exported"  # tmp-literal: never opened
     mock_backend.load_model.assert_called_once_with(completed_job.model_path)
     mock_backend.export_model.assert_called_once()
 
@@ -89,7 +89,11 @@ def test_export_model_no_model_path(mock_backend: MagicMock) -> None:
         created_at="2026-01-01T00:00:00",
     )
     with pytest.raises(ValueError, match="no saved model"):
-        export_model(job=job, backend=mock_backend, output_path="/tmp/x")
+        export_model(
+            job=job,
+            backend=mock_backend,
+            output_path="/tmp/x",  # tmp-literal: never opened
+        )
 
 
 def test_export_report_success(
@@ -140,7 +144,11 @@ def test_export_report_no_model_path(mock_backend: MagicMock) -> None:
         created_at="2026-01-01T00:00:00",
     )
     with pytest.raises(ValueError, match="no saved model"):
-        export_report(job=job, backend=mock_backend, output_path="/tmp/x")
+        export_report(
+            job=job,
+            backend=mock_backend,
+            output_path="/tmp/x",  # tmp-literal: never opened
+        )
 
 
 # --- export_code_as_zip ---
@@ -229,7 +237,7 @@ def test_export_model_backend_permission_error(
         export_model(
             job=completed_job,
             backend=mock_backend,
-            output_path="/tmp/readonly",
+            output_path="/tmp/readonly",  # tmp-literal: never opened
         )
 
 

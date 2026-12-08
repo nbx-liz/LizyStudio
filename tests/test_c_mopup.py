@@ -176,7 +176,7 @@ def test_h0083_ws_allowed_origins_cache_clear_reevaluates(
 
 
 def test_c12_missing_static_dir_logs_warning(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """When STATIC_DIR is unset / missing at app creation, a startup
     warning must be emitted so an ops person notices the misconfigured
@@ -186,7 +186,7 @@ def test_c12_missing_static_dir_logs_warning(
 
     original = server_module.STATIC_DIR
     # Point at a path that definitely does not exist
-    server_module.STATIC_DIR = Path("/tmp/lizystudio-does-not-exist-xyz")
+    server_module.STATIC_DIR = tmp_path / "lizystudio-does-not-exist-xyz"
     try:
         with caplog.at_level(logging.WARNING, logger="lizystudio.server"):
             server_module.create_app()

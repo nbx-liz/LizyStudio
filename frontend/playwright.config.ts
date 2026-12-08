@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { E2E_JOBS_DIR, E2E_TMP_ROOT } from "./tests/e2e/helpers/temp-root";
 
 // Flaky-test strategy (Issue #29):
 // - CI retries failing tests twice before reporting red. Local runs do
@@ -16,10 +17,8 @@ export default defineConfig({
   workers: 1,
   timeout: 120_000,
   retries: CI ? 2 : 0,
-  // Issue #256 / P-0088: before any spec runs, verify the backend on :8501
-  // is the E2E-configured one (LIZYSTUDIO_FILES_ROOT=/tmp). Fails loud if a
-  // developer forgot to stop ``uv run lizystudio --reload`` before invoking
-  // ``pnpm test:e2e``.
+  // Playwright starts both servers and refuses to start if either port is busy.
+  // Before any spec runs, verify the managed backend's files root.
   globalSetup: "./tests/e2e/global-setup.ts",
   snapshotPathTemplate:
     "{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}",
@@ -29,18 +28,26 @@ export default defineConfig({
       animations: "disabled",
     },
   },
+  // Always start a managed backend and Vite server. Both ports must be free.
   webServer: [
     {
-      command:
-        "LIZYSTUDIO_FILES_ROOT=/tmp LIZYSTUDIO_JOBS_DIR=/tmp/e2e_jobs uv run lizystudio --port 8501",
+      command: "uv run lizystudio --port 8501",
+      env: {
+        LIZYSTUDIO_FILES_ROOT: E2E_TMP_ROOT,
+        LIZYSTUDIO_JOBS_DIR: E2E_JOBS_DIR,
+        TMPDIR: E2E_TMP_ROOT,
+      },
       url: "http://localhost:8501/api/workspace/status",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       cwd: "..",
     },
     {
-      command: "pnpm dev",
+      // E2E Vite must bind :5173 or exit. A server on :5173 that responds with
+      // an error would otherwise push Vite to another port while Playwright
+      // keeps polling :5173.
+      command: "pnpm dev --strictPort",
       url: "http://localhost:5173",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
     },
   ],
   use: {

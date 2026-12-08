@@ -323,8 +323,6 @@ jobs:
       - name: Run functional E2E (chromium, excluding @visual / @a11y)
         env:
           CI: "true"
-          LIZYSTUDIO_FILES_ROOT: /tmp
-          LIZYSTUDIO_JOBS_DIR: /tmp/e2e_jobs
         run: |
           rm -rf /tmp/e2e_jobs
           # --ignore-snapshots skips ``toHaveScreenshot`` assertions that

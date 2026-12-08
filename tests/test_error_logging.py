@@ -68,7 +68,7 @@ def test_studio_error_warning_does_not_leak_details_payload(
     secret_marker = "this-secret-marker-must-not-leak"
     resp = client.post(
         "/api/workspace/data/path",
-        json={"path": f"/tmp/{secret_marker}.csv"},
+        json={"path": f"/tmp/{secret_marker}.csv"},  # tmp-literal: expected refused
     )
     assert resp.status_code == 400
     assert resp.json()["code"] == "PATH_NOT_FOUND"

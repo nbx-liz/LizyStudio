@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import decimal
 import json
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -108,7 +109,7 @@ def fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str
     assert done.status == "completed", done.error
 
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(jobs_dir))
-    tmp_root = Path("/tmp").resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
     monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
     import lizystudio.security as sec
 

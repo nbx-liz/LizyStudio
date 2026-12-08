@@ -15,6 +15,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -70,7 +71,7 @@ def exported(
     assert done.status == "completed", done.error
 
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(jobs_dir))
-    tmp_root = Path("/tmp").resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
     monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
     import lizystudio.security as sec
 

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { API, createTestCsv } from "./helpers/api";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -35,7 +36,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * the E2E layer; it is locked at the unit level instead.
  */
 
-const CSV_PATH = "/tmp/e2e_running_lock.csv";
+const CSV_PATH = e2eTmpPath("e2e_running_lock.csv");
 
 test.describe("Workspace running-lock UI mapping (G-3 / Issue #279)", () => {
   test.beforeAll(() => {

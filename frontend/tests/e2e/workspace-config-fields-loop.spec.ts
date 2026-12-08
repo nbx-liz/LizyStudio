@@ -7,6 +7,7 @@ import {
 } from "./helpers/config-reflection";
 import { CONFIG_FIELD_FIXTURES } from "./fixtures/config-fields";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -29,7 +30,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * B-8 is the dedicated mobile coverage track.
  */
 
-const CSV_PATH = "/tmp/e2e_config_fields_loop.csv";
+const CSV_PATH = e2eTmpPath("e2e_config_fields_loop.csv");
 
 test.describe("Workspace config-fields loop (Phase C)", () => {
   test.beforeAll(() => {

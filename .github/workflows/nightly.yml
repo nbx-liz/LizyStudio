@@ -267,8 +267,6 @@ jobs:
       - name: Run visual + a11y E2E
         env:
           CI: "true"
-          LIZYSTUDIO_FILES_ROOT: /tmp
-          LIZYSTUDIO_JOBS_DIR: /tmp/e2e_jobs
         run: |
           rm -rf /tmp/e2e_jobs
           pnpm exec playwright test \
@@ -344,8 +342,6 @@ jobs:
       - name: Run @ci-flaky E2E
         env:
           CI: "true"
-          LIZYSTUDIO_FILES_ROOT: /tmp
-          LIZYSTUDIO_JOBS_DIR: /tmp/e2e_jobs
         run: |
           rm -rf /tmp/e2e_jobs
           pnpm exec playwright test \

@@ -30,7 +30,7 @@ from tests.regression.p0119_harness import seed_persisted_job, touch_flag
 
 _REF = DataRef(
     source_type="path",
-    path="/tmp/x.csv",
+    path="/tmp/x.csv",  # tmp-literal: never opened
     filename="x.csv",
     fingerprint="f",
     shape=(1, 1),

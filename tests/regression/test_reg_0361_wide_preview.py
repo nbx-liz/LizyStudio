@@ -43,7 +43,7 @@ def test_wide_preview_caps_payload_by_max_cols(
     """``max_cols=200`` returns a tiny preview even on 10k-column data."""
     _require_fixture()
 
-    # The autouse client fixture pins LIZYSTUDIO_FILES_ROOT to /tmp,
+    # The client fixture sets LIZYSTUDIO_FILES_ROOT to the temp root,
     # which excludes the repo's fixtures directory. Re-point it for
     # this test so the path-load is allowed.
     files_root = WIDE_CSV.parent.parent.parent.resolve()  # tests/fixtures/lizyml

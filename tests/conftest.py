@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -50,8 +51,8 @@ def client(
 ) -> Iterator[TestClient]:
     """TestClient with isolated job storage. Enters lifespan context."""
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_jobs_dir))
-    # Allow file access to /tmp for tests (test CSV files are created under /tmp)
-    tmp_root = Path("/tmp").resolve()
+    # Test CSVs live under the system temp root.
+    tmp_root = Path(tempfile.gettempdir()).resolve()
     monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
     # Force re-evaluation of module-level constant
     import lizystudio.security as sec

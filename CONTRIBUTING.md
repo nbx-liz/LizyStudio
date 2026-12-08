@@ -57,11 +57,10 @@ Notes:
 
 - `pnpm generate:api` reads the OpenAPI schema from the running backend, so
   start `uv run lizystudio` first.
-- `pnpm test:e2e` starts its own backend on port 8501 with
-  `LIZYSTUDIO_FILES_ROOT=/tmp`. Locally it reuses a server that already holds
-  the port, and its global setup then fails fast if that server is a plain
-  dev server (`frontend/tests/e2e/global-setup.ts`). Stop the dev server
-  before running E2E.
+- `pnpm test:e2e` starts its own backend on port 8501 with the system temp
+  directory as its files root (`TMPDIR`, `/tmp` when unset).
+  It also starts its own Vite server on port 5173. The run refuses to start
+  while either port is in use, so stop the dev servers before running E2E.
 
 ### Checking a new machine
 

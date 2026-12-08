@@ -3,13 +3,13 @@
 Two regressions are pinned here:
 
 * HIGH-8: an uploaded file was only removed on ``ws.reset()``, so
-  ``/tmp`` filled up across repeated uploads. The fix adds
+  The temp root filled up across repeated uploads. The fix adds
   ``WorkspaceState.consume_temp_file`` and calls it from
   ``/api/inference/run`` whenever ``source_type == 'upload'``. Path
   mode runs never touch the user's original file.
 * Issue #374: ``/api/inference/run`` validated *every* path against
   ``ALLOWED_FILES_ROOT``, which rejected legitimate ``source_type=
-  upload`` requests (their tempfile lives under ``/tmp``, outside the
+  upload`` requests (their tempfile lives under the system temp root, outside the
   user's home root). The fix splits validation by ``source_type`` and
   for ``upload`` instead checks membership in
   ``WorkspaceState._temp_files`` (server-staged uploads only). The

@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * Issue #538 — tab-switch PUT budget regression spec.
@@ -25,7 +26,7 @@ import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
  * eventual correctness.
  */
 
-const CSV_PATH = "/tmp/e2e_tab_switch_puts.csv";
+const CSV_PATH = e2eTmpPath("e2e_tab_switch_puts.csv");
 // Budget = 1 (steady-state expectation = 0, +1 headroom for the first
 // tab mount that may seed a Tune-only field). A regression that fires
 // a per-tab-switch PUT will exceed this on the second toggle.
