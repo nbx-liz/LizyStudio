@@ -2455,6 +2455,7 @@ v2 再開発ブランチ（`feat/v2`）にて、フロントエンドのテッ�
     - **INV-1：** そのまま。
     - **INV-2：** globalSetup の `files_root` の検証は残す。ただし役割は、managed backend が E2E の temp root を受け取ったかの整合 check になる。dev server を見分ける役は、port が使われていれば起動しないことが担う。
     - **Acceptance (c) の読み替え：** dev server を起動したまま `pnpm test:e2e` を実行すると、globalSetup より前に Playwright が「port が使用中」で止まる。
+    - **Acceptance (d) の読み替え：** E2E 用に設定した backend が先に動いている場合も、Playwright は port が使用中として止まる。(d) で通るのは、どちらの port も空いている場合だけになる。Vite は `--strictPort` で起動する。そのため 5173 を取れなければ終了し、他の port に移って他人の server を使うことはない（#812 delta round、[#718 comment 7504066338](https://github.com/nbx-liz/LizyStudio/issues/718#issuecomment-7504066338)）。
     - **Alternatives considered (A) について：** 専用 port は今回も採らない。port を変えなくても、再利用しないことで同じ守りが得られる。
 
 ### P-0089: 実行中ジョブが Workspace config を保護する running lock（Issue #279, PR-C1）
