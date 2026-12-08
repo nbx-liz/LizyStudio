@@ -29,7 +29,11 @@ import { connectJobProgress } from "@/api/websocket";
 export interface UseJobProgressParams {
   jobId: string | null;
   job: JobDetail | undefined;
-  /** Called whenever a terminal state is reached (via WS or polling). */
+  /**
+   * Reports terminal at most once per job per hook instance.
+   * useJobLifecycle may also call it to release the UI after a rejected
+   * cancel (#237), leaving a later terminal report available.
+   */
   onTerminal?: () => void;
   /** When true, accumulate progress ``message`` strings into a log. */
   trackFoldLog?: boolean;
@@ -48,9 +52,13 @@ export interface UseJobProgress {
   liveWarnings: string[];
   /** Manually clear the transient progress state (used by cancel). */
   clearProgress: () => void;
+  /** Report terminal at most once per job per hook instance. */
+  fireTerminal: () => void;
+  /** Whether this callback's job has already reported its terminal state. */
+  hasFiredTerminal: () => boolean;
 }
 
-function _isTerminal(status: string | undefined): boolean {
+export function isTerminalJobStatus(status: string | undefined): boolean {
   return (
     status === "completed" || status === "failed" || status === "cancelled"
   );
@@ -68,18 +76,18 @@ export function useJobProgress({
   const [foldLog, setFoldLog] = useState<string[]>([]);
   const [liveWarnings, setLiveWarnings] = useState<string[]>([]);
 
-  // Per-job guard so we never fire ``onTerminal`` twice for the same job
-  // when BOTH the WebSocket ``completed`` message AND the polling-
-  // fallback effect observe the terminal transition (which happens on
-  // every successful cancel / completion because ``onCompleted``
-  // invalidates the job query, which then flips ``job.status`` and
-  // triggers the polling effect with ``prev === "running"``).
-  const terminalFiredRef = useRef<string | null>(null);
+  // Keep each job's terminal report for the lifetime of this hook instance.
+  const terminalFiredRef = useRef(new Set<string>());
+
+  const hasFiredTerminal = useCallback(
+    () => jobId !== null && terminalFiredRef.current.has(jobId),
+    [jobId],
+  );
   const fireTerminal = useCallback(() => {
-    if (terminalFiredRef.current === jobId) return;
-    terminalFiredRef.current = jobId;
+    if (jobId === null || hasFiredTerminal()) return;
+    terminalFiredRef.current.add(jobId);
     onTerminal?.();
-  }, [jobId, onTerminal]);
+  }, [jobId, hasFiredTerminal, onTerminal]);
 
   // ------------------------------------------------------------------
   // WebSocket subscription
@@ -89,8 +97,8 @@ export function useJobProgress({
   // the cached terminal again and invalidateQueries below would fire a
   // second time per re-render cascade caused by unstable parent
   // callbacks (notify / handleJobDone / onTerminal). The
-  // ``terminalFiredRef`` is shared with the polling-fallback effect so
-  // either path can flip it. ``terminalInvalidatedRef`` separately guards
+  // terminal notification guard is shared with polling and cancellation.
+  // ``terminalInvalidatedRef`` separately guards
   // ``invalidateQueries`` so a duplicate WS terminal (live + replay race
   // for a still-running ``job?.status`` window) never fires the cache
   // refresh twice.
@@ -102,11 +110,11 @@ export function useJobProgress({
     // (child job just selected, first fetch has not resolved yet) —
     // without this a fast-completing re-tune child could drop its
     // events. If we already know the job is terminal, skip.
-    if (job?.status && _isTerminal(job.status)) return;
+    if (isTerminalJobStatus(job?.status)) return;
     // Issue #339: skip if we have already observed terminal for this
     // jobId in this hook instance, even when the parent re-render
     // cascade flips ``fireTerminal`` / ``onWsError`` references.
-    if (terminalFiredRef.current === jobId) return;
+    if (hasFiredTerminal()) return;
 
     const invalidateOnce = () => {
       if (terminalInvalidatedRef.current === jobId) return;
@@ -164,7 +172,15 @@ export function useJobProgress({
     });
 
     return () => disconnect();
-  }, [jobId, job?.status, queryClient, trackFoldLog, fireTerminal, onWsError]);
+  }, [
+    jobId,
+    job?.status,
+    queryClient,
+    trackFoldLog,
+    fireTerminal,
+    onWsError,
+    hasFiredTerminal,
+  ]);
 
   // ------------------------------------------------------------------
   // Polling fallback — watch for status transitions into a terminal
@@ -173,20 +189,16 @@ export function useJobProgress({
   const prevStatusRef = useRef<string | undefined>(undefined);
   const prevJobIdRef = useRef<string | null>(null);
   useEffect(() => {
-    // Reset the cached status AND the terminal-fired guard whenever
-    // the selected job id changes so a transition from one job to
-    // another is not misread as a status transition on the same job,
-    // and a new job can still fire ``onTerminal`` once.
+    // Begin tracking status from scratch when the selected job id changes.
     if (prevJobIdRef.current !== jobId) {
       prevJobIdRef.current = jobId;
       prevStatusRef.current = undefined;
-      terminalFiredRef.current = null;
       terminalInvalidatedRef.current = null;
       setLiveWarnings((held) => (held.length === 0 ? held : []));
     }
     const prev = prevStatusRef.current;
     prevStatusRef.current = job?.status;
-    if (!_isTerminal(job?.status)) return;
+    if (!isTerminalJobStatus(job?.status)) return;
     // Fire when transitioning TO a terminal state from a non-terminal
     // one, OR when this is the first observation of a job that is
     // already terminal (the child-selection edge case — a fast re-tune
@@ -210,5 +222,7 @@ export function useJobProgress({
     foldLog,
     liveWarnings,
     clearProgress,
+    fireTerminal,
+    hasFiredTerminal,
   };
 }

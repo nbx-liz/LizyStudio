@@ -5,10 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useJobLifecycle } from "./useJobLifecycle";
 
 vi.mock("@/api/jobs", () => ({
-  fetchJob: vi.fn().mockResolvedValue({
-    job_id: "j1",
-    status: "running",
-  }),
+  fetchJob: vi.fn(),
   cancelJob: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -17,6 +14,9 @@ vi.mock("@/api/websocket", () => ({
 }));
 
 import { cancelJob, fetchJob } from "@/api/jobs";
+import { queryKeys } from "@/api/queryKeys";
+import type { JobDetail } from "@/api/types";
+import { connectJobProgress } from "@/api/websocket";
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({
@@ -27,6 +27,338 @@ function wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+    job_id: "j1",
+    status: "running",
+  });
+});
+
+describe("useJobLifecycle — terminal guard across selection and refetch", () => {
+  function renderSelection(onTerminal: () => void) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const selectionWrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    return {
+      client,
+      ...renderHook(({ jobId }) => useJobLifecycle({ jobId, onTerminal }), {
+        wrapper: selectionWrapper,
+        initialProps: { jobId: "A" },
+      }),
+    };
+  }
+
+  function deferCancel(error?: Error) {
+    let finishCancel = () => {};
+    vi.mocked(cancelJob).mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        finishCancel = () => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve({ status: "cancelled" });
+          }
+        };
+      }),
+    );
+    return finishCancel;
+  }
+
+  it("shares the guard when A is reselected before its cancel resolves", async () => {
+    const onTerminal = vi.fn();
+    const finishCancel = deferCancel();
+    let statusA: JobDetail["status"] = "running";
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({
+        job_id: jobId,
+        status: jobId === "A" ? statusA : "running",
+      }),
+    );
+    const { result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    statusA = "cancelled";
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishCancel();
+      await cancellation;
+    });
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not notify again when a rejected cancel refetch fails after WebSocket completion", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "running",
+    });
+    const { client, result } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    vi.mocked(fetchJob).mockRejectedValue(new Error("fetch failed"));
+    const socket = vi.mocked(connectJobProgress).mock.lastCall?.[1];
+    await act(async () => {
+      socket?.onCompleted?.({
+        type: "completed",
+        job_id: "A",
+        message: "done",
+      });
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(["job", "A"])?.status).toBe("error"),
+    );
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    vi.mocked(cancelJob).mockRejectedValueOnce(new Error("cancel failed"));
+    await act(async () => {
+      await result.current.cancel();
+    });
+    expect(result.current.job?.status).toBe("running");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the UI when cancel and refetch fail before any terminal notification", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "running",
+    });
+    const { client, result } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    vi.mocked(fetchJob).mockRejectedValue(new Error("fetch failed"));
+    vi.mocked(cancelJob).mockRejectedValueOnce(new Error("cancel failed"));
+    await act(async () => {
+      await result.current.cancel();
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(["job", "A"])?.status).toBe("error"),
+    );
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports once when a lost cancel response and a failed refetch follow a cached cancellation", async () => {
+    const onTerminal = vi.fn();
+    const rejectCancel = deferCancel(new Error("cancel response lost"));
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "running",
+    });
+    const { client, result } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    await act(async () => {
+      vi.mocked(fetchJob).mockRejectedValue(new Error("fetch failed"));
+      client.setQueryData(queryKeys.job("A"), {
+        job_id: "A",
+        status: "cancelled",
+      });
+      rejectCancel();
+      await cancellation;
+    });
+
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(client.getQueryState(queryKeys.job("A"))?.status).toBe("error");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not notify again when reselecting a finished job", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({
+        job_id: jobId,
+        status: jobId === "A" ? "completed" : "running",
+      }),
+    );
+    const { result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("completed"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("completed"));
+
+    // Finished job IDs stay terminal and report once per hook instance (issuecomment-7500598268).
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps A's fired guard while its cancel is pending across reselection", async () => {
+    const onTerminal = vi.fn();
+    const finishCancel = deferCancel();
+    let statusA: JobDetail["status"] = "running";
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({
+        job_id: jobId,
+        status: jobId === "A" ? statusA : "running",
+      }),
+    );
+    const { client, result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    statusA = "cancelled";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["job", "A"] });
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+
+    await act(async () => {
+      finishCancel();
+      await cancellation;
+    });
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an acknowledged cancel reported through reselection and settlement", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(cancelJob).mockResolvedValueOnce({ status: "cancelled" });
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({ job_id: jobId, status: "running" }),
+    );
+    const { result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    await act(async () => {
+      await result.current.cancel();
+    });
+    expect(result.current.job?.status).toBe("running");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("A"));
+
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "cancelled",
+    });
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the selected job's terminal status when another job's cancel rejects", async () => {
+    const onTerminal = vi.fn();
+    const rejectFirstCancel = deferCancel(new Error("first cancel failed"));
+    const rejectSecondCancel = deferCancel(new Error("second cancel failed"));
+    let statusA: JobDetail["status"] = "running";
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({
+        job_id: jobId,
+        status: jobId === "A" ? statusA : "completed",
+      }),
+    );
+    const { result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const firstCancel = result.current.cancel();
+    const secondCancel = result.current.cancel();
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.status).toBe("completed"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      rejectFirstCancel();
+      await firstCancel;
+    });
+
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+    statusA = "completed";
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("completed"));
+    await act(async () => {
+      rejectSecondCancel();
+      await secondCancel;
+    });
+
+    // B's first terminal observation, A's #237 UI release, and A's real completion.
+    expect(onTerminal).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports once when two cancels resolve after reselecting the job", async () => {
+    const onTerminal = vi.fn();
+    const finishFirstCancel = deferCancel();
+    const finishSecondCancel = deferCancel();
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({ job_id: jobId, status: "running" }),
+    );
+    const { result, rerender } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const firstCancel = result.current.cancel();
+    const secondCancel = result.current.cancel();
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("A"));
+
+    await act(async () => {
+      finishFirstCancel();
+      await firstCancel;
+    });
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finishSecondCancel();
+      await secondCancel;
+    });
+
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "cancelled",
+    });
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports once when an acknowledged cancel settles without reselection", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(cancelJob).mockResolvedValueOnce({ status: "cancelled" });
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "running",
+    });
+    const { result } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    await act(async () => {
+      await result.current.cancel();
+    });
+    expect(result.current.job?.status).toBe("running");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "cancelled",
+    });
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("useJobLifecycle", () => {
@@ -50,6 +382,64 @@ describe("useJobLifecycle", () => {
     });
 
     expect(cancelJob).toHaveBeenCalledWith("j1");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies once when the cancel refetch observes cancelled", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(cancelJob).mockImplementationOnce(async () => {
+      vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+        job_id: "j1",
+        status: "cancelled",
+      });
+      return { status: "cancelled" };
+    });
+
+    const { result } = renderHook(
+      () => useJobLifecycle({ jobId: "j1", onTerminal }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    await act(async () => {
+      await result.current.cancel();
+    });
+
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies once when polling observes cancelled before cancel resolves", async () => {
+    const onTerminal = vi.fn();
+    let finishCancel = () => {};
+    vi.mocked(cancelJob).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCancel = () => resolve({ status: "cancelled" });
+      }),
+    );
+
+    const { result } = renderHook(
+      () => useJobLifecycle({ jobId: "j1", onTerminal }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "j1",
+      status: "cancelled",
+    });
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishCancel();
+      await cancellation;
+    });
+
     expect(onTerminal).toHaveBeenCalledTimes(1);
   });
 
@@ -95,6 +485,36 @@ describe("useJobLifecycle", () => {
     // onTerminal and the transient progress is cleared.
     expect(onTerminal).toHaveBeenCalledTimes(1);
     expect(result.current.progress).toBeNull();
+    expect(result.current.job?.status).toBe("running");
+  });
+
+  it("notifies when the same job completes after a rejected cancel", async () => {
+    const onTerminal = vi.fn();
+    vi.mocked(cancelJob).mockRejectedValueOnce(new Error("500"));
+
+    const { result } = renderHook(
+      () => useJobLifecycle({ jobId: "j1", onTerminal }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    await act(async () => {
+      await result.current.cancel();
+    });
+    expect(result.current.job?.status).toBe("running");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "j1",
+      status: "completed",
+    });
+    await act(async () => {
+      await result.current.refetchJob();
+    });
+    await waitFor(() => expect(result.current.job?.status).toBe("completed"));
+
+    // The first call releases the UI (#237), and the second reports completion.
+    expect(onTerminal).toHaveBeenCalledTimes(2);
   });
 
   // --------------------------------------------------------------------
