@@ -72,7 +72,9 @@ export function useJobLifecycle({
       try {
         const result = await refetchJob();
         // The query observer may follow a different job after reselection.
-        if (result.isSuccess && result.data?.job_id === jobId) {
+        // A failed refetch may still return this job's cached data. Trust a
+        // cached terminal status because terminal states are final.
+        if (result.data?.job_id === jobId) {
           refetchedStatus = result.data.status;
         }
       } catch {

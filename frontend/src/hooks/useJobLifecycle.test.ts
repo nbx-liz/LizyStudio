@@ -14,6 +14,7 @@ vi.mock("@/api/websocket", () => ({
 }));
 
 import { cancelJob, fetchJob } from "@/api/jobs";
+import { queryKeys } from "@/api/queryKeys";
 import type { JobDetail } from "@/api/types";
 import { connectJobProgress } from "@/api/websocket";
 
@@ -140,6 +141,32 @@ describe("useJobLifecycle — terminal guard across selection and refetch", () =
     await waitFor(() =>
       expect(client.getQueryState(["job", "A"])?.status).toBe("error"),
     );
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports once when a lost cancel response and a failed refetch follow a cached cancellation", async () => {
+    const onTerminal = vi.fn();
+    const rejectCancel = deferCancel(new Error("cancel response lost"));
+    vi.mocked(fetchJob, { partial: true }).mockResolvedValue({
+      job_id: "A",
+      status: "running",
+    });
+    const { client, result } = renderSelection(onTerminal);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    await act(async () => {
+      vi.mocked(fetchJob).mockRejectedValue(new Error("fetch failed"));
+      client.setQueryData(queryKeys.job("A"), {
+        job_id: "A",
+        status: "cancelled",
+      });
+      rejectCancel();
+      await cancellation;
+    });
+
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(client.getQueryState(queryKeys.job("A"))?.status).toBe("error");
     expect(onTerminal).toHaveBeenCalledTimes(1);
   });
 
