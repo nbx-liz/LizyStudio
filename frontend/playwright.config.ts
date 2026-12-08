@@ -17,9 +17,8 @@ export default defineConfig({
   workers: 1,
   timeout: 120_000,
   retries: CI ? 2 : 0,
-  // Issue #256 / P-0088: before any spec runs, verify the backend on :8501
-  // reports the E2E temp root as its files root. The guard also rejects the
-  // home directory as a temp root because a reused dev server reports it too.
+  // Playwright starts both servers and refuses to start if either port is busy.
+  // Before any spec runs, verify the managed backend's files root.
   globalSetup: "./tests/e2e/global-setup.ts",
   snapshotPathTemplate:
     "{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}",
@@ -29,6 +28,7 @@ export default defineConfig({
       animations: "disabled",
     },
   },
+  // Always start a managed backend and Vite server. Both ports must be free.
   webServer: [
     {
       command: "uv run lizystudio --port 8501",
@@ -38,13 +38,13 @@ export default defineConfig({
         TMPDIR: E2E_TMP_ROOT,
       },
       url: "http://localhost:8501/api/workspace/status",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       cwd: "..",
     },
     {
       command: "pnpm dev",
       url: "http://localhost:5173",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
     },
   ],
   use: {

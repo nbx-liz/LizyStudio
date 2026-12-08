@@ -1,32 +1,13 @@
-import * as fs from "node:fs";
-import * as os from "node:os";
 import type { FullConfig } from "@playwright/test";
 import { E2E_TMP_ROOT } from "./helpers/temp-root";
 
 /**
- * Playwright globalSetup — env-fingerprint guard (Issue #256, P-0088).
- *
- * Why: when a developer runs ``uv run lizystudio --reload`` by hand and
- * then kicks off ``pnpm test:e2e``, Playwright's ``reuseExistingServer``
- * hits the already-listening process on port 8501 and skips its own
- * managed backend. That process uses the default ``LIZYSTUDIO_FILES_ROOT``
- * (``$HOME``). Specs can fail to find their fixtures or delete dev jobs.
- *
- * The guard rejects a temp root equal to the home directory because a reused
- * dev server would also match. It then checks ``GET /api/workspace/status``
- * before the suite starts to confirm the backend's active ``files_root``
- * matches the E2E temp root.
+ * Check the managed backend's configuration before any spec runs.
+ * GET /api/workspace/status must report the E2E temp root as its files root.
  */
 export default async function globalSetup(
   _config: FullConfig,
 ): Promise<void> {
-  if (E2E_TMP_ROOT === fs.realpathSync(os.homedir())) {
-    throw new Error(
-      "E2E env guard: the temp root equals the home directory, so the " +
-        "files-root check cannot detect a reused dev server. " +
-        "TMPDIR must point at a dedicated directory.",
-    );
-  }
   const expected = E2E_TMP_ROOT;
   const statusUrl = "http://localhost:8501/api/workspace/status";
 
@@ -59,17 +40,11 @@ export default async function globalSetup(
       }
       if (actual !== expected) {
         throw new Error(
-          `E2E env guard: backend on :8501 reports files_root=${JSON.stringify(
+          `E2E env guard: the managed backend on :8501 reports files_root=${JSON.stringify(
             actual,
-          )} but E2E expects ${JSON.stringify(expected)}.\n` +
-            `\n` +
-            `Most likely cause: a dev server is already running on :8501 with ` +
-            `the default files_root (HOME). Playwright's reuseExistingServer ` +
-            `picked it up and specs using files under the temp root will ` +
-            `fail with PATH_NOT_FOUND.\n` +
-            `\n` +
-            `Fix: stop the dev server (pkill -f 'lizystudio --port 8501') and ` +
-            `re-run pnpm test:e2e.`,
+          )}, but its files root must be the E2E temp root ${JSON.stringify(
+            expected,
+          )}. Check LIZYSTUDIO_FILES_ROOT in playwright.config.ts.`,
         );
       }
       return;
