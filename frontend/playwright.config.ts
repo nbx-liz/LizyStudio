@@ -42,7 +42,10 @@ export default defineConfig({
       cwd: "..",
     },
     {
-      command: "pnpm dev",
+      // E2E Vite must bind :5173 or exit. A server on :5173 that responds with
+      // an error would otherwise push Vite to another port while Playwright
+      // keeps polling :5173.
+      command: "pnpm dev --strictPort",
       url: "http://localhost:5173",
       reuseExistingServer: false,
     },
