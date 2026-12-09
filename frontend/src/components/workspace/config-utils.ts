@@ -49,28 +49,46 @@ export function setNestedValue(
   path: string[],
   value: unknown,
 ): Record<string, unknown> {
-  if (Array.isArray(obj)) {
-    const result = [...obj];
-    const [first, ...rest] = path;
-    const index = Number(first);
-    result[index] =
+  if (path.length === 0) return obj;
+
+  function formatPathSegment(segment: unknown): string {
+    try {
+      const text = String(segment);
+      return typeof segment === "string" ? `"${text}"` : text;
+    } catch {
+      return `<unprintable ${typeof segment}>`;
+    }
+  }
+
+  let ignored = false;
+  function setAtPath(
+    current: Record<string, unknown>,
+    [key, ...rest]: string[],
+  ): Record<string, unknown> {
+    if (Array.isArray(current)) {
+      if (typeof key !== "string" || !/^(0|[1-9][0-9]*)$/.test(key)) {
+        console.error(
+          `setNestedValue: ignored non-integer array index ${formatPathSegment(key)} in path [${path.map(formatPathSegment).join(",")}]`,
+        );
+        ignored = true;
+        return current;
+      }
+      const result = [...current];
+      const index = Number(key);
+      result[index] =
+        rest.length === 0 ? value : setAtPath(result[index] ?? {}, rest);
+      return result as unknown as Record<string, unknown>;
+    }
+    const result = { ...current };
+    result[key] =
       rest.length === 0
         ? value
-        : setNestedValue(result[index] ?? {}, rest, value);
-    return result as unknown as Record<string, unknown>;
-  }
-  const result = { ...obj };
-  if (path.length === 1) {
-    result[path[0]] = value;
+        : setAtPath((result[key] as Record<string, unknown>) ?? {}, rest);
     return result;
   }
-  const [first, ...rest] = path;
-  result[first] = setNestedValue(
-    (result[first] as Record<string, unknown>) ?? {},
-    rest,
-    value,
-  );
-  return result;
+
+  const result = setAtPath(obj, path);
+  return ignored ? obj : result;
 }
 
 // --- Schema helpers ---
@@ -87,6 +105,20 @@ export function isNullableUnion(anyOf: SchemaProperty[]): boolean {
 }
 
 // --- Schema resolution ---
+
+export function matchesAlternativeConst(
+  property: SchemaProperty,
+  key: string,
+  value: Record<string, unknown>,
+  defs: Defs,
+  visited?: Set<string>,
+): boolean {
+  const resolved = resolveSchema(property, defs, undefined, visited);
+  return (
+    resolved.const !== undefined &&
+    String(resolved.const) === String(value[key])
+  );
+}
 
 export function resolveSchema(
   prop: SchemaProperty,
@@ -152,13 +184,9 @@ export function resolveSchema(
       if (currentObj) {
         const matchIndex = resolvedAlternatives.findIndex((alt) => {
           if (!alt.properties) return false;
-          return Object.entries(alt.properties).some(([k, p]) => {
-            const resolved = resolveSchema(p, defs, undefined, _visited);
-            return (
-              resolved.const !== undefined &&
-              String(resolved.const) === String(currentObj[k])
-            );
-          });
+          return Object.entries(alt.properties).some(([k, p]) =>
+            matchesAlternativeConst(p, k, currentObj, defs, _visited),
+          );
         });
         if (matchIndex >= 0) activeAlternativeIndex = matchIndex;
       }

@@ -10,7 +10,12 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { type Defs, resolveSchema, type SchemaProperty } from "./config-utils";
+import {
+  type Defs,
+  matchesAlternativeConst,
+  resolveSchema,
+  type SchemaProperty,
+} from "./config-utils";
 import { FormField } from "./FormField";
 import { NumberInput } from "./NumberInput";
 
@@ -388,7 +393,60 @@ function renderDiscriminatedUnion(
             const idx = Number(v);
             const alt = alternatives[idx];
             if (!alt) return;
-            onChange(path, alt.default ?? {});
+            const defaultValue = alt.default === undefined ? {} : alt.default;
+            if (
+              defaultValue === null ||
+              typeof defaultValue !== "object" ||
+              (Object.getPrototypeOf(defaultValue) !== Object.prototype &&
+                Object.getPrototypeOf(defaultValue) !== null)
+            ) {
+              onChange(path, defaultValue);
+              return;
+            }
+
+            const distinguishingConsts: [string, unknown][] = [];
+            for (const [key, property] of Object.entries(
+              alt.properties ?? {},
+            )) {
+              const { const: constValue } = resolveSchema(property, defs);
+              if (constValue === undefined) continue;
+
+              const shared = alternatives.some((other, otherIdx) => {
+                const otherProperty = other.properties?.[key];
+                if (otherIdx === idx || !otherProperty) return false;
+                const { const: otherConst } = resolveSchema(
+                  otherProperty,
+                  defs,
+                );
+                return (
+                  otherConst !== undefined &&
+                  String(otherConst) === String(constValue)
+                );
+              });
+              if (!shared) distinguishingConsts.push([key, constValue]);
+            }
+            if (distinguishingConsts.length === 0) {
+              onChange(path, defaultValue);
+              return;
+            }
+
+            const consts = Object.fromEntries(distinguishingConsts);
+            const nextValue = { ...defaultValue, ...consts };
+            // resolveSchema selects the first alternative with a matching const.
+            for (const earlier of alternatives.slice(0, idx)) {
+              for (const [key, property] of Object.entries(
+                earlier.properties ?? {},
+              )) {
+                if (
+                  Object.hasOwn(nextValue, key) &&
+                  !Object.hasOwn(consts, key) &&
+                  matchesAlternativeConst(property, key, nextValue, defs)
+                ) {
+                  delete nextValue[key];
+                }
+              }
+            }
+            onChange(path, nextValue);
           }}
         >
           <SelectTrigger aria-label={label} className="h-8 text-xs">

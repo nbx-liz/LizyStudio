@@ -27,6 +27,75 @@ function flushMicrotasks() {
 }
 
 describe("materializeOp", () => {
+  it("writes canonical array indices and leaves empty or rejected patch paths unchanged", () => {
+    const current = { steps: ["first"] };
+    const patch = (path: string[]) =>
+      materializeOp(
+        { kind: "patch", path, value: "updated", reason: "config-form-edit" },
+        current,
+      );
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(patch([])).toBe(current);
+      expect(patch(["steps", "0"])).toEqual({ steps: ["updated"] });
+      expect(patch(["steps", "2"])).toEqual({
+        steps: ["first", undefined, "updated"],
+      });
+      expect(error).toHaveBeenCalledTimes(0);
+
+      for (const key of ["x", "-1", "1.5", "", "01", "1e3", " 1", "0x1"]) {
+        const path = ["steps", key];
+        const result = patch(path);
+        expect.soft(error, JSON.stringify(path)).toHaveBeenCalledTimes(1);
+        expect
+          .soft(error)
+          .toHaveBeenCalledWith(
+            `setNestedImmutable: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+          );
+        expect.soft(result, JSON.stringify(path)).toBe(current);
+        error.mockClear();
+      }
+
+      const path = ["steps", "x", Symbol("child"), 1n] as unknown as string[];
+      expect(patch(path)).toBe(current);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        'setNestedImmutable: ignored non-integer array index "x" in path ["steps","x",Symbol(child),1]',
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  describe.each(["root", "nested"])("%s array", (location) => {
+    it.each([
+      { type: "number", key: 1 },
+      { type: "array", key: ["1"] },
+      { type: "symbol", key: Symbol("1") },
+      { type: "bigint", key: 1n },
+      { type: "unprintable object", key: Object.setPrototypeOf({}, null) },
+    ])("ignores and logs a $type index", ({ key }) => {
+      const array = ["first", "second"];
+      const input = (location === "root"
+        ? array
+        : { steps: array }) as unknown as ConfigSnapshot;
+      const path = (location === "root"
+        ? [key]
+        : ["steps", key]) as unknown as string[];
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const result = materializeOp(
+          { kind: "patch", path, value: "updated", reason: "config-form-edit" },
+          input,
+        );
+        expect(result).toBe(input);
+        expect(error).toHaveBeenCalledTimes(1);
+      } finally {
+        error.mockRestore();
+      }
+    });
+  });
+
   it("replace ops pass through verbatim", () => {
     const op: WriteOp = {
       kind: "replace",

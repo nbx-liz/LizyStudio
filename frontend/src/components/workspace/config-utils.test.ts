@@ -2,7 +2,7 @@
  * Tests for ConfigForm utility functions extracted for testability.
  * Covers: resolveSchema, getNestedValue, setNestedValue
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type Defs,
   getNestedValue,
@@ -13,6 +13,98 @@ import {
 } from "./config-utils";
 
 describe("setNestedValue", () => {
+  const invalidIndices = ["x", "-1", "1.5", "", "01", "1e3", " 1", "0x1"];
+
+  it("returns the same object without logging for an empty path", () => {
+    const obj = { a: 1 };
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(setNestedValue(obj, [], 2)).toBe(obj);
+      expect(error).toHaveBeenCalledTimes(0);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it.each(invalidIndices)("ignores and logs root array index %j", (key) => {
+    const array = ["first"] as unknown as Record<string, unknown>;
+    const path = [key];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = setNestedValue(array, path, "updated");
+      expect.soft(error).toHaveBeenCalledTimes(1);
+      expect
+        .soft(error)
+        .toHaveBeenCalledWith(
+          `setNestedValue: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+        );
+      expect(result).toBe(array);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("writes canonical nested array indices and logs rejected indices", () => {
+    const obj = { steps: ["first"] };
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(setNestedValue(obj, ["steps", "0"], "updated")).toEqual({
+        steps: ["updated"],
+      });
+      expect(setNestedValue(obj, ["steps", "2"], "updated")).toEqual({
+        steps: ["first", undefined, "updated"],
+      });
+      expect(error).toHaveBeenCalledTimes(0);
+
+      for (const key of invalidIndices) {
+        const path = ["steps", key];
+        const result = setNestedValue(obj, path, "updated");
+        expect.soft(error, JSON.stringify(path)).toHaveBeenCalledTimes(1);
+        expect
+          .soft(error)
+          .toHaveBeenCalledWith(
+            `setNestedValue: ignored non-integer array index ${JSON.stringify(key)} in path ${JSON.stringify(path)}`,
+          );
+        expect.soft(result, JSON.stringify(path)).toBe(obj);
+        error.mockClear();
+      }
+
+      const path = ["steps", "x", Symbol("child"), 1n] as unknown as string[];
+      expect(setNestedValue(obj, path, "updated")).toBe(obj);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        'setNestedValue: ignored non-integer array index "x" in path ["steps","x",Symbol(child),1]',
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  describe.each(["root", "nested"])("%s array", (location) => {
+    it.each([
+      { type: "number", key: 1 },
+      { type: "array", key: ["1"] },
+      { type: "symbol", key: Symbol("1") },
+      { type: "bigint", key: 1n },
+      { type: "unprintable object", key: Object.setPrototypeOf({}, null) },
+    ])("ignores and logs a $type index", ({ key }) => {
+      const array = ["first", "second"];
+      const input = (location === "root"
+        ? array
+        : { steps: array }) as unknown as Record<string, unknown>;
+      const path = (location === "root"
+        ? [key]
+        : ["steps", key]) as unknown as string[];
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(setNestedValue(input, path, "updated")).toBe(input);
+        expect(error).toHaveBeenCalledTimes(1);
+      } finally {
+        error.mockRestore();
+      }
+    });
+  });
+
   it("sets a top-level key", () => {
     const obj = { a: 1, b: 2 };
     const result = setNestedValue(obj, ["a"], 10);
