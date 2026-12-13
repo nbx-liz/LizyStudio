@@ -55,7 +55,7 @@ jobs:
 def _code(path: Path) -> str:
     """The file without blank lines and whole-line comments."""
     lines = path.read_text(encoding="utf-8").split("\n")
-    kept = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    kept = [ln for ln in lines if ln.strip(" ") and not ln.lstrip(" ").startswith("#")]
     return "\n".join(kept) + "\n"
 
 
