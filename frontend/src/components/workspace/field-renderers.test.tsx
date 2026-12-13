@@ -670,6 +670,47 @@ describe("renderField — discriminated union", () => {
     ).toHaveTextContent("Option B");
   });
 
+  it.each([
+    ["a string", "auto"],
+    ["an array", ["x", "y"]],
+  ])("writes a picked variant's %s default as it is", (_kind, value) => {
+    const schema: SchemaProperty = {
+      title: "Strategy",
+      anyOf: [
+        {
+          type: "object",
+          title: "Option A",
+          properties: {
+            mode: { type: "string", const: "a" },
+          },
+        },
+        {
+          type: Array.isArray(value) ? "array" : "string",
+          title: "Option B",
+          default: value,
+        },
+      ],
+    };
+    const onChange = vi.fn();
+    renderNode(
+      renderField(
+        schema,
+        "strategy",
+        ["strategy"],
+        undefined,
+        onChange,
+        emptyDefs,
+      ),
+    );
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Strategy" }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("option", { name: "Option B" }));
+
+    expect(onChange).toHaveBeenCalledWith(["strategy"], value);
+  });
+
   it("renders discriminated union with alternatives", () => {
     const prop: SchemaProperty = {
       alternatives: [

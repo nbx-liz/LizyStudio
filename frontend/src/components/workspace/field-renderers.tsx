@@ -388,13 +388,19 @@ function renderDiscriminatedUnion(
             const idx = Number(v);
             const alt = alternatives[idx];
             if (!alt) return;
+            // A non-object default (a string variant's "auto", an
+            // array) is written as it is, as before.
+            if (
+              alt.default != null &&
+              (typeof alt.default !== "object" || Array.isArray(alt.default))
+            ) {
+              onChange(path, alt.default);
+              return;
+            }
             // Seed the variant's const-keyed properties so the next
             // render resolves back to this alternative instead of
             // falling back to index 0 when it has no default.
-            const altDefault =
-              alt.default != null && typeof alt.default === "object"
-                ? (alt.default as Record<string, unknown>)
-                : {};
+            const altDefault = (alt.default ?? {}) as Record<string, unknown>;
             const seeded: Record<string, unknown> = { ...altDefault };
             for (const [childName, childProp] of Object.entries(
               alt.properties ?? {},
