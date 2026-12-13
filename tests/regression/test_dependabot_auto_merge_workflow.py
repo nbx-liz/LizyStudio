@@ -10,6 +10,7 @@ Dependabot auto-merge example.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +20,26 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 AUTO_MERGE = WORKFLOWS / "dependabot-auto-merge.yml"
 
 
+class _StrictLoader(yaml.BaseLoader):
+    """Read every scalar as written and refuse duplicate keys.
+
+    PyYAML's default loaders read ``on``, ``yes`` and ``true`` as one boolean
+    key and let the last duplicate win. Either would hide a workflow that
+    GitHub no longer starts.
+    """
+
+    def construct_mapping(
+        self, node: yaml.MappingNode, deep: bool = False
+    ) -> dict[Any, Any]:
+        mapping = super().construct_mapping(node, deep=deep)
+        assert len(mapping) == len(node.value), f"duplicate key{node.start_mark}"
+        return mapping
+
+
 def _load(path: Path) -> dict[str, Any]:
-    """The parsed workflow, with the ``on`` key under its own name."""
-    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     assert isinstance(workflow, dict), f"{path} is not a mapping"
-    # YAML 1.1 reads the bare key ``on`` as the boolean True.
-    return {("on" if key is True else key): v for key, v in workflow.items()}
+    return workflow
 
 
 def test_no_workflow_uses_the_blocked_event() -> None:
@@ -49,7 +64,7 @@ def test_auto_merge_workflow_is_exactly_the_reviewed_one() -> None:
     workflow = _load(AUTO_MERGE)
     (metadata, *rest) = workflow["jobs"]["dependabot"]["steps"]
     action, _, version = metadata["uses"].partition("@")
-    assert version, "fetch-metadata must be pinned to a version"
+    assert re.fullmatch(r"v\d+(\.\d+){0,2}|[0-9a-f]{40}", version), version
     workflow["jobs"]["dependabot"]["steps"] = [{**metadata, "uses": action}, *rest]
 
     assert workflow == {
