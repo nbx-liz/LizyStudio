@@ -26,7 +26,7 @@ def store(tmp_path: Path) -> JobStore:
 def _make_data_ref() -> DataRef:
     return DataRef(
         source_type="path",
-        path="/tmp/data.csv",
+        path="/tmp/data.csv",  # tmp-literal: never opened
         filename="data.csv",
         fingerprint="abc123",
         shape=(100, 5),
@@ -200,7 +200,7 @@ class TestRoundTrip:
 
         assert reloaded is not None
         assert reloaded.data_ref.source_type == "path"
-        assert reloaded.data_ref.path == "/tmp/data.csv"
+        assert reloaded.data_ref.path == "/tmp/data.csv"  # tmp-literal: never opened
         assert reloaded.data_ref.filename == "data.csv"
         assert reloaded.data_ref.fingerprint == "abc123"
 
@@ -295,7 +295,7 @@ class TestUploadDataRefRoundTrip:
         """Upload-sourced DataRef preserves source_type after round-trip."""
         upload_ref = DataRef(
             source_type="upload",
-            path="/tmp/upload_abc123.csv",
+            path="/tmp/upload_abc123.csv",  # tmp-literal: never opened
             filename="my_data.csv",
             fingerprint="def456",
             shape=(50, 3),

@@ -6,6 +6,7 @@ import {
   setupAndFit,
   waitForJobDone,
 } from "./helpers/api";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 test.describe("Inference SHAP and prediction-only flows", () => {
   test.setTimeout(180_000);
@@ -20,7 +21,7 @@ test.describe("Inference SHAP and prediction-only flows", () => {
   test("API: Inference with return_shap=true returns SHAP data", async ({
     request,
   }) => {
-    const csvPath = createTestCsv(80, "/tmp/e2e_shap_test.csv");
+    const csvPath = createTestCsv(80, e2eTmpPath("e2e_shap_test.csv"));
     const jobId = await setupAndFit(request, csvPath);
     await waitForJobDone(request, jobId);
 
@@ -56,12 +57,12 @@ test.describe("Inference SHAP and prediction-only flows", () => {
   test("API: Prediction-only inference with no target column", async ({
     request,
   }) => {
-    const trainCsv = createTestCsv(100, "/tmp/e2e_pred_train.csv");
+    const trainCsv = createTestCsv(100, e2eTmpPath("e2e_pred_train.csv"));
     const jobId = await setupAndFit(request, trainCsv);
     await waitForJobDone(request, jobId);
 
     // Create data without target column
-    const predCsv = createTestCsvNoTarget(30, "/tmp/e2e_pred_only.csv");
+    const predCsv = createTestCsvNoTarget(30, e2eTmpPath("e2e_pred_only.csv"));
 
     const inferRes = await request.post(`${API}/inference/run`, {
       data: {
@@ -103,7 +104,7 @@ test.describe("Inference SHAP and prediction-only flows", () => {
   test("API: Multiple inferences on same job create distinct records", async ({
     request,
   }) => {
-    const csvPath = createTestCsv(60, "/tmp/e2e_multi_inf.csv");
+    const csvPath = createTestCsv(60, e2eTmpPath("e2e_multi_inf.csv"));
     const jobId = await setupAndFit(request, csvPath);
     await waitForJobDone(request, jobId);
 

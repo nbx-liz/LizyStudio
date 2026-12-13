@@ -241,6 +241,7 @@ class TestPollProgressCancelEscape:
         self,
         job_store: JobStore,
         sample_data_ref: DataRef,
+        tmp_path: Path,
     ) -> None:
         from lizystudio.services.subprocess_runner import _poll_progress
 
@@ -283,7 +284,7 @@ class TestPollProgressCancelEscape:
         start = time.monotonic()
         _poll_progress(
             proc,  # type: ignore[arg-type]
-            progress_path=str(Path("/tmp") / f"nonexistent_{job.job_id}.jsonl"),
+            progress_path=str(tmp_path / f"nonexistent_{job.job_id}.jsonl"),
             job_id=job.job_id,
             broadcaster=None,
             job_store=job_store,
@@ -297,6 +298,7 @@ class TestPollProgressCancelEscape:
         self,
         job_store: JobStore,
         sample_data_ref: DataRef,
+        tmp_path: Path,
     ) -> None:
         """When cancel is not requested, _poll_progress must not call
         terminate — it should let the subprocess finish normally."""
@@ -331,7 +333,7 @@ class TestPollProgressCancelEscape:
 
         _poll_progress(
             proc,  # type: ignore[arg-type]
-            progress_path=str(Path("/tmp") / f"nonexistent_{job.job_id}.jsonl"),
+            progress_path=str(tmp_path / f"nonexistent_{job.job_id}.jsonl"),
             job_id=job.job_id,
             broadcaster=None,
             job_store=job_store,

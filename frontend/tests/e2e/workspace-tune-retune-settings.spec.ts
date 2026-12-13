@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -14,7 +15,7 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
  * then removes ``re_tune`` from the next job.
  */
 
-const CSV_PATH = "/tmp/e2e_tune_retune_settings.csv";
+const CSV_PATH = e2eTmpPath("e2e_tune_retune_settings.csv");
 const N_ROUNDS = 3;
 // The unpause test's per-round budget: long enough for the browser to
 // reach the Pause control before the last round starts.

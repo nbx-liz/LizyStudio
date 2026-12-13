@@ -30,7 +30,7 @@ def store(tmp_path: Path) -> JobStore:
 def _make_data_ref() -> DataRef:
     return DataRef(
         source_type="path",
-        path="/tmp/data.csv",
+        path="/tmp/data.csv",  # tmp-literal: never opened
         filename="data.csv",
         fingerprint="abc123",
         shape=(100, 5),

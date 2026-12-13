@@ -5,6 +5,8 @@ Covers Issue #30 Phase 1.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -34,16 +36,17 @@ def test_readiness_returns_200_when_fully_initialized(client: TestClient) -> Non
     assert body["jobs_dir"] is True
 
 
-def test_readiness_returns_503_when_jobs_dir_missing() -> None:
+def test_readiness_returns_503_when_jobs_dir_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """If the JobStore's base_dir disappears after startup, ready=false/503."""
     # Build an app whose lifespan initializes normally, then delete the
     # jobs_dir so the readiness check observes the regression.
-    import os
-    from pathlib import Path
-
     from lizystudio.server import create_app
 
-    os.environ["LIZYSTUDIO_JOBS_DIR"] = "/tmp/lizystudio_health_test_jobs"
+    monkeypatch.setenv(
+        "LIZYSTUDIO_JOBS_DIR", str(tmp_path / "lizystudio_health_test_jobs")
+    )
     app: FastAPI = create_app()
     with TestClient(app) as c:
         # Confirm it starts ready.
@@ -60,7 +63,9 @@ def test_readiness_returns_503_when_jobs_dir_missing() -> None:
         assert body["jobs_dir"] is False
 
 
-def test_liveness_survives_broken_app_state() -> None:
+def test_liveness_survives_broken_app_state(
+    tmp_jobs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Liveness must return 200 even when app.state is corrupted.
 
     Hardens H-0064 acceptance (d): a flaky backend or missing
@@ -68,6 +73,7 @@ def test_liveness_survives_broken_app_state() -> None:
     """
     from lizystudio.server import create_app
 
+    monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_jobs_dir))
     app: FastAPI = create_app()
     with TestClient(app) as c:
         # Remove core state attributes. Liveness must not touch them.
@@ -78,10 +84,13 @@ def test_liveness_survives_broken_app_state() -> None:
         assert resp.json()["status"] == "ok"
 
 
-def test_readiness_reports_not_ready_when_workspace_missing() -> None:
+def test_readiness_reports_not_ready_when_workspace_missing(
+    tmp_jobs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """If `workspace` is unavailable, readiness reports backend=null / 503."""
     from lizystudio.server import create_app
 
+    monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_jobs_dir))
     app: FastAPI = create_app()
     with TestClient(app) as c:
         del app.state.workspace

@@ -8,12 +8,14 @@
 
 import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
+import { E2E_JOBS_DIR, e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
 function createTestCsv(): string {
-  const csvPath = "/tmp/e2e_retune_test_data.csv";
+  const csvPath = e2eTmpPath("e2e_retune_test_data.csv");
   const rows = ["id,age,income,gender,target"];
   for (let i = 0; i < 100; i++) {
     rows.push(
@@ -326,17 +328,12 @@ test.describe("Re-tune / Resume / Lineage flow (H-0062)", () => {
     // later instead of an immediate, actionable 400.
     const parentId = await setupTuneJob(request, 3);
 
-    // Corrupt the parent's model_meta.json directly on disk. The
-    // jobs directory layout is fixed at ``$LIZYSTUDIO_HOME/jobs/{id}``;
-    // for the e2e environment this resolves to ``~/.lizystudio/jobs``.
-    const home = process.env.HOME ?? "/home/rem";
-    const metaPath = `${home}/.lizystudio/jobs/${parentId}/model_meta.json`;
-    if (!fs.existsSync(metaPath)) {
-      // Some environments may relocate the jobs dir; skip rather than
-      // false-positive when the file we want to corrupt is missing.
-      test.skip(true, `model_meta.json not found at ${metaPath}`);
-      return;
-    }
+    // Corrupt the parent's sidecar in the managed backend's E2E jobs directory.
+    const metaPath = path.join(E2E_JOBS_DIR, parentId, "model_meta.json");
+    expect(
+      fs.existsSync(metaPath),
+      `model_meta.json not found at ${metaPath}`,
+    ).toBe(true);
     fs.writeFileSync(metaPath, "{ this is not valid JSON ]");
 
     const retuneRes = await request.post(`${API}/jobs/${parentId}/retune`, {

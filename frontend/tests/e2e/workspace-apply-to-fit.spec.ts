@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { API, createTestCsv } from "./helpers/api";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import {
   pollJobUntilTerminal,
   seedUiWorkspace,
@@ -32,7 +33,7 @@ import {
  * project-level 180s budget the existing UI Tune scenario uses.
  */
 
-const CSV_PATH = "/tmp/e2e_apply_to_fit.csv";
+const CSV_PATH = e2eTmpPath("e2e_apply_to_fit.csv");
 
 test.describe("Workspace Apply-to-Fit (G-1, P-0092 Phase 6)", () => {
   test.beforeAll(() => {

@@ -24,11 +24,8 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture()
 def csv_path(tmp_path: Path) -> Iterator[Path]:
-    # /tmp prefix is required because the ``client`` fixture restricts
-    # file access to LIZYSTUDIO_FILES_ROOT=/tmp. Use pytest's tmp_path
-    # basename (already unique per test) under /tmp so parallel runs
-    # do not collide. pytest cleans up the parent tmp_path itself.
-    path = Path("/tmp") / f"{tmp_path.name}_contract_symmetry.csv"
+    # Keep the CSV in pytest's per-test directory under the files root.
+    path = tmp_path / "contract_symmetry.csv"
     rows = ["id,age,income,gender,target"]
     for i in range(100):
         rows.append(

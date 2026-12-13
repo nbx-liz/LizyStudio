@@ -1,25 +1,14 @@
 import type { FullConfig } from "@playwright/test";
+import { E2E_TMP_ROOT } from "./helpers/temp-root";
 
 /**
- * Playwright globalSetup — env-fingerprint guard (Issue #256, P-0088).
- *
- * Why: when a developer runs ``uv run lizystudio --reload`` by hand and
- * then kicks off ``pnpm test:e2e``, Playwright's ``reuseExistingServer``
- * hits the already-listening process on port 8501 and skips its own
- * managed backend. That process uses the default ``LIZYSTUDIO_FILES_ROOT``
- * (``$HOME``), so every spec that writes to ``/tmp/e2e_*.csv`` gets a
- * silent 400 PATH_NOT_FOUND. 42/75 functional tests fail for this single
- * reason.
- *
- * This guard hits ``GET /api/workspace/status`` once before the suite
- * starts and asserts the backend's active ``files_root`` matches the
- * E2E-configured value (``/tmp``). If it does not, we throw a loud,
- * actionable error pointing the developer at the exact env mismatch.
+ * Check the managed backend's configuration before any spec runs.
+ * GET /api/workspace/status must report the E2E temp root as its files root.
  */
 export default async function globalSetup(
   _config: FullConfig,
 ): Promise<void> {
-  const expected = process.env.LIZYSTUDIO_FILES_ROOT ?? "/tmp";
+  const expected = E2E_TMP_ROOT;
   const statusUrl = "http://localhost:8501/api/workspace/status";
 
   // Give the webServer block a brief window to start its managed backend
@@ -51,17 +40,11 @@ export default async function globalSetup(
       }
       if (actual !== expected) {
         throw new Error(
-          `E2E env guard: backend on :8501 reports files_root=${JSON.stringify(
+          `E2E env guard: the managed backend on :8501 reports files_root=${JSON.stringify(
             actual,
-          )} but E2E expects ${JSON.stringify(expected)}.\n` +
-            `\n` +
-            `Most likely cause: a dev server is already running on :8501 with ` +
-            `the default files_root (HOME). Playwright's reuseExistingServer ` +
-            `picked it up and every spec that writes to /tmp/e2e_*.csv will ` +
-            `fail with PATH_NOT_FOUND.\n` +
-            `\n` +
-            `Fix: stop the dev server (pkill -f 'lizystudio --port 8501') and ` +
-            `re-run pnpm test:e2e.`,
+          )}, but its files root must be the E2E temp root ${JSON.stringify(
+            expected,
+          )}. Check LIZYSTUDIO_FILES_ROOT in playwright.config.ts.`,
         );
       }
       return;

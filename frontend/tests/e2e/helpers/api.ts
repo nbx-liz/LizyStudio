@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import * as fs from "node:fs";
+import { e2eTmpPath } from "./temp-root";
 
 export const API = "http://localhost:8501/api";
 
@@ -9,7 +10,7 @@ export const API = "http://localhost:8501/api";
  */
 export function createTestCsv(
   rows = 100,
-  filename = "/tmp/e2e_test_data.csv",
+  filename = e2eTmpPath("e2e_test_data.csv"),
 ): string {
   const lines = ["id,age,gender,target"];
   for (let i = 0; i < rows; i++) {
@@ -24,7 +25,7 @@ export function createTestCsv(
  */
 export function createTestCsvNoTarget(
   rows = 50,
-  filename = "/tmp/e2e_no_target.csv",
+  filename = e2eTmpPath("e2e_no_target.csv"),
 ): string {
   const lines = ["id,age,gender"];
   for (let i = 0; i < rows; i++) {

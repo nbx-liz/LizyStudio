@@ -21,9 +21,10 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { API, createTestCsv, setupAndFit, waitForJobDone } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const RUN_TAG = randomBytes(4).toString("hex");
-const tmp = (label: string) => `/tmp/e2e_inf_${RUN_TAG}_${label}.csv`;
+const tmp = (label: string) => e2eTmpPath(`e2e_inf_${RUN_TAG}_${label}.csv`);
 
 /** Write a CSV with a 3-class target column (for the multiclass loop). */
 function createMulticlassCsv(rows: number, filename: string): string {

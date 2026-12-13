@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import {
   API,
@@ -6,6 +7,7 @@ import {
   setupAndFit,
   waitForJobDone,
 } from "./helpers/api";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 test.describe("Workspace advanced flows", () => {
   test.setTimeout(180_000);
@@ -20,7 +22,7 @@ test.describe("Workspace advanced flows", () => {
   test("API: Tune with custom search space returns best params", async ({
     request,
   }) => {
-    const csvPath = createTestCsv(100, "/tmp/e2e_tune_custom.csv");
+    const csvPath = createTestCsv(100, e2eTmpPath("e2e_tune_custom.csv"));
 
     // Load data
     await request.post(`${API}/workspace/data/path`, {
@@ -95,7 +97,7 @@ test.describe("Workspace advanced flows", () => {
   test("API: Config validation catches invalid values", async ({
     request,
   }) => {
-    const csvPath = createTestCsv(100, "/tmp/e2e_invalid_config.csv");
+    const csvPath = createTestCsv(100, e2eTmpPath("e2e_invalid_config.csv"));
     await request.post(`${API}/workspace/data/path`, {
       data: { path: csvPath },
     });
@@ -122,10 +124,14 @@ test.describe("Workspace advanced flows", () => {
   // 4. Error: load non-existent file
   // ---------------------------------------------------------------
   test("API: Load non-existent file returns error", async ({ request }) => {
+    const missingPath = e2eTmpPath(`e2e_missing_${randomUUID()}.csv`);
     const loadRes = await request.post(`${API}/workspace/data/path`, {
-      data: { path: "/tmp/nonexistent_file_12345.csv" },
+      data: { path: missingPath },
     });
-    expect(loadRes.status()).toBeGreaterThanOrEqual(400);
+    expect(loadRes.status()).toBe(400);
+    const body = await loadRes.json();
+    expect(body.code).toBe("PATH_NOT_FOUND");
+    expect(body.detail).toBe(`Path not found: ${missingPath}`);
   });
 
   // ---------------------------------------------------------------
@@ -134,7 +140,7 @@ test.describe("Workspace advanced flows", () => {
   test("API: Inference on non-existent job returns error", async ({
     request,
   }) => {
-    const csvPath = createTestCsv(50, "/tmp/e2e_inf_bad_job.csv");
+    const csvPath = createTestCsv(50, e2eTmpPath("e2e_inf_bad_job.csv"));
     const inferRes = await request.post(`${API}/inference/run`, {
       data: {
         job_id: "non-existent-job-id",
@@ -153,7 +159,7 @@ test.describe("Workspace advanced flows", () => {
     request,
   }) => {
     // Create CSV with a group column
-    const csvPath = "/tmp/e2e_cv_group.csv";
+    const csvPath = e2eTmpPath("e2e_cv_group.csv");
     const lines = ["id,age,group,target"];
     for (let i = 0; i < 100; i++) {
       lines.push(
@@ -202,7 +208,7 @@ test.describe("Workspace advanced flows", () => {
     request,
   }) => {
     // Use more rows so job takes longer
-    const csvPath = createTestCsv(500, "/tmp/e2e_cancel_test.csv");
+    const csvPath = createTestCsv(500, e2eTmpPath("e2e_cancel_test.csv"));
     const jobId = await setupAndFit(request, csvPath);
 
     // Small delay then cancel

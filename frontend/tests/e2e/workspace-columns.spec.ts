@@ -8,6 +8,7 @@ import {
   waitForConfigSettle,
 } from "./helpers/config-reflection";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -44,7 +45,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * collapses on initial mobile mount; covered by B-8.
  */
 
-const CSV_PATH = "/tmp/e2e_columns.csv";
+const CSV_PATH = e2eTmpPath("e2e_columns.csv");
 
 test.describe("Workspace ColumnSettings reflection (B-5)", () => {
   test.beforeAll(() => {

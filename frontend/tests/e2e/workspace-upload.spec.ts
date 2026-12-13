@@ -19,13 +19,14 @@ import {
   waitForJobDone,
 } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 // Per-spec random suffix prevents file collisions when multiple
 // Playwright workers run the upload spec in parallel against the same
-// /tmp scratch directory (LIZYSTUDIO_FILES_ROOT).
+// temp root.
 const RUN_TAG = randomBytes(4).toString("hex");
 const tmp = (label: string, ext = "csv") =>
-  `/tmp/e2e_upload_${RUN_TAG}_${label}.${ext}`;
+  e2eTmpPath(`e2e_upload_${RUN_TAG}_${label}.${ext}`);
 
 test.describe("Workspace Upload Flow", () => {
   test.beforeEach(async ({ request }) => {

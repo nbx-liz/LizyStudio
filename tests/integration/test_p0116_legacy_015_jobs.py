@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -83,7 +84,7 @@ def _copy_legacy_jobs(jobs_dir: Path) -> None:
 
 def _client(jobs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(jobs_dir))
-    tmp_root = Path("/tmp").resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
     monkeypatch.setenv("LIZYSTUDIO_FILES_ROOT", str(tmp_root))
     import lizystudio.security as sec
 

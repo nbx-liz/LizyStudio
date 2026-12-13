@@ -70,7 +70,7 @@ it.
    ```
 
    Each scenario resets the workspace, loads its `data.csv` by path (copied
-   under `/tmp`, the server's files root), picks the target, sets the
+   under `/tmp`, the server's files root), picks the target, sets the <!-- tmp-literal: capture driver -->
    excluded columns, applies the scenario's setting, runs, and waits for
    `completed`. The manifest maps each scenario to its job id.
 3. From the repository root:

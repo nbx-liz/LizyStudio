@@ -8,6 +8,7 @@ import {
 } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * Issue #538 / #559 — Inference run POST budget regression spec.
@@ -43,7 +44,7 @@ import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
  * 500'd job ran in the background.
  */
 
-const CSV_PATH = "/tmp/e2e_inference_run_puts.csv";
+const CSV_PATH = e2eTmpPath("e2e_inference_run_puts.csv");
 const INFER_POST_BUDGET = 1;
 
 test.describe("Inference run — POST budget (Issue #538 / #559)", () => {
