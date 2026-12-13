@@ -19,54 +19,73 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 AUTO_MERGE = WORKFLOWS / "dependabot-auto-merge.yml"
 
 
-def _load(path: Path) -> dict[Any, Any]:
+def _load(path: Path) -> dict[str, Any]:
+    """The parsed workflow, with the ``on`` key under its own name."""
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert isinstance(workflow, dict), f"{path} is not a mapping"
-    return workflow
-
-
-def _events(path: Path) -> set[str]:
-    """The event names under ``on:``, in any of its three spellings."""
-    workflow = _load(path)
     # YAML 1.1 reads the bare key ``on`` as the boolean True.
-    on = workflow["on"] if "on" in workflow else workflow[True]
-    return {on} if isinstance(on, str) else set(on)
+    return {("on" if key is True else key): v for key, v in workflow.items()}
 
 
 def test_no_workflow_uses_the_blocked_event() -> None:
     paths = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
     assert AUTO_MERGE in paths
-    blocked = [p.name for p in paths if "pull_request_target" in _events(p)]
+    events = {p.name: _load(p)["on"] for p in paths}
+    blocked = [
+        name
+        for name, on in events.items()
+        if "pull_request_target" in ([on] if isinstance(on, str) else on)
+    ]
     assert blocked == []
 
 
-def test_auto_merge_runs_on_pull_requests_to_develop() -> None:
+def test_auto_merge_workflow_is_exactly_the_reviewed_one() -> None:
+    """Compare everything but the action's version.
+
+    A partial check lets a broken workflow pass: an extra ``types:`` filter,
+    a job-level ``permissions:`` override or a renamed step id each stop
+    auto-merge without touching the trigger.
+    """
     workflow = _load(AUTO_MERGE)
-    assert _events(AUTO_MERGE) == {"pull_request"}
-    assert workflow[True]["pull_request"]["branches"] == ["develop"]
+    (metadata, *rest) = workflow["jobs"]["dependabot"]["steps"]
+    action, _, version = metadata["uses"].partition("@")
+    assert version, "fetch-metadata must be pinned to a version"
+    workflow["jobs"]["dependabot"]["steps"] = [{**metadata, "uses": action}, *rest]
 
-
-def test_auto_merge_raises_the_read_only_dependabot_token() -> None:
-    # Dependabot's ``pull_request`` runs get a read-only token unless the
-    # workflow asks for more; ``gh pr merge --auto`` needs both scopes.
-    assert _load(AUTO_MERGE)["permissions"] == {
-        "contents": "write",
-        "pull-requests": "write",
-    }
-
-
-def test_auto_merge_is_limited_to_dependabot_minor_and_patch() -> None:
-    (job,) = _load(AUTO_MERGE)["jobs"].values()
-    # The actor, not the PR author: fetch-metadata verifies only the first
-    # commit, so an author check would also arm auto-merge after a person
-    # pushed to a Dependabot branch.
-    assert job["if"] == "github.actor == 'dependabot[bot]'"
-    (merge,) = [s for s in job["steps"] if "gh pr merge" in s.get("run", "")]
-    allowed = {
-        clause.strip().removeprefix("steps.meta.outputs.update-type == ")
-        for clause in merge["if"].split("||")
-    }
-    assert allowed == {
-        "'version-update:semver-minor'",
-        "'version-update:semver-patch'",
+    assert workflow == {
+        "name": "Dependabot auto-merge",
+        "on": {"pull_request": {"branches": ["develop"]}},
+        # Dependabot's ``pull_request`` runs get a read-only token unless the
+        # workflow asks for more; ``gh pr merge --auto`` needs both scopes.
+        "permissions": {"contents": "write", "pull-requests": "write"},
+        "jobs": {
+            "dependabot": {
+                # The actor, not the PR author: fetch-metadata verifies only
+                # the first commit, so an author check would also arm
+                # auto-merge after a person pushed to a Dependabot branch.
+                "if": "github.actor == 'dependabot[bot]'",
+                "runs-on": "ubuntu-latest",
+                "steps": [
+                    {
+                        "name": "Fetch dependabot metadata",
+                        "id": "meta",
+                        "uses": "dependabot/fetch-metadata",
+                    },
+                    {
+                        "name": "Enable auto-merge for minor/patch updates",
+                        "if": (
+                            "steps.meta.outputs.update-type == "
+                            "'version-update:semver-minor' || "
+                            "steps.meta.outputs.update-type == "
+                            "'version-update:semver-patch'"
+                        ),
+                        "run": 'gh pr merge --auto --squash "$PR_URL"',
+                        "env": {
+                            "PR_URL": "${{ github.event.pull_request.html_url }}",
+                            "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                        },
+                    },
+                ],
+            }
+        },
     }
