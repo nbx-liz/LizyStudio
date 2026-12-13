@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { cancelJob } from "@/api/jobs";
 import { queryKeys } from "@/api/queryKeys";
 import { useJob } from "./useJob";
-import { useJobProgress } from "./useJobProgress";
+import { isTerminalJobStatus, useJobProgress } from "./useJobProgress";
 
 export interface UseJobLifecycleParams {
   jobId: string | null;
@@ -33,13 +33,14 @@ export function useJobLifecycle({
 }: UseJobLifecycleParams) {
   const queryClient = useQueryClient();
   const { data: job, refetch: refetchJob } = useJob(jobId);
-  const { progress, foldLog, liveWarnings, clearProgress } = useJobProgress({
-    jobId,
-    job,
-    onTerminal,
-    trackFoldLog,
-    onWsError,
-  });
+  const {
+    progress,
+    foldLog,
+    liveWarnings,
+    clearProgress,
+    fireTerminal,
+    hasFiredTerminal,
+  } = useJobProgress({ jobId, job, onTerminal, trackFoldLog, onWsError });
 
   // Issue #238: ``useQueryClient`` returns the same underlying client
   // across renders but the hook's return value itself is not reference-
@@ -54,25 +55,54 @@ export function useJobLifecycle({
   // progress state is cleared regardless of the outcome.
   //
   // Issue #238: deps list only stable references. ``queryClientRef``
-  // is a ref (stable by definition); ``clearProgress`` is memoised in
-  // useJobProgress; ``refetchJob`` is stable via useQuery.
+  // is a ref (stable by definition). The progress callbacks use useCallback.
+  // ``refetchJob`` is stable via useQuery.
   const cancel = useCallback(async () => {
     if (!jobId) return;
+    let cancelSucceeded = false;
     try {
       await cancelJob(jobId);
+      cancelSucceeded = true;
       toast.info("Job cancelled");
     } catch {
       toast.error("Failed to cancel job");
     } finally {
       clearProgress();
-      await refetchJob();
+      let refetchedStatus: string | undefined;
+      try {
+        const result = await refetchJob();
+        // The query observer may follow a different job after reselection.
+        // A failed refetch may still return this job's cached data. Trust a
+        // cached terminal status because terminal states are final.
+        if (result.data?.job_id === jobId) {
+          refetchedStatus = result.data.status;
+        }
+      } catch {
+        // A rejected refetch leaves the job status unknown.
+        refetchedStatus = undefined;
+      }
       queryClientRef.current.invalidateQueries({
         queryKey: queryKeys.job(jobId),
       });
-      queryClientRef.current.invalidateQueries({ queryKey: queryKeys.jobs() });
-      onTerminal?.();
+      queryClientRef.current.invalidateQueries({
+        queryKey: queryKeys.jobs(),
+      });
+      if (cancelSucceeded || isTerminalJobStatus(refetchedStatus)) {
+        fireTerminal();
+      } else if (!hasFiredTerminal()) {
+        // Issue #237: release the UI after rejection and leave the guard
+        // available to report a later terminal transition.
+        onTerminal?.();
+      }
     }
-  }, [jobId, refetchJob, onTerminal, clearProgress]);
+  }, [
+    jobId,
+    refetchJob,
+    onTerminal,
+    clearProgress,
+    fireTerminal,
+    hasFiredTerminal,
+  ]);
 
   return {
     job,
