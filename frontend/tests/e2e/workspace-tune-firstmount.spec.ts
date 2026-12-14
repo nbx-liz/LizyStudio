@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -33,7 +34,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  *      mis-rendered as Fixed pre-PR-5.
  */
 
-const CSV_PATH = "/tmp/e2e_tune_firstmount.csv";
+const CSV_PATH = e2eTmpPath("e2e_tune_firstmount.csv");
 
 function createBinaryCsv(): void {
   const rows = ["id,age,target"];

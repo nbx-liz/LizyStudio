@@ -6,6 +6,7 @@ import {
   openWorkspaceSectionIfMobile,
 } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 import {
   pollJobUntilTerminal,
   seedUiWorkspace,
@@ -21,7 +22,7 @@ const API = "http://localhost:8501/api";
  * top of this file reuse the same file path to avoid a redundant write.
  */
 function createTestCsv(): string {
-  const csvPath = "/tmp/e2e_fit_test.csv";
+  const csvPath = e2eTmpPath("e2e_fit_test.csv");
   const rows = ["id,age,income,gender,target"];
   for (let i = 0; i < 100; i++) {
     rows.push(

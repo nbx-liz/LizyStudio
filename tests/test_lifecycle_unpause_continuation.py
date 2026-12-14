@@ -23,7 +23,7 @@ from lizystudio.backends.lizyml import LizyMLAdapter, study_continuation
 
 pytestmark = pytest.mark.unit
 
-STORAGE = "sqlite:///tmp/unpause.db"
+STORAGE = "sqlite:///tmp/unpause.db"  # tmp-literal: never opened
 STUDY = "studio-tune-unpause"
 RE_TUNE_3 = {"n_rounds": 3, "n_trials": 2, "expand_boundary": True}
 

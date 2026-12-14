@@ -8,6 +8,7 @@ import {
 } from "./helpers/api";
 import { isMobileProject } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * B-8 (gui-e2e-plan §4.1) — Mobile workspace coverage and the
@@ -36,7 +37,7 @@ import { dismissOnboarding } from "./helpers/onboarding";
  * not render above 768px.
  */
 
-const CSV_PATH = "/tmp/e2e_mobile.csv";
+const CSV_PATH = e2eTmpPath("e2e_mobile.csv");
 
 test.describe("Workspace mobile bottom-tab traversal (B-8)", () => {
   test.setTimeout(180_000);

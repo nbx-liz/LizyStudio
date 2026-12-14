@@ -86,7 +86,7 @@ def test_inv1_path1_normal_completion_releases_slot(job_store: JobStore) -> None
     )
 
     def execute_ok(_cb: Any) -> tuple[FitSummary, None, str]:
-        return _stub_fit_summary(), None, "/tmp/model"
+        return _stub_fit_summary(), None, "/tmp/model"  # tmp-literal: never opened
 
     result = _run_job_core(
         job=job,
@@ -288,7 +288,7 @@ def test_inv1_path5_ws_disconnect_does_not_release_until_terminal(
     # released by the finally-block, regardless of the prior WS
     # disconnect.
     def execute_ok(_cb: Any) -> tuple[FitSummary, None, str]:
-        return _stub_fit_summary(), None, "/tmp/model"
+        return _stub_fit_summary(), None, "/tmp/model"  # tmp-literal: never opened
 
     _run_job_core(
         job=job,

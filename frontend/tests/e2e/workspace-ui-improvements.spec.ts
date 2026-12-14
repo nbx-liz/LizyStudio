@@ -2,11 +2,12 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
 function createTestCsv(): string {
-  const csvPath = "/tmp/e2e_ui_test_data.csv";
+  const csvPath = e2eTmpPath("e2e_ui_test_data.csv");
   const rows = ["id,age,income,gender,city,target"];
   for (let i = 0; i < 100; i++) {
     rows.push(

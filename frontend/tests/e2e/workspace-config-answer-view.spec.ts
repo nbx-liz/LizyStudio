@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import { API } from "./helpers/api";
 import { isMobileProject } from "./helpers/mobile";
 import { installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -25,7 +26,7 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
  *     (no `tuning`) each send exactly one PUT per load (accepted cost 2).
  */
 
-const CSV_PATH = "/tmp/e2e_config_answer_view.csv";
+const CSV_PATH = e2eTmpPath("e2e_config_answer_view.csv");
 const CONFIG_URL = "/api/workspace/config";
 // The Number of trials preset buttons on the Tune tab (N_TRIALS_PRESETS).
 const TRIAL_PRESETS = [10, 50, 100, 200, 500];

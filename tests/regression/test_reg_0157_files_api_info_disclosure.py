@@ -93,7 +93,7 @@ def test_valid_path_still_returns_resolved_path(
     and parent are still returned so the frontend can render
     navigation. Only rejected requests hide the resolution.
 
-    The ``client`` fixture points ``ALLOWED_FILES_ROOT`` at ``/tmp``.
+    The ``client`` fixture sets ``ALLOWED_FILES_ROOT`` to the temp root.
     Create the subdirectory with a unique name and clean it up
     afterwards so this test cannot collide with concurrent runs or
     leave residue for subsequent invocations.

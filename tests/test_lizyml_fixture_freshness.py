@@ -136,7 +136,7 @@ def test_mirror_set_is_complete() -> None:
 def test_fixture_is_strict_json_without_local_paths(path: Path) -> None:
     _load(path)
     text = path.read_text(encoding="utf-8")
-    assert "/tmp/" not in text
+    assert "/tmp/" not in text  # tmp-literal: never opened
     assert "/home/" not in text
 
 

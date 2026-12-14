@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { isMobileProject } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 /**
  * Issue #538 — data-load cascade budget regression spec.
@@ -25,7 +26,7 @@ import { expectBudget, installFetchRecorder } from "./helpers/request-budget";
  * eventual correctness.
  */
 
-const CSV_PATH = "/tmp/e2e_data_load_puts.csv";
+const CSV_PATH = e2eTmpPath("e2e_data_load_puts.csv");
 const TOTAL_LOAD_BUDGET = 6;
 
 function createBinaryCsv(): void {
