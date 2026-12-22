@@ -219,6 +219,10 @@ SAFE_CAUSES: list[tuple[str | None, str]] = [
         "could not read input[0]://srv/p0118/data.json",
         "ValueError: could not read input[0]:<path>.",
     ),
+    (
+        "could not read input-https://srv/p0118/data.json",
+        "ValueError: could not read input-https:<path>.",
+    ),
 ]
 
 

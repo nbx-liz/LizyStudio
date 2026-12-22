@@ -2,7 +2,8 @@
 
 It can come from any library, so it can hold a local path, control characters
 or any length. :func:`without_paths` replaces the paths; :func:`safe_text`
-and :func:`safe_reason` also make it one bounded, printable line.
+and :func:`safe_reason` also hide web addresses and make it one bounded,
+printable line.
 """
 
 from __future__ import annotations
@@ -38,6 +39,12 @@ _POSIX_PATH = re.compile(
     rf"""(?<![\w/])(?:/|{_WEB_HOST}//|/{{3,}})[^\s/'"<>]+(?:/[^\s/'"<>]*)*""",
     re.IGNORECASE,
 )
+# Two or more ``/`` and what follows, whatever is before them; the first also
+# takes the spaces up to a closing quote.
+_QUOTED_SLASHES = re.compile(
+    r"""(?P<q>['"])(?P<head>[^'"\r\n]*?)/{2,}[^\s/'"][^'"\r\n]*(?P=q)"""
+)
+_SLASHES = re.compile(r"""/{2,}[^\s/'"<>][^\s'"<>]*""")
 
 
 def without_paths(text: str) -> str:
@@ -48,12 +55,30 @@ def without_paths(text: str) -> str:
     path ends at whitespace or a quote unless it is quoted, so an unquoted
     path with a space keeps its tail after the space (relative, no root).
     """
-    text = _QUOTED_PATH.sub(
+    return _without_unquoted_paths(_without_quoted_paths(text))
+
+
+def _without_quoted_paths(text: str) -> str:
+    return _QUOTED_PATH.sub(
         lambda m: f"{m.group('q')}{PATH_PLACEHOLDER}{m.group('q')}", text
     )
+
+
+def _without_unquoted_paths(text: str) -> str:
     for pattern in (_FILE_URI, _WINDOWS_PATH, _UNC_PATH, _POSIX_PATH):
         text = pattern.sub(PATH_PLACEHOLDER, text)
     return text
+
+
+def _without_paths_or_urls(text: str) -> str:
+    """:func:`without_paths`, and whatever follows two slashes. A word before
+    ``://`` can be a URL's scheme or the end of a sentence about a path; this
+    does not try to tell, so a web address goes too."""
+    text = _QUOTED_SLASHES.sub(
+        lambda m: f"{m.group('q')}{m.group('head')}{PATH_PLACEHOLDER}{m.group('q')}",
+        _without_quoted_paths(text),
+    )
+    return _SLASHES.sub(PATH_PLACEHOLDER, _without_unquoted_paths(text))
 
 
 def safe_text(text: str, *, hide: str = "") -> str:
@@ -65,7 +90,7 @@ def safe_text(text: str, *, hide: str = "") -> str:
     if hide:
         text = text.replace(hide, PATH_PLACEHOLDER)
     text = "".join(c if c.isprintable() else " " for c in text)
-    text = " ".join(without_paths(text).split())
+    text = " ".join(_without_paths_or_urls(text).split())
     if len(text) <= MAX_REASON_CHARS:
         return text
     return text[: MAX_REASON_CHARS - 1] + "\N{HORIZONTAL ELLIPSIS}"

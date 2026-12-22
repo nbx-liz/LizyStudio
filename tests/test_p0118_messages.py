@@ -128,6 +128,26 @@ def test_states_that_do_not_add_up_give_no_number(states: Any) -> None:
 # --- The cause of an estimate that failed ------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("input+http://srv/x", "input+http:<path>"),
+        ("input.ftp://srv/x", "input.ftp:<path>"),
+        ("see https://srv/x now", "see https:<path> now"),
+        ("(http://srv/x)", "(http:<path>"),
+        ("read//srv/x", "read<path>"),
+        ("'https://srv/my data/x' is gone", "'https:<path>' is gone"),
+        ("'in[0]://srv/my data/x' is gone", "'in[0]:<path>' is gone"),
+        ("'/srv//my data/x' is gone", "'<path>' is gone"),
+        ("/srv//data/x is gone", "<path> is gone"),
+        ("a // b, 1/2 and/or 3", "a // b, 1/2 and/or 3"),
+    ],
+)
+def test_a_refusal_hides_whatever_follows_two_slashes(raw: str, shown: str) -> None:
+    """A web address too: no rule tells its scheme from a word before a path."""
+    assert safe_text(raw) == shown
+
+
 def test_text_becomes_one_bounded_printable_line_without_paths() -> None:
     raw = "a\r\nb\x00c\u2028d /etc/x C:\\y \\\\host\\z file:///q " + "e" * 999
     text = safe_text(raw)
