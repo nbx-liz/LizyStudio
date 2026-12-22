@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { cancelJob } from "@/api/jobs";
 import { queryKeys } from "@/api/queryKeys";
 import { useJob } from "./useJob";
-import { useJobProgress } from "./useJobProgress";
+import { isTerminalStatus, useJobProgress } from "./useJobProgress";
 
 export interface UseJobLifecycleParams {
   jobId: string | null;
@@ -33,7 +33,14 @@ export function useJobLifecycle({
 }: UseJobLifecycleParams) {
   const queryClient = useQueryClient();
   const { data: job, refetch: refetchJob } = useJob(jobId);
-  const { progress, foldLog, liveWarnings, clearProgress } = useJobProgress({
+  const {
+    progress,
+    foldLog,
+    liveWarnings,
+    clearProgress,
+    reportTerminal,
+    releaseUnconfirmedCancel,
+  } = useJobProgress({
     jobId,
     job,
     onTerminal,
@@ -56,23 +63,42 @@ export function useJobLifecycle({
   // Issue #238: deps list only stable references. ``queryClientRef``
   // is a ref (stable by definition); ``clearProgress`` is memoised in
   // useJobProgress; ``refetchJob`` is stable via useQuery.
+  //
+  // Issue #616: a cancel that ends the job goes through ``reportTerminal``,
+  // so the status change seen by useJobProgress does not report it again.
+  // After a failed cancel request the job may still be running: the parent
+  // is released, and an end other than that cancel is still reported later.
   const cancel = useCallback(async () => {
     if (!jobId) return;
+    let accepted = false;
     try {
       await cancelJob(jobId);
+      accepted = true;
       toast.info("Job cancelled");
     } catch {
       toast.error("Failed to cancel job");
     } finally {
       clearProgress();
-      await refetchJob();
+      const { data: latest } = await refetchJob();
       queryClientRef.current.invalidateQueries({
         queryKey: queryKeys.job(jobId),
       });
       queryClientRef.current.invalidateQueries({ queryKey: queryKeys.jobs() });
-      onTerminal?.();
+      if (isTerminalStatus(latest?.status)) {
+        reportTerminal(latest?.status === "cancelled");
+      } else if (accepted) {
+        reportTerminal(true);
+      } else {
+        releaseUnconfirmedCancel();
+      }
     }
-  }, [jobId, refetchJob, onTerminal, clearProgress]);
+  }, [
+    jobId,
+    refetchJob,
+    clearProgress,
+    reportTerminal,
+    releaseUnconfirmedCancel,
+  ]);
 
   return {
     job,
