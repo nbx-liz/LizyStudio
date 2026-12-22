@@ -1553,10 +1553,10 @@ HISTORY P-0124 と P-0122（2026-11-29 accepted）。`PUT /config`・`PATCH /con
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-29a | P-0124 と P-0122 を 1 つの PR で実装し、squash merge する（#783 の merge `ec71b15` の上） | ⏳ 未着手 | — |
+| v3-29a | P-0124 と P-0122 を 1 つの PR で実装し、squash merge する（#783 の merge `ec71b15` の上） | ✅ merged 2026-11-29（`8d0c360`、0.10.0 で release） | #803 |
 
 **DoD:**
-- [ ] P-0124 と P-0122 の Acceptance Criteria を、1 つの PR の CI で満たす
+- [x] P-0124 と P-0122 の Acceptance Criteria を、1 つの PR の CI で満たす（#803）
 
 ---
 

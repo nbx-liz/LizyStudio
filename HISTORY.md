@@ -5636,7 +5636,7 @@ develop `77f8eda`、lizyml 0.21.1（`uv.lock:593`）での観察。再現は Pyt
 ### P-0122: Tune タブの Re-tune 設定（`tuning.re_tune`）を保存して Tune job に届ける（Change Gate: workspace の tuning のデータの流れ、Issue #734）
 
 - **Date:** 2026-11-27 起票（v1）。v6 まで再設計した後、2026-11-29 の owner ruling で #734 の最小の変更に縮めた（本 entry）。
-- **Status:** Accepted（owner 2026-11-29、P-0124 と同時。[#734 comment 7243758532](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7243758532)、範囲は [#734 comment 7241509562](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7241509562)）。実装は branch `feat/799-write-answer-view` の PR（番号は未定）で、P-0124 と 1 つの PR として入れた（下の Decision の Implementation）。
+- **Status:** Accepted（owner 2026-11-29、P-0124 と同時。[#734 comment 7243758532](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7243758532)、範囲は [#734 comment 7241509562](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7241509562)）。実装は PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0124 と 1 つの PR として入れた（下の Decision の Implementation）。
 - **Issue:** #734
 - **Related:**
   - Proposal: P-0109（absorb / view の shim）、P-0116 child 6（多 round の unpause）、**P-0124**（#799 root 1。本案の hard dependency）、P-0111（#528）、P-0123（#788、保留）。
@@ -5754,8 +5754,8 @@ regression（server は pytest、frontend は Vitest。Tune の job を走らせ
   - **Q4（受入条件の 3 つ目）:** integration（pause の時点で round 1 だけが記録される）と e2e（Tune タブから起動し、JobDetail で pause と unpause をして、同じ job が 3 round で完了することを確かめる）に分けて満たす。
   - **1 つの PR:** P-0124 と 1 つの PR で入れ、squash merge する。`e527b65` / `0470900` を cherry-pick し、frontend の変更 2 と test を足す。#783（`ec71b15`）の上で行う。
   - **全置換の振る舞い:** `tuning` の無い preset・snapshot は Re-tune を OFF にする（ruling 7215094279）。同じ `tuning: null` の body は overrides も空にする（P-0124 の probe 1 と、受入条件の「reset が残る」）。
-- 実装は未着手。P-0123（#788）は #799 root 1 の修正まで保留する（ruling 7241509562）。
-- **Implementation（2026-11-29）:** branch `feat/799-write-answer-view` の PR（番号は未定）で、P-0124 と 1 つの PR として実装した。server は `e527b65` / `0470900` の移植、frontend は preset の読み込みと undo / redo の `tuning: null`。上の決定は変えない。P-0123 は引き続き保留。
+- P-0123（#788）は #799 root 1 の修正まで保留する（ruling 7241509562）。
+- **Implementation（2026-11-29）:** PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0124 と 1 つの PR として実装した。server は `e527b65` / `0470900` の移植、frontend は preset の読み込みと undo / redo の `tuning: null`。上の決定は変えない。P-0123 は引き続き保留。
 - 2026-11-29 **Re-tune の値の検証（plan A、[#734 comment 7250766811](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7250766811)）:** 次の 4 つを決める。
   - config の書き込みで送られた `re_tune` の値は、不正な値（例: `boundary_threshold` 0）も含めて、送られたとおりに保存する。値の検証は Tune の worker に任せる。
   - それ以外は受け付けられる Tune は job id を返し、その job が worker の欄ごとのメッセージ（例: `re_tune.boundary_threshold must be in (0.0, 0.5)`）で失敗する（Q3 のとおり、検証は Tune の worker の中で行う）。
@@ -5767,7 +5767,7 @@ regression（server は pytest、frontend は Vitest。Tune の job を走らせ
 ### P-0124: config の書き込みの 2xx の答えを、次の `GET /config` と同じ保存の view にする（Change Gate: API の応答・共有状態の不変条件、Issue #799 root 1）
 
 - **Date:** 2026-11-29 起票。Codex critique `lizystudio-p0124-critique-20261129` の 3 round と delta check で APPROVE。同日 owner が Accepted（下の Decision）。
-- **Status:** Accepted（owner 2026-11-29、[#799 comment 7243562207](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-7243562207)）。実装は branch `feat/799-write-answer-view` の PR（番号は未定）で、P-0122 と 1 つの PR として入れた（下の Decision の Implementation）。
+- **Status:** Accepted（owner 2026-11-29、[#799 comment 7243562207](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-7243562207)）。実装は PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0122 と 1 つの PR として入れた（下の Decision の Implementation）。
 - **Issue:** #799（root 1 のみ。owner ruling 2026-11-29 で分割、[#799 comment 7241509909](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-7241509909)）
 - **Related:** P-0109 PR-4b（`absorb_legacy_tuning` / `get_legacy_config_view`）、P-0116 D5（導出された `direction` を捨てる）、P-0110、P-0122（#734。最小の変更を本案と同じ PR に入れる）、P-0123（#788、保留）、#783（`c6320a1`。PR #801 で develop `ec71b15` に merge 済み）
 - **基準:** develop `184a1e7`。再現 test は `test/799-root1-repro`（`f3e9e51`）。行番号は `184a1e7` のもの。実装は #783 の merge（`ec71b15`）の後の develop の上で行う。
@@ -5923,4 +5923,4 @@ guard を変えないので、skip / select などの条件は足さない。`Fi
   - **round trip の除外:** 保存の task について導出される `direction` と一致する、明示の `direction` の override を持つ状態は #799 root 2 で扱う。INV-W4 はこれを明示的に除く。その行は root 2 の strict xfail として置く。
   - **1 つの PR:** 本案と #734 の最小の変更（`e527b65` / `0470900`、preset の読み込みと undo / redo の `tuning: null`）は 1 つの PR で入れ、squash merge する。release の tag は、develop から main への release merge からだけ切る。縮めた P-0122 の Decision を、本案の Decision と同じ時に記録する。
   - **#783 が先:** #783（`c6320a1`）を先に merge する。本案の実装はその上に rebase する（同じ遅れて走る検証、`handleImport`、funnel の hold を触るため）。#783 は PR #801 で develop `ec71b15` に merge 済み。
-- **Implementation（2026-11-29）:** branch `feat/799-write-answer-view` の PR（番号は未定）で、P-0122 と 1 つの PR として実装した。develop `ba2cf1d`（#783 の `ec71b15` を含む）の上で行った。上の決定は変えない。
+- **Implementation（2026-11-29）:** PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0122 と 1 つの PR として実装した。develop `ba2cf1d`（#783 の `ec71b15` を含む）の上で行った。上の決定は変えない。
