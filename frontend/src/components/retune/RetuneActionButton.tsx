@@ -1,6 +1,7 @@
 import { Repeat } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { getErrorMessage } from "@/api/errors";
 import { useRetuneJob } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
@@ -79,7 +80,7 @@ export function RetuneActionButton({
           onStarted?.(res.job_id);
         },
         onError: (err: Error) => {
-          toast.error(`Re-tune failed: ${err.message}`);
+          toast.error(`Re-tune failed: ${getErrorMessage(err)}`);
         },
       },
     );

@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import pandas as pd
 import pytest
 
 import lizystudio.services.openmp_detect as openmp_detect_mod
@@ -32,6 +31,7 @@ from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.training import start_fit_async, start_tune_async
 from lizystudio.services.workspace import WorkspaceState
 from lizystudio.ws.progress import ProgressBroadcaster
+from tests.data_seed import ref_of, small_frame
 from tests.lifecycle_seed import admit_running, reserve_for_launch, seed_job
 
 pytestmark = pytest.mark.unit
@@ -94,13 +94,7 @@ def _count_terminal(job_store: JobStore, monkeypatch: pytest.MonkeyPatch) -> lis
 
 
 def _data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path="/data/x.csv",
-        filename="x.csv",
-        fingerprint="f",
-        shape=(3, 2),
-    )
+    return ref_of(small_frame())
 
 
 def _claimed_job(job_store: JobStore, job_type: str) -> Job:
@@ -161,7 +155,7 @@ def test_tune_preflight_exception_fails_job_and_releases_slot(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )
@@ -193,7 +187,7 @@ def test_unpause_preflight_exception_fails_paused_job_and_releases_slot(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         resume_from_existing_study=True,
         reset_gen=reserve_for_launch(job_store, job),
@@ -229,7 +223,7 @@ def test_exception_escaping_run_job_core_fails_job_and_releases_slot(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )
@@ -257,7 +251,7 @@ def test_guard_does_not_overwrite_a_terminal_status(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )
@@ -303,7 +297,7 @@ def test_cleanup_runs_even_when_settling_the_job_raises(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )
@@ -349,7 +343,7 @@ def test_a_failed_terminal_write_is_counted_and_broadcast_once(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )

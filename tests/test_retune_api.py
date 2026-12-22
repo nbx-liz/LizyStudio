@@ -979,7 +979,7 @@ def test_retune_end_to_end_with_real_lizyml(
     import numpy as np
     import pandas as pd
 
-    from lizystudio.backends.types import DataRef as _DataRef
+    from lizystudio.services.data import make_data_ref
     from lizystudio.services.training import run_tune
     from lizystudio.services.workspace import WorkspaceState
 
@@ -998,13 +998,7 @@ def test_retune_end_to_end_with_real_lizyml(
     )
     ws.set_data(
         df,
-        _DataRef(
-            source_type="upload",
-            path=None,
-            filename="tiny.csv",
-            fingerprint="tiny",
-            shape=df.shape,
-        ),
+        make_data_ref(df, source_type="upload", path=None, filename="tiny.csv"),
     )
 
     parent_config: dict[str, Any] = {

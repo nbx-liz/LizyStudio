@@ -25,6 +25,7 @@ from lizystudio.services.training import (
     run_tune,
 )
 from lizystudio.services.workspace import WorkspaceState
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import (
     admit_running,
     admitted_sink,
@@ -41,14 +42,8 @@ def job_store(tmp_path: Path) -> JobStore:
 
 
 @pytest.fixture()
-def sample_data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path="/data/train.csv",
-        filename="train.csv",
-        fingerprint="abc123",
-        shape=(100, 10),
-    )
+def sample_data_ref(sample_df: pd.DataFrame) -> DataRef:
+    return ref_of(sample_df, "/data/train.csv")
 
 
 @pytest.fixture()
@@ -530,7 +525,6 @@ class TestPrepareAutofitConfig:
 
 def test_run_fit_empty_dataframe(
     job_store: JobStore,
-    sample_data_ref: DataRef,
     mock_backend: MagicMock,
 ) -> None:
     """Empty DataFrame passed to run_fit propagates backend error."""
@@ -539,7 +533,7 @@ def test_run_fit_empty_dataframe(
     job = job_store.create(
         backend_name="lizyml",
         config={"task": "binary"},
-        data_ref=sample_data_ref,
+        data_ref=ref_of(empty_df),
         job_type="fit",
     )
     result = run_fit(
@@ -556,7 +550,6 @@ def test_run_fit_empty_dataframe(
 
 def test_run_fit_dataframe_with_nan(
     job_store: JobStore,
-    sample_data_ref: DataRef,
     sample_df: pd.DataFrame,
     mock_backend: MagicMock,
 ) -> None:
@@ -568,7 +561,7 @@ def test_run_fit_dataframe_with_nan(
     job = job_store.create(
         backend_name="lizyml",
         config={"task": "binary"},
-        data_ref=sample_data_ref,
+        data_ref=ref_of(nan_df),
         job_type="fit",
     )
     result = run_fit(
@@ -586,7 +579,6 @@ def test_run_fit_dataframe_with_nan(
 
 def test_run_fit_dataframe_with_inf(
     job_store: JobStore,
-    sample_data_ref: DataRef,
     mock_backend: MagicMock,
 ) -> None:
     """DataFrame with inf values is delegated to backend."""
@@ -596,7 +588,7 @@ def test_run_fit_dataframe_with_inf(
     job = job_store.create(
         backend_name="lizyml",
         config={"task": "binary"},
-        data_ref=sample_data_ref,
+        data_ref=ref_of(inf_df),
         job_type="fit",
     )
     result = run_fit(

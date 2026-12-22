@@ -50,6 +50,7 @@ from lizystudio.services._training_core import (  # noqa: F401
     start_worker,
 )
 from lizystudio.services._tune_refusals import tune_section
+from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore
 
 if TYPE_CHECKING:
@@ -73,6 +74,7 @@ def run_fit(
     """Execute a fit job synchronously; the outcome goes to *sink* (P-0119)."""
 
     def execute(cb: ProgressCallback) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, job.data_ref, training=True)
         model = backend.create_model(config, dataframe)
         fit_result: FitSummary = backend.fit(model, params=params, on_progress=cb)
         model_dir = str(job_store.path_for(job.job_id, "model"))
@@ -336,6 +338,7 @@ def run_tune(
     study_name = _build_optuna_study_name(job.job_id)
 
     def execute(cb: ProgressCallback) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, job.data_ref, training=True)
         # Issue #612: the config preparation and the pickle preflight run
         # inside the core, so an exception here fails the job and releases
         # the active slot instead of escaping before ``_run_job_core``.

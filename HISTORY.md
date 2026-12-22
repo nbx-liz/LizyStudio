@@ -6169,3 +6169,4 @@ job は、自分の `data_ref` が指すデータだけで学習する。違う�
 - 方針（始める前に拒否する）: 2026-12-22、owner（[#625 comment 7936610876](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936610876)）。
 - Codex critique: 2 round（`ls-p0125-critique-20261222T041355Z-c15de013`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
+- **Implementation（2026-12-22）:** branch `fix/625-relaunch-data-identity` で実装した。`n1:` の hash は、今の式と同じく行の index も含む。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。上の決定は変えない。

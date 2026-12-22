@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
 
-from lizystudio.api.errors import FileInvalidError
+from lizystudio.api.errors import DataMismatchError, FileInvalidError
 from lizystudio.backends.types import (
     ColumnInfo,
     ColumnsResponse,
@@ -29,6 +30,10 @@ CHUNKED_LOAD_THRESHOLD_BYTES = 50 * 1024 * 1024
 # Tuned for ~50 MB of typical numeric data per chunk so memory
 # accounting catches an oversize file within one extra chunk of slack.
 _CSV_CHUNK_ROWS = 100_000
+
+# P-0125: marks a fingerprint made from the column names and the values. One
+# without it was made from the values alone, by an earlier Studio.
+_NAMED_PREFIX = "n1:"
 
 
 def _load_csv_chunked(p: Path) -> pd.DataFrame:
@@ -87,6 +92,64 @@ def load_dataframe(path: str) -> pd.DataFrame:
     return pd.read_csv(p)
 
 
+def _row_hashes(df: pd.DataFrame) -> bytes:
+    """One hash per row, of its values and its index label."""
+    hashes: bytes = pd.util.hash_pandas_object(df).values.tobytes()  # type: ignore[union-attr]
+    return hashes
+
+
+def _values_fingerprint(df: pd.DataFrame) -> str:
+    """The fingerprint before P-0125, still needed for the jobs that hold it.
+
+    It does not see the column names.
+    """
+    return hashlib.sha256(_row_hashes(df)).hexdigest()[:16]
+
+
+def _named_fingerprint(df: pd.DataFrame) -> str:
+    """The fingerprint of the column names, in order, and the rows (P-0125).
+
+    The names are a JSON array, so ``["a,b", "c"]`` and ``["a", "b,c"]``
+    differ. ``repr`` stands in for a label JSON has no form for, because every
+    data load makes a fingerprint and no label may fail it. The dtypes are not
+    part of it.
+    """
+    names = json.dumps(df.columns.tolist(), default=repr).encode()
+    return _NAMED_PREFIX + hashlib.sha256(names + _row_hashes(df)).hexdigest()[:16]
+
+
+def matches_data_ref(dataframe: pd.DataFrame | None, ref: DataRef | None) -> bool:
+    """Whether *dataframe* is the data *ref* was made from (P-0125).
+
+    The shape and the fingerprint decide, not the path or the file name, so a
+    copy or a new upload of the same file matches. The fingerprint is computed
+    again by the formula that made the one in *ref*. Whatever cannot be
+    compared does not match.
+    """
+    if dataframe is None or ref is None or dataframe.shape != tuple(ref.shape):
+        return False
+    named = ref.fingerprint.startswith(_NAMED_PREFIX)
+    fingerprint = _named_fingerprint if named else _values_fingerprint
+    return fingerprint(dataframe) == ref.fingerprint
+
+
+def require_job_data(
+    dataframe: pd.DataFrame | None, ref: DataRef, *, training: bool = False
+) -> None:
+    """Refuse *dataframe* when it is not the data the job recorded (P-0125).
+
+    The relaunch routes call it before they touch the job, and every worker
+    calls it (*training*) before its first training and before it copies a
+    checkpoint, on the frame it is about to train on: the data can be replaced
+    between the two, and a child process reads the file again.
+
+    Raises:
+        DataMismatchError: naming the job's file and shape.
+    """
+    if not matches_data_ref(dataframe, ref):
+        raise DataMismatchError(ref, training=training)
+
+
 def make_data_ref(
     df: pd.DataFrame,
     *,
@@ -94,14 +157,12 @@ def make_data_ref(
     path: str,
     filename: str,
 ) -> DataRef:
-    """Build a DataRef with a fingerprint from the DataFrame content."""
-    hash_bytes: bytes = pd.util.hash_pandas_object(df).values.tobytes()  # type: ignore[union-attr]
-    fingerprint = hashlib.sha256(hash_bytes).hexdigest()[:16]
+    """Build a DataRef with a fingerprint of the column names and the rows."""
     return DataRef(
         source_type=source_type,
         path=path,
         filename=filename,
-        fingerprint=fingerprint,
+        fingerprint=_named_fingerprint(df),
         shape=(df.shape[0], df.shape[1]),
     )
 

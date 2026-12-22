@@ -293,8 +293,8 @@ class TrainingMemoryRefusedError(BackendRefusalError):
     ``estimate_failed`` (there is no estimate to judge) or, for a tuning round
     the budget cannot be applied to, ``device_not_cpu`` or the backend's own
     reason.  ``message`` names the cause of a failed estimate in the
-    backend's or the exception's own words, with every absolute path replaced
-    (``error_text``).
+    backend's or the exception's own words, as one printable line of at most
+    300 characters (``error_text``); paths in those words are kept.
     """
 
     code: ClassVar[str] = "TRAINING_MEMORY_REFUSED"

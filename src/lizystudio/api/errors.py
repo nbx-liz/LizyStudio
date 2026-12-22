@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from lizystudio.backends.exceptions import (
         RefitRequiredError as BackendRefitRequiredError,
     )
+    from lizystudio.backends.types import DataRef
 
 _backend_logger = logging.getLogger("lizystudio.errors")
 
@@ -123,6 +124,31 @@ class ValidationError(StudioError):
 class FileInvalidError(StudioError):
     def __init__(self, reason: str) -> None:
         super().__init__("FILE_INVALID", f"Invalid file: {reason}", 400)
+
+
+class DataMismatchError(StudioError):
+    """The data at hand is not the data the job recorded (P-0125).
+
+    A relaunch route answers it as HTTP 409 with the job untouched. A worker
+    raises it (*training*) before it trains, and the job fails with this code.
+    The message names the recorded file and shape, never a path.
+    """
+
+    def __init__(self, ref: DataRef, *, training: bool = False) -> None:
+        rows, columns = ref.shape
+        recorded = f"{ref.filename!r} ({rows} rows, {columns} columns)"
+        if training:
+            message = (
+                f"The data read for training is not the data of this job: {recorded}. "
+                "Nothing was trained. The data was replaced, or its file changed, "
+                "after it was loaded. Load that data again and start again."
+            )
+        else:
+            message = (
+                f"The loaded data is not the data of this job: {recorded}. "
+                "Load that data again, then retry."
+            )
+        super().__init__("DATA_MISMATCH", message, 409)
 
 
 class PathNotFoundError(StudioError):

@@ -1574,9 +1574,22 @@ HISTORY P-0118（2026-12-22 accepted）。lizyml 0.24 の見積もりが予算�
 
 ---
 
+## Phase v3-31: P-0125 — job のデータと違うデータでの unpause・retune・resume の拒否（Issue #625）
+
+HISTORY P-0125（2026-12-22 accepted）。読み込んだデータが job の `data_ref` と違えば、始める前に 409 `DATA_MISMATCH` で拒否する。worker は学習の直前にもう一度照合する。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-31a | 列名を含む fingerprint（`n1:`）、照合の関数 `matches_data_ref`、3 つの API の拒否、worker の確認、3 つのボタンの通知 | review 待ち（2026-12-22） | — |
+
+**DoD:**
+- [ ] P-0125 の Acceptance Criteria を PR の CI で満たす
+
+---
+
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、次は `v3-31`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、次は `v3-32`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

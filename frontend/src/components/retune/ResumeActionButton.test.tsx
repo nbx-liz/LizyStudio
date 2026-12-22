@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
 import { ResumeActionButton } from "./ResumeActionButton";
 
 const mockResumeJob = vi.fn();
@@ -128,5 +129,29 @@ describe("ResumeActionButton", () => {
 
     const submit = screen.getByRole("button", { name: /Start Resume/i });
     expect(submit).toBeDisabled();
+  });
+
+  it("shows the server's message when the loaded data is not the job's", async () => {
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+    const message =
+      "The loaded data is not the data of this job: 'train.csv' (200 rows, 5 columns). Load that data again, then retry.";
+    mockResumeJob.mockRejectedValueOnce(
+      new ApiError(409, { error: { code: "DATA_MISMATCH", message } }),
+    );
+
+    renderButton();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Resume tuning from checkpoint/i }),
+    );
+    await screen.findByRole("spinbutton");
+    await userEvent.click(
+      screen.getByRole("button", { name: /Start Resume/i }),
+    );
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.error).toHaveBeenCalledWith(`Resume failed: ${message}`);
   });
 });

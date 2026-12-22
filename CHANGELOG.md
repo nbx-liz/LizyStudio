@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be re-tuned or resumed: the request is refused with `PICKLE_INCOMPATIBLE`, and the job stays. Finish a paused Tune before you upgrade.
 - **A Fit on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the Fit again.
 
+- **Re-tune and Resume now need the parent's own data (P-0125, #625).** With other data loaded, they used to run and mix two datasets in one job. They now answer `409 DATA_MISMATCH`. Load the original file again first; a copy or a new upload of it also works.
+
 ### Added
 
 - **A training that would need too much memory is stopped before it starts (P-0118, #729).** LightGBM allocates memory for every configured leaf, so a deep Max Depth could end the process, and the server with it.
@@ -22,11 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The data fingerprint covers the column names as well as the rows, and starts with `n1:` (P-0125, #625). Saved jobs keep theirs and can still be compared, but for them data that differs only in its column names is not noticed.
 - An unreadable `analysis_context.pkl` is recognised by the file name and reason lizyml 0.24 reports, not by the wording of its message. The answer is unchanged: 409 `MODEL_ARTIFACT_INVALID` with reason `unreadable_analysis_context` (P-0121, #829).
 - A Fit or Tune refused because of such a column name fails with `BACKEND_INPUT_REJECTED` and advice to rename the column (#829).
 
 ### Fixed
 
+- Unpause, Re-tune and Resume no longer run on other data than the job's (P-0125, #625).
+  - An unpause with other data ended a paused Tune as `failed`, and it could not be unpaused again. It is now refused with `409 DATA_MISMATCH`, and the job stays paused.
+  - Every Fit and Tune checks its data once more just before training. A job whose file was overwritten after it was loaded fails with `DATA_MISMATCH` instead of training on it.
+  - The three buttons show the server's message, which names the file to load, instead of only the HTTP status.
 - Cancelling the selected job reports its end once. It ran the end-of-job handling twice, which sent two background notifications while the tab was not focused (#616).
 
 ## [0.10.0] - 2026-12-22

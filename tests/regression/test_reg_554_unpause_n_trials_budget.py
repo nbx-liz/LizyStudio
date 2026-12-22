@@ -50,6 +50,7 @@ from lizystudio.services.training import (
     _build_optuna_study_name,
     run_tune,
 )
+from tests.data_seed import ref_of, small_frame
 from tests.lifecycle_seed import admitted_sink
 
 pytestmark = pytest.mark.unit
@@ -147,13 +148,7 @@ class _StubBackend:
 
 
 def _make_data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path="/data/x.csv",
-        filename="x.csv",
-        fingerprint="f",
-        shape=(10, 2),
-    )
+    return ref_of(small_frame())
 
 
 def _tune_config(n_trials: int) -> dict[str, Any]:
@@ -200,7 +195,7 @@ def test_unpause_calls_tune_once_with_resume_and_the_jobs_study(
         job_store=job_store,
         backend=backend,
         config=config,
-        dataframe=object(),
+        dataframe=small_frame(),
         resume_from_existing_study=True,
         sink=admitted_sink(job_store, job, None),
     )
@@ -232,7 +227,7 @@ def test_unpause_of_a_study_the_backend_cannot_continue_fails_the_job(
         job_store=job_store,
         backend=backend,
         config=_tune_config(4),
-        dataframe=object(),
+        dataframe=small_frame(),
         resume_from_existing_study=True,
         sink=admitted_sink(job_store, job, None),
     )
@@ -355,7 +350,7 @@ def test_initial_tune_path_unchanged_without_resume_flag(job_store: JobStore) ->
         job_store=job_store,
         backend=backend,
         config=_tune_config(target_n_trials),
-        dataframe=object(),
+        dataframe=small_frame(),
         # Default: resume_from_existing_study=False
         sink=admitted_sink(job_store, job, None),
     )

@@ -13,13 +13,15 @@ from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from lizystudio.api import workspace as workspace_api
 from lizystudio.server import create_app
+from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import JobStore
 from tests import p0118_spy as spy
+from tests.data_seed import ref_of
 from tests.p0118_support import (
     BUDGET_ENV,
     CAUSES,
@@ -259,23 +261,30 @@ def test_data_replaced_after_the_request_is_stopped_by_the_worker(
     spy_file: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The check passes on the light data; the worker then reads heavy data."""
+    """The check passes on the light data; the worker then reads heavy data.
+
+    The heavy data is loaded, not only written over the file, so the job
+    records it: a file that no longer matches the job's record is refused
+    for that first (P-0125).
+    """
     monkeypatch.setattr(
         "lizystudio.services.openmp_detect.should_use_subprocess",
         lambda: mode == "subprocess",
     )
     heavy = binary_frame(columns=30)
-    real_reserve = JobStore.create_and_reserve
+    real_check = workspace_api.fit_memory_errors
 
     with make_client(budget_bytes=fit_bytes(5)) as client:
         workspace = client.app.state.workspace  # type: ignore[attr-defined]
 
-        def reserve(self: JobStore, **kwargs: Any) -> Any:
+        def check_then_load(*args: Any) -> Any:
+            errors = real_check(*args)
             write_frame(data, heavy)
-            workspace.dataframe = pd.read_parquet(data)
-            return real_reserve(self, **kwargs)
+            frame = load_dataframe(str(data))
+            workspace.set_data(frame, ref_of(frame, data))
+            return errors
 
-        monkeypatch.setattr(JobStore, "create_and_reserve", reserve)
+        monkeypatch.setattr(workspace_api, "fit_memory_errors", check_then_load)
         started = _fit(client, fit_config(depth=5))
         assert started.status_code == 200, started.text
         done = wait_done(client, started.json()["job_id"])

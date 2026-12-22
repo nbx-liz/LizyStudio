@@ -27,6 +27,7 @@ from lizystudio.api.jobs import _get_job_or_404, router
 from lizystudio.api.models import LineageResponse, RetuneJobResponse
 from lizystudio.backends.base import BackendAdapter
 from lizystudio.backends.exceptions import CheckpointIncompatibleError
+from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore, get_job_store
 from lizystudio.services.workspace import WorkspaceState, get_workspace
 from lizystudio.ws.progress import ProgressBroadcaster
@@ -152,6 +153,19 @@ def _require_valid_parent_config(ws: WorkspaceState, parent: Job) -> None:
     require_relaunchable_config(ws, parent.config)
 
 
+def _require_parent_data(ws: WorkspaceState, parent: Job) -> None:
+    """409 ``DATA_MISMATCH`` when other data than the parent's is loaded (P-0125).
+
+    The trials continue on the parent's data and the final Fit uses the loaded
+    data, so other data would mix two datasets in one job. With no data loaded
+    the launcher fails the child, as before. The caller holds no lock yet and
+    no child exists.
+    """
+    dataframe = ws.dataframe
+    if dataframe is not None:
+        require_job_data(dataframe, parent.data_ref)
+
+
 def _start_child(
     job_store: JobStore,
     broadcaster: ProgressBroadcaster,
@@ -204,6 +218,7 @@ def retune_job(
     _require_valid_parent_config(ws, parent)
     _validate_n_trials(body.n_trials)
     _validate_boundary_threshold(body.boundary_threshold)
+    _require_parent_data(ws, parent)
 
     placeholder = _claim_retune_slot(job_id, job_store)
     # Single try/except so a failure path never double-releases. On a
@@ -281,6 +296,7 @@ def resume_job(
     if n_trials is None:
         n_trials = _auto_remaining_trials(parent)
     _validate_n_trials(n_trials)
+    _require_parent_data(ws, parent)
 
     placeholder = _claim_retune_slot(job_id, job_store)
     started = False

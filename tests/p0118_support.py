@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
+from lizystudio.services.data import load_dataframe, make_data_ref
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.subprocess_runner import run_job_in_subprocess
 from lizystudio.services.training import (
@@ -133,12 +133,11 @@ def new_job(store: JobStore, config: dict[str, Any], data: Path) -> Job:
     return store.create(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
+        data_ref=make_data_ref(
+            load_dataframe(str(data)),
             source_type="path",
             path=str(data),
             filename=data.name,
-            fingerprint="p0118",
-            shape=(300, 4),
         ),
         job_type="tune" if config.get("tuning") else "fit",
     )
@@ -186,7 +185,7 @@ def run_job(
     common: dict[str, Any] = {
         "job_store": store,
         "backend": backend,
-        "dataframe": pd.read_parquet(data),
+        "dataframe": load_dataframe(str(data)),
         "broadcaster": broadcaster,
         "sink": admitted_sink(store, job, broadcaster),
     }
