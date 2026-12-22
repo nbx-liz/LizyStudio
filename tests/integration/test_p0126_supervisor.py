@@ -205,7 +205,8 @@ def test_an_exception_in_the_supervisor_kills_the_child(
 def test_a_child_that_survives_the_kill_ends_when_its_pipe_is_closed(
     app: App, client: TestClient
 ) -> None:
-    app.patch.setattr(subprocess_runner, "_WAIT_TIMEOUT", 0.3)
+    # Run out twice while the child is held; the third wait has to reap it.
+    app.patch.setattr(subprocess_runner, "_WAIT_TIMEOUT", 3.0)
     app.patch.setattr(
         subprocess_runner,
         "_poll_progress",
@@ -215,12 +216,10 @@ def test_a_child_that_survives_the_kill_ends_when_its_pipe_is_closed(
     app.patch.setattr(_POPEN, "kill", lambda proc: kills.append(proc.pid))
     app.children.hold("train")
     done = finish(client, _start(client, "fit"))
-    [child] = app.children.all()
-    child.seconds_to_end(5.0)
-    assert done["status"] == "failed"
-    assert kills == [child.pid]
-    app.launches[0].proc.wait(5)
+    # Read before anything here waits for the child: the supervisor reaped it.
     app.assert_all_given_back(1)
+    assert done["status"] == "failed"
+    assert kills == [app.launches[0].proc.pid]
 
 
 def test_two_children_at_once_hold_no_write_end_of_either_pipe(

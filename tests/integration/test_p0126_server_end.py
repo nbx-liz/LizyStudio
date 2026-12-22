@@ -7,6 +7,7 @@ that nothing but the end of its server can end it.
 
 from __future__ import annotations
 
+import os
 import signal
 import time
 from collections.abc import Iterator
@@ -45,6 +46,41 @@ def test_a_child_held_in_training_ends_with_its_server(
     seconds = time.monotonic() - signalled
     print(f"P0126 child gone after {signum.name}, {launch}: {seconds:.3f} s")
     assert env.children.events(child).count("train") == 1
+
+
+@pytest.fixture()
+def interruptible() -> Iterator[None]:
+    """An ignored SIGINT (a run started with ``&``) is inherited through
+    exec; a handled one is not."""
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, previous)
+
+
+def _ignores_sigint(pid: int) -> bool:
+    status = Path(f"/proc/{pid}/status").read_text()
+    ignored = int(status.split("SigIgn:")[1].split()[0], 16)
+    return bool(ignored & 1 << (signal.SIGINT - 1))
+
+
+def test_a_ctrl_c_ends_the_server_and_its_child_without_a_crash(
+    interruptible: None, env: ServerEnv
+) -> None:
+    server = env.server(own_group=True)
+    env.children.hold("train")
+    job_id = server.start("fit")
+    child = env.children.held_at("train")
+    assert not _ignores_sigint(server.proc.pid)
+    assert not _ignores_sigint(child.pid)
+    assert os.getpgid(child.pid) == server.proc.pid
+
+    server.interrupt_group()
+
+    child.seconds_to_end(EXIT_LIMIT)
+    logs = [server.log, env.jobs_dir / job_id / "execution.log"]
+    for text in (log.read_text() for log in logs):
+        assert "Fatal Python error" not in text
+        assert "Exception in thread" not in text
 
 
 @pytest.mark.parametrize("point", ["startup", "pandas", "lizyml"])

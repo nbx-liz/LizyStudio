@@ -13,6 +13,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -71,6 +72,27 @@ class Identity:
             assert waited < limit, f"child {self.pid} still runs after {waited:.1f} s"
             time.sleep(0.005)
         return time.monotonic() - began
+
+
+class ExitWatch:
+    """Times the end of a child from now on, while the test goes on."""
+
+    def __init__(self, child: Identity, limit: float) -> None:
+        self._child = child
+        self._limit = limit
+        self._seconds: float | None = None
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _watch(self) -> None:
+        with contextlib.suppress(AssertionError):  # reported by the join
+            self._seconds = self._child.seconds_to_end(self._limit)
+
+    def assert_ended_in_time(self) -> None:
+        self._thread.join(self._limit + 5)
+        assert self._seconds is not None, (
+            f"child {self._child.pid} outlived its server by {self._limit} s"
+        )
 
 
 def wait_for(ready: Callable[[], Any], what: str, timeout: float = SLOW) -> Any:
@@ -135,8 +157,9 @@ class Children:
 class Server:
     """A real ``python -m lizystudio`` in forced subprocess mode."""
 
-    def __init__(self, jobs_dir: Path, log: Path) -> None:
+    def __init__(self, jobs_dir: Path, log: Path, *, own_group: bool) -> None:
         self.jobs_dir = jobs_dir
+        self.own_group = own_group
         env = {
             **os.environ,
             "LIZYSTUDIO_FORCE_SUBPROCESS": "1",
@@ -150,14 +173,15 @@ class Server:
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
+                start_new_session=own_group,
             )
-        self._log = log
+        self.log = log
 
     def wait_ready(self) -> Server:
         """Wait until it answers; its startup recovery has written by then."""
 
         def port() -> str | None:
-            text = self._log.read_text()
+            text = self.log.read_text()
             assert self.proc.poll() is None, text
             found = re.search(r"running on http://127\.0\.0\.1:(\d+)", text)
             return found and found[1]
@@ -206,6 +230,13 @@ class Server:
         self.proc.wait(30)
         return signalled
 
+    def interrupt_group(self) -> None:
+        """What Ctrl-C in a terminal does: SIGINT to the server's whole
+        process group, its children included. Wait until the server is gone."""
+        assert self.own_group, "this would interrupt the test run"
+        os.killpg(self.proc.pid, signal.SIGINT)
+        self.proc.wait(30)
+
 
 class ServerEnv:
     """The jobs, data, servers and children of one test."""
@@ -218,12 +249,14 @@ class ServerEnv:
         self.children = Children(tmp_path, patch)
         self.servers: list[Server] = []
 
-    def server(self) -> Server:
+    def server(self, *, load: bool = True, own_group: bool = False) -> Server:
         """Start a server on the same jobs, with the data loaded."""
         log = self.tmp_path / f"server{len(self.servers)}.log"
-        server = Server(self.jobs_dir, log)
+        server = Server(self.jobs_dir, log, own_group=own_group)
         self.servers.append(server)
-        server.wait_ready().load(self.data)
+        server.wait_ready()
+        if load:
+            server.load(self.data)
         return server
 
     def launch(self, server: Server, name: str, parent_id: str | None) -> str:
