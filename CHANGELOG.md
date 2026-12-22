@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
+A job-safety release: a training that would need too much memory is stopped before it starts (P-0118), a job no longer continues on other data than its own (P-0125), and a training process ends with its server (P-0126). lizyml moves to 0.24. The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+
 ### Upgrade notes
 
 - **Training now has a memory budget, 4 GiB by default (P-0118, #729).** A Fit whose estimated memory is over it answers `422` instead of starting. With Auto Num Leaves on, that is a Max Depth of about 13 or more under the default settings. A Tune whose space or config can use a GPU fails before its first trial, because the estimate is for CPU training. Set `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` to another number of GiB (0.1 to 1,000,000), or to `off` for no check. Any other value stops the server from starting.
 - **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be re-tuned or resumed: the request is refused with `PICKLE_INCOMPATIBLE`, and the job stays. Finish a paused Tune before you upgrade.
 - **A Fit on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the Fit again.
-
 - **Re-tune and Resume now need the parent's own data (P-0125, #625).** With other data loaded, they used to run and mix two datasets in one job. They now answer `409 DATA_MISMATCH`. Load the original file again first; a copy or a new upload of it also works.
 
 ### Added
