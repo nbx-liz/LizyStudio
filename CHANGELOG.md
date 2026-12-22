@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be re-tuned or resumed: the request is refused with `PICKLE_INCOMPATIBLE`, and the job stays. Finish a paused Tune before you upgrade.
+- **A Fit on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the Fit again.
+
+### Changed
+
+- An unreadable `analysis_context.pkl` is recognised by the file name and reason lizyml 0.24 reports, not by the wording of its message. The answer is unchanged: 409 `MODEL_ARTIFACT_INVALID` with reason `unreadable_analysis_context` (P-0121, #829).
+- A Fit or Tune refused because of such a column name fails with `BACKEND_INPUT_REJECTED` and advice to rename the column (#829).
+
 ## [0.10.0] - 2026-12-22
 
 A config-consistency release: a successful `PUT /config`, `PATCH /config` or `POST /config/upload` answers with the stored config view (P-0124), and the Tune tab's Re-tune setting reaches the Tune job (P-0122). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.21.1,<0.22.0`.

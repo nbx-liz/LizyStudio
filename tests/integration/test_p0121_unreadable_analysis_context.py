@@ -6,7 +6,7 @@ corrupted on disk (DC7: the raw raise is asserted before the Studio answer):
 * ``analysis_context.pkl`` that cannot be unpickled -> 409
   ``MODEL_ARTIFACT_INVALID`` / ``unreadable_analysis_context`` on all 12
   route cases that read a saved model;
-* the seven other ``{"path"}``-only load failures stay unclassified (500
+* the seven other load failures stay unclassified (500
   ``BACKEND_ERROR``, and 500 ``EXPORT_ERROR`` with a fixed message on
   export);
 * an unclassified export failure never carries the exception text.
@@ -96,10 +96,21 @@ def _raw_load_error(model_dir: Path) -> LizyMLError:
 
 
 def _assert_raw_shape(
-    exc: LizyMLError, message_prefix: str, *, has_cause: bool
+    exc: LizyMLError,
+    message_prefix: str,
+    *,
+    has_cause: bool,
+    reason: str | None = None,
+    file: str | None = None,
 ) -> None:
+    """The exact context lizyml raises: ``{path}``, plus file and reason."""
     assert exc.code.value == "DESERIALIZATION_FAILED"
-    assert set(exc.context) == {"path"}
+    if reason is None:
+        assert set(exc.context) == {"path"}
+    else:
+        assert set(exc.context) == {"path", "file", "reason"}
+        assert exc.context["reason"] == reason
+        assert exc.context["file"] == file
     assert exc.user_message.startswith(message_prefix)
     assert (exc.cause is not None) is has_cause
 
@@ -159,8 +170,14 @@ def test_the_real_lizyml_raise_has_the_shape_the_row_matches(
 
     exc = _raw_load_error(model_dir)
 
-    # A checksum refusal would carry {file, expected, actual}, not {path}.
-    _assert_raw_shape(exc, PREFIX, has_cause=True)
+    # A checksum refusal would carry {file, expected, actual} instead.
+    _assert_raw_shape(
+        exc,
+        PREFIX,
+        has_cause=True,
+        reason="unreadable_pickle",
+        file="analysis_context.pkl",
+    )
     assert SENTINEL in exc.user_message
     found = classify(exc)
     assert found.error_class == "artifact"
@@ -181,7 +198,13 @@ def test_an_unreadable_analysis_context_is_a_409_on_every_route(
     # A cold ModelCache: nothing of the good model survives in memory.
     client.app.state.job_store.model_cache.clear()  # type: ignore[attr-defined]
     exc = _raw_load_error(model_dir)
-    _assert_raw_shape(exc, PREFIX, has_cause=True)
+    _assert_raw_shape(
+        exc,
+        PREFIX,
+        has_cause=True,
+        reason="unreadable_pickle",
+        file="analysis_context.pkl",
+    )
 
     res = ROUTES[route](client, done.job_id, tmp_path, inf_id)
 
@@ -198,7 +221,7 @@ def test_an_unreadable_analysis_context_is_a_409_on_every_route(
     _assert_no_local_path(res.text, tmp_path)
 
 
-# --- the D2 boundary: the other path-only load failures stay as they are -----
+# --- the D2 boundary: the other load failures stay as they are ---------------
 
 
 def _rm_dir(model_dir: Path) -> None:
@@ -221,43 +244,68 @@ def _bad_pickle(name: str) -> Callable[[Path], None]:
     return lambda model_dir: _replace_pickle(model_dir, name)
 
 
-NEGATIVE: dict[str, tuple[Callable[[Path], None], str, bool]] = {
-    "missing-dir": (_rm_dir, "Export directory not found", False),
-    "missing-metadata": (_rm_metadata, "metadata.json not found", False),
-    "bad-metadata": (_bad_metadata, "Failed to parse metadata.json", True),
+# (corrupt, message prefix, has cause, context reason, context file)
+NEGATIVE: dict[
+    str, tuple[Callable[[Path], None], str, bool, str | None, str | None]
+] = {
+    "missing-dir": (_rm_dir, "Export directory not found", False, None, None),
+    "missing-metadata": (
+        _rm_metadata,
+        "metadata.json not found",
+        False,
+        None,
+        None,
+    ),
+    "bad-metadata": (
+        _bad_metadata,
+        "Failed to parse metadata.json",
+        True,
+        None,
+        None,
+    ),
     "missing-fit-result": (
         _rm_pickle("fit_result.pkl"),
         "Required artifact not found",
         False,
+        "missing_artifact",
+        "fit_result.pkl",
     ),
     "missing-refit-model": (
         _rm_pickle("refit_model.pkl"),
         "Required artifact not found",
         False,
+        "missing_artifact",
+        "refit_model.pkl",
     ),
     "bad-fit-result": (
         _bad_pickle("fit_result.pkl"),
         "Failed to load model artifacts",
         True,
+        "unreadable_pickle",
+        "fit_result.pkl",
     ),
     "bad-refit-model": (
         _bad_pickle("refit_model.pkl"),
         "Failed to load model artifacts",
         True,
+        "unreadable_pickle",
+        "refit_model.pkl",
     ),
 }
 
 
 @pytest.mark.parametrize("case", list(NEGATIVE))
-def test_the_other_path_only_load_failures_stay_unclassified(
+def test_the_other_load_failures_stay_unclassified(
     tmp_path: Path, jobs_dir: Path, client: TestClient, case: str
 ) -> None:
-    corrupt, message_prefix, has_cause = NEGATIVE[case]
+    corrupt, message_prefix, has_cause, reason, file = NEGATIVE[case]
     done, model_dir, _infer_path = _fitted(tmp_path, jobs_dir)
     corrupt(model_dir)
     client.app.state.job_store.model_cache.clear()  # type: ignore[attr-defined]
     exc = _raw_load_error(model_dir)
-    _assert_raw_shape(exc, message_prefix, has_cause=has_cause)
+    _assert_raw_shape(
+        exc, message_prefix, has_cause=has_cause, reason=reason, file=file
+    )
     assert classify(exc).error_class == "unclassified"
 
     metrics = client.get(f"/api/jobs/{done.job_id}/metrics")

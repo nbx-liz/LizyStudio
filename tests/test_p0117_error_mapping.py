@@ -288,7 +288,7 @@ def test_every_rule_names_a_class_reason_and_remedy(rule: Any) -> None:
 @pytest.mark.parametrize(
     "context",
     [
-        # A shape no lizyml 0.21.1 raise site produces.
+        # A shape no lizyml 0.24.0 raise site produces.
         {"something_new": 1},
         # A reason lizyml may add for a load failure.
         {"reason": "brand_new_reason", "file": "fit_result.pkl"},
@@ -379,48 +379,78 @@ def test_an_identity_marker_holding_a_path_is_not_echoed() -> None:
 
 # --- P-0121: the unreadable analysis_context row ----------------------------
 
-_ANALYSIS_PREFIX = "Failed to load analysis_context: "
+_UNREADABLE_CONTEXT = {
+    "path": "/x",
+    "file": "analysis_context.pkl",
+    "reason": "unreadable_pickle",
+}
 
 
 def _desc(
-    message: str,
-    context: dict[str, Any] | None = None,
+    context: dict[str, Any],
     code: ErrorCode = ErrorCode.DESERIALIZATION_FAILED,
+    message: str = "m",
 ) -> LizyMLError:
     # Hand-built: the point is a near miss no lizyml raise site produces; the
     # real raise is asserted in tests/integration/test_p0121_*.py.
-    return LizyMLError(code, message, context=context or {"path": "/x"})
+    return LizyMLError(code, message, context=context)
 
 
-def test_the_analysis_context_row_matches_its_exact_shape() -> None:
-    found = classify(_desc(_ANALYSIS_PREFIX + "boom"))
+@pytest.mark.parametrize(
+    "context",
+    [
+        _UNREADABLE_CONTEXT,
+        {**_UNREADABLE_CONTEXT, "note": "n"},
+        {"file": "analysis_context.pkl", "reason": "unreadable_pickle"},
+    ],
+    ids=["real-keys", "extra-key", "no-path-key"],
+)
+def test_the_analysis_context_row_matches_its_reason_and_file(
+    context: dict[str, Any],
+) -> None:
+    found = classify(_desc(context))
 
     assert found.error_class == "artifact"
     assert found.reason == "unreadable_analysis_context"
     assert found.context == {}
 
 
+def _with(**changes: Any) -> LizyMLError:
+    return _desc({**_UNREADABLE_CONTEXT, **changes})
+
+
 @pytest.mark.parametrize(
     "exc",
     [
-        _desc(_ANALYSIS_PREFIX + "x", code=ErrorCode.SERIALIZATION_FAILED),
-        _desc(_ANALYSIS_PREFIX + "x", {"path": "/x", "note": "n"}),
-        _desc(_ANALYSIS_PREFIX + "x", {"note": "n"}),
-        _desc("prefix " + _ANALYSIS_PREFIX + "x"),
-        _desc(" " + _ANALYSIS_PREFIX + "x"),
-        _desc("Failed to load analysis_context:x"),
-        _desc("failed to load analysis_context: x"),
-        _desc("Failed to load model artifacts: x"),
+        _desc(_UNREADABLE_CONTEXT, code=ErrorCode.SERIALIZATION_FAILED),
+        _with(reason="declared_file_missing"),
+        _with(reason="not_a_file"),
+        _with(reason="missing_artifact"),
+        _desc({"path": "/x", "reason": "unreadable_pickle"}),
+        _desc({"path": "/x", "file": "analysis_context.pkl"}),
+        _with(file="x/analysis_context.pkl"),
+        _with(file="analysis_context.pkl.bak"),
+        _with(file="Analysis_context.pkl"),
+        _with(file=["analysis_context.pkl"]),
+        _with(file="fit_result.pkl"),
+        _with(file="refit_model.pkl"),
+        # The shape lizyml 0.21 raised, which the row used to match.
+        _desc({"path": "/x"}, message="Failed to load analysis_context: x"),
     ],
     ids=[
         "other-code",
-        "inert-extra-key",
-        "no-path-key",
-        "literal-mid-string",
-        "leading-space",
-        "no-trailing-space",
-        "case-differs",
-        "sibling-literal",
+        "declared-file-missing",
+        "not-a-file",
+        "missing-artifact",
+        "no-file-key",
+        "no-reason-key",
+        "file-with-directory",
+        "file-suffix",
+        "file-case-differs",
+        "file-not-a-string",
+        "sibling-fit-result",
+        "sibling-refit-model",
+        "lizyml-0.21-shape",
     ],
 )
 def test_a_near_miss_of_the_analysis_context_row_is_unclassified(
@@ -428,3 +458,61 @@ def test_a_near_miss_of_the_analysis_context_row_is_unclassified(
 ) -> None:
     assert classify(exc).error_class == "unclassified"
     assert translated(exc) is None
+
+
+# --- unsaveable feature names (lizyml H-0147) -------------------------------
+
+_FEATURE_NAME_REASONS = [
+    "empty_feature_name",
+    "line_break_in_feature_name",
+    "equals_sign_at_feature_names_edge",
+]
+
+
+def _name_refusal(**changes: Any) -> LizyMLError:
+    # Hand-built; the real raise is run in
+    # tests/integration/test_p0117_lizyml_refusals.py.
+    context = {
+        "column": "",
+        "position": 1,
+        "state": "refit",
+        "reason": "empty_feature_name",
+        "surface": "Model.export",
+    }
+    return LizyMLError(
+        ErrorCode.SERIALIZATION_FAILED, "m", context={**context, **changes}
+    )
+
+
+@pytest.mark.parametrize("reason", _FEATURE_NAME_REASONS)
+def test_an_unsaveable_feature_name_asks_for_a_rename(reason: str) -> None:
+    found = classify(_name_refusal(reason=reason))
+
+    assert found.error_class == "input"
+    assert found.reason == reason
+    assert found.remedy is not None
+    assert found.remedy.startswith("Rename the column")
+    assert found.remedy.endswith("run a new Fit")
+    assert "Convert" not in found.remedy
+    # The empty name is a value, not an absent one.
+    assert found.context["column"] == ""
+
+
+def test_export_code_keeps_its_own_row_for_a_feature_name() -> None:
+    found = classify(_name_refusal(surface="export_code"))
+
+    assert found.remedy is not None
+    assert found.remedy.endswith("export the code again")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["unsaveable_category_value", "empty_feature_name_x", ["empty_feature_name"]],
+    ids=["category-value", "near-token", "not-a-string"],
+)
+def test_another_column_refusal_keeps_the_category_value_row(reason: Any) -> None:
+    found = classify(_name_refusal(reason=reason))
+
+    assert found.error_class == "input"
+    assert found.remedy is not None
+    assert found.remedy.startswith("Convert the column's values")
