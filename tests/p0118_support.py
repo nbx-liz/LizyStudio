@@ -215,6 +215,10 @@ SAFE_CAUSES: list[tuple[str | None, str]] = [
         "ValueError: no bins in '<path>' line two.",
     ),
     ("could not read //srv/p0118/data.json", "ValueError: could not read <path>."),
+    (
+        "could not read input[0]://srv/p0118/data.json",
+        "ValueError: could not read input[0]:<path>.",
+    ),
 ]
 
 
@@ -257,6 +261,14 @@ def wait_done(client: TestClient, job_id: str, timeout: float = 60.0) -> dict[st
         time.sleep(0.05)
     msg = f"job {job_id} did not finish in {timeout}s"
     raise AssertionError(msg)
+
+
+def wait_parent_free(store: JobStore, parent_id: str, timeout: float = 10.0) -> None:
+    """The worker frees the parent after the slot, so the slot alone is early."""
+    deadline = time.monotonic() + timeout
+    while (child := store.get_locked_child(parent_id)) is not None:
+        assert time.monotonic() < deadline, child
+        time.sleep(0.02)
 
 
 def wait_slot_free(store: JobStore, timeout: float = 10.0) -> None:

@@ -30,11 +30,13 @@ _UNC_PATH = re.compile(r"""(?<![\w\\])\\\\[^\s\\'"<>]+\\[^\s'"<>]*""")
 # A POSIX absolute path: one or more ``/`` not preceded by a word character or
 # ``/`` (so ``and/or`` and ``1/2`` are kept), then at least one path character
 # that is not ``/``. A colon before it is allowed (``read:/srv/x``,
-# ``sqlite:////srv/x``), except before exactly two slashes: those open the host
-# of a URL, and ``scheme://host/x`` is kept whole.
+# ``sqlite:////srv/x``). ``word://a/b`` can be a URL or an absolute path after a
+# word, so only a web address is kept; any other scheme loses what follows it.
 # It ends at whitespace or a quote.
+_WEB_HOST = r"(?<!\bhttp:)(?<!\bhttps:)(?<!\bftp:)"
 _POSIX_PATH = re.compile(
-    r"""(?<![\w/])(?:/|(?<!:)//|/{3,})[^\s/'"<>]+(?:/[^\s/'"<>]*)*"""
+    rf"""(?<![\w/])(?:/|{_WEB_HOST}//|/{{3,}})[^\s/'"<>]+(?:/[^\s/'"<>]*)*""",
+    re.IGNORECASE,
 )
 
 

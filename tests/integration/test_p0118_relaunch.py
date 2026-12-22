@@ -35,6 +35,7 @@ from tests.p0118_support import (
     study_url,
     tune_config,
     wait_done,
+    wait_parent_free,
     wait_slot_free,
     write_frame,
 )
@@ -209,7 +210,7 @@ def test_the_auto_fit_after_the_route_is_refused_before_training(
     with env.app(mode, "0.1") as client:
         done = env.run(client, f"/api/jobs/{parent.job_id}/{route}", body)
         store: JobStore = client.app.state.job_store  # type: ignore[attr-defined]
-        assert store.get_locked_child(parent.job_id) is None
+        wait_parent_free(store, parent.job_id)
 
     # 4 calls a trial. The auto-fit would add 5, and the job would complete.
     assert (done["status"], len(spy.trained_leaves(env.trained))) == (
