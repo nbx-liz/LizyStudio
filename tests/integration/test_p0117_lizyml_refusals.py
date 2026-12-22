@@ -9,6 +9,9 @@ installed lizyml, from a parquet file read by Studio's own loader:
   values a saved model cannot hold (``SERIALIZATION_FAILED``, H-0145) ->
   a failed job with the coded reason, in the thread and the subprocess
   worker;
+* a Fit job whose column name a saved model cannot hold
+  (``SERIALIZATION_FAILED``, H-0147) -> the same, asking for a rename; the
+  adapter's ``export_model`` refuses it as a 400;
 * inference on a saved model whose category identity marker is unknown or
   whose ``identity_columns`` is corrupted (``DESERIALIZATION_FAILED``) ->
   409.
@@ -37,6 +40,8 @@ from fastapi.testclient import TestClient
 from lizyml import Model
 from lizyml.core.exceptions import LizyMLError
 
+from lizystudio.api.errors import backend_error_from
+from lizystudio.backends.exceptions import BackendInputError
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
 from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
@@ -274,6 +279,87 @@ def test_an_unclassified_job_failure_keeps_its_traceback(
     assert "Traceback" in done.error
     assert broadcaster.send_error.call_count == 1
     assert broadcaster.send_error.call_args.kwargs == {}
+
+
+# --- a column name a saved model cannot hold (H-0147) ------------------------
+
+# Studio's Fit saves the model, so the job itself is refused and no completed
+# job with such a model can reach the export route.
+_UNSAVEABLE_NAMES = [
+    ("", "empty_feature_name"),
+    ("x\ny", "line_break_in_feature_name"),
+    ("x=", "equals_sign_at_feature_names_edge"),
+]
+_NAME_IDS = ["empty", "line-break", "equals-at-edge"]
+
+
+def _named_column(tmp_path: Path, name: str) -> Path:
+    data = _write(_frame({name: _codes().astype(float)}), tmp_path / "n.parquet")
+    assert name in load_dataframe(str(data)).columns
+    return data
+
+
+@pytest.mark.parametrize("mode", ["thread", "subprocess"])
+@pytest.mark.parametrize(("name", "reason"), _UNSAVEABLE_NAMES, ids=_NAME_IDS)
+def test_fit_job_with_an_unsaveable_column_name_asks_for_a_rename(
+    tmp_path: Path,
+    jobs_dir: Path,
+    name: str,
+    reason: str,
+    mode: Literal["thread", "subprocess"],
+) -> None:
+    data = _named_column(tmp_path, name)
+
+    done = _fit(
+        JobStore(jobs_dir), _config([]), data, mode=mode, broadcaster=MagicMock()
+    )
+
+    assert done.status == "failed"
+    record = JobStore(jobs_dir).get(done.job_id)
+    assert record is not None and record.error is not None
+    prefix = f"{INPUT_CODE} (SERIALIZATION_FAILED: {reason}): "
+    assert record.error.startswith(prefix), record.error
+    assert "Remedy: Rename the column" in record.error
+    assert "Convert the column's values" not in record.error
+    _assert_no_local_path(record.error, tmp_path)
+
+
+@pytest.mark.parametrize(("name", "reason"), _UNSAVEABLE_NAMES, ids=_NAME_IDS)
+def test_export_model_with_an_unsaveable_column_name_is_an_input_refusal(
+    tmp_path: Path, name: str, reason: str
+) -> None:
+    adapter = LizyMLAdapter()
+    frame = load_dataframe(str(_named_column(tmp_path, name)))
+    model = adapter.create_model(_config([]), frame)
+    adapter.fit(model)
+
+    with pytest.raises(BackendInputError) as caught:
+        adapter.export_model(model, str(tmp_path / "out"))
+
+    raw = caught.value.__cause__
+    assert isinstance(raw, LizyMLError)
+    assert set(raw.context) == {"column", "position", "state", "reason", "surface"}
+    assert raw.context["surface"] == "Model.export"
+    envelope = backend_error_from(caught.value)
+    assert envelope.status_code == 400
+    assert envelope.code == INPUT_CODE
+    assert envelope.details["backend_code"] == "SERIALIZATION_FAILED"
+    assert envelope.details["reason"] == reason
+    assert envelope.details["context"]["column"] == name
+    assert envelope.details["recovery_hint"].startswith("Rename the column")
+
+
+def test_a_leading_equals_on_a_later_column_name_exports(tmp_path: Path) -> None:
+    # lizyml refuses "=" only at the edge of the whole list of names.
+    adapter = LizyMLAdapter()
+    frame = load_dataframe(str(_named_column(tmp_path, "=x")))
+    assert list(frame.columns).index("=x") > 0
+    model = adapter.create_model(_config([]), frame)
+    adapter.fit(model)
+
+    adapter.export_model(model, str(tmp_path / "out"))
+
+    assert (tmp_path / "out" / "metadata.json").exists()
 
 
 # --- inference: a saved model whose category identity is corrupted -----------

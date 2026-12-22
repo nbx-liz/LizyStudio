@@ -5,16 +5,15 @@ and a structured ``context``.  :data:`RULES` classifies them, first match
 wins:
 
 * **input** -- the user's data cannot be used (a column name an
-  export_code project cannot hold, a category value a saved model cannot
-  hold, a data schema refusal naming a column).  Raised as
+  export_code project or a saved model cannot hold, a category value a
+  saved model cannot hold, a data schema refusal naming a column).  Raised as
   :class:`BackendInputError`; the API answers 400.
 * **artifact** -- a stored model cannot be read, in one of the shapes the
   table names from a real lizyml raise site: an unknown or malformed
   category identity marker, a pickle whose checksum is not the recorded
   one, a ``format_version`` lizyml does not read, an ``analysis_context.pkl``
-  that cannot be unpickled (P-0121; the one row that also matches the fixed
-  prefix of ``user_message``, because its ``{"path"}`` context is the same as
-  its siblings').  Raised as
+  that cannot be unpickled (P-0121; told apart from its sibling pickles by
+  ``context["reason"]`` and ``context["file"]``).  Raised as
   :class:`BackendArtifactError`; the API answers 409.  Any other load
   failure (an I/O error naming only the ``file``, a missing directory, a
   shape the table does not know) stays in the last class.
@@ -104,6 +103,15 @@ _DESCRIPTOR_KEYS: frozenset[str] = frozenset(
 )
 _MAX_TEXT = 200
 
+# persistence/exporter.py check_feature_names (lizyml H-0147).
+_FEATURE_NAME_REASONS: frozenset[str] = frozenset(
+    {
+        "empty_feature_name",
+        "line_break_in_feature_name",
+        "equals_sign_at_feature_names_edge",
+    }
+)
+
 _REFIT = "run a new Fit"
 
 Context = Mapping[str, Any]
@@ -136,8 +144,21 @@ def _value_refusal(context: Context) -> bool:
     return "type" in context and ("reason" in context or "where" in context)
 
 
-def _is_path_only(context: Context) -> bool:
-    return set(context) == {"path"}
+def _unreadable_analysis_context(context: Context) -> bool:
+    return (
+        context.get("reason") == "unreadable_pickle"
+        and context.get("file") == "analysis_context.pkl"
+    )
+
+
+def _unsaveable_feature_name(context: Context) -> bool:
+    # ``column`` is tested by presence: the empty name is one of the refusals.
+    reason = context.get("reason")
+    return (
+        "column" in context
+        and isinstance(reason, str)
+        and reason in _FEATURE_NAME_REASONS
+    )
 
 
 def _json_safe(value: Any, depth: int = 0) -> Any:
@@ -203,15 +224,11 @@ class Rule:
     reason: str
     remedy: str
     context: Callable[[Context], dict[str, Any]]
-    # P-0121: when set, the error's ``user_message`` must start with this
-    # fixed literal.  Only for a raise site that no context shape tells
-    # apart from its siblings; every other row leaves it ``None``.
-    message_prefix: str | None = None
 
 
 #: The classification table (P-0117 D2).  First match wins; anything that
 #: matches no row is ``unclassified``.  Each artifact row names the lizyml
-#: 0.21.1 raise site whose context shape it matches.
+#: raise site whose context shape it matches, as of lizyml 0.24.0.
 RULES: tuple[Rule, ...] = (
     Rule(
         "SERIALIZATION_FAILED",
@@ -220,6 +237,14 @@ RULES: tuple[Rule, ...] = (
         "unsupported_column_name",
         "Rename the column in the data file to a plain text name, then "
         f"{_REFIT} and export the code again",
+        _input_context,
+    ),
+    Rule(
+        "SERIALIZATION_FAILED",
+        _unsaveable_feature_name,
+        "input",
+        "unsaveable_feature_name",
+        f"Rename the column in the data file, then {_REFIT}",
         _input_context,
     ),
     Rule(
@@ -287,18 +312,16 @@ RULES: tuple[Rule, ...] = (
         f"This version cannot read the saved model's format; {_REFIT}",
         _format_context,
     ),
-    # persistence/loader.py load: ``joblib.load`` of analysis_context.pkl
-    # failed ({path}, with the cause).  Its context is the same bare
-    # ``{"path"}`` as a missing directory, so the row also pins the key set
-    # and the fixed message prefix (P-0121).
+    # persistence/loader.py _unpickle: ``joblib.load`` of a pickle failed
+    # ({path, file, reason}).  Only the analysis_context.pkl one is this row
+    # (P-0121); the other two pickles stay unclassified.
     Rule(
         "DESERIALIZATION_FAILED",
-        _is_path_only,
+        _unreadable_analysis_context,
         "artifact",
         "unreadable_analysis_context",
         f"The saved model's analysis data cannot be read; {_REFIT}",
         _no_context,
-        message_prefix="Failed to load analysis_context: ",
     ),
 )
 
@@ -336,16 +359,10 @@ def classify(exc: Any) -> Classification:
     code = _code_of(exc)
     raw = getattr(exc, "context", None)
     context: Context = raw if isinstance(raw, Mapping) else {}
-    text = getattr(exc, "user_message", None)
-    message = text if isinstance(text, str) else ""
     for rule in RULES:
         # An input refusal passes lizyml's message on, so one whose context
         # locates a file (an I/O failure) is never an input refusal.
         if rule.error_class == "input" and "path" in context:
-            continue
-        if rule.message_prefix is not None and not message.startswith(
-            rule.message_prefix
-        ):
             continue
         if rule.code == code and rule.matches(context):
             # An artifact refusal keeps its rule's own reason: lizyml's
