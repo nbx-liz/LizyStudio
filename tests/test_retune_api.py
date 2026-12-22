@@ -1016,6 +1016,9 @@ def test_retune_end_to_end_with_real_lizyml(
         "tuning": {
             "optuna": {
                 "params": {"n_trials": 2, "direction": "maximize"},
+                # P-0118: lizyml's own default space reaches depths over the
+                # memory budget, and the one-trial retune below could draw one.
+                "space": {"max_depth": {"type": "int", "low": 3, "high": 5}},
             }
         },
     }

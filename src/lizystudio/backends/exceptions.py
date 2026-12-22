@@ -286,6 +286,20 @@ class BackendArtifactError(BackendRefusalError):
     code: ClassVar[str] = "MODEL_ARTIFACT_INVALID"
 
 
+class TrainingMemoryRefusedError(BackendRefusalError):
+    """A training was stopped before it started, for its memory (P-0118).
+
+    ``reason`` is ``over_budget`` (the estimate is over the budget),
+    ``estimate_failed`` (there is no estimate to judge) or, for a tuning round
+    the budget cannot be applied to, ``device_not_cpu`` or the backend's own
+    reason.  ``message`` names the cause of a failed estimate in the
+    backend's or the exception's own words, with every absolute path replaced
+    (``error_text``).
+    """
+
+    code: ClassVar[str] = "TRAINING_MEMORY_REFUSED"
+
+
 __all__ = [
     "BackendArtifactError",
     "BackendInputError",
@@ -300,5 +314,6 @@ __all__ = [
     "RefitRequiredError",
     "SearchSpaceRefusedError",
     "StudyNotResumableError",
+    "TrainingMemoryRefusedError",
     "TuningFailedError",
 ]

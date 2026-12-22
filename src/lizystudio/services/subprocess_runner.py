@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lizystudio.backends.memory_budget import log_line, log_sink
 from lizystudio.services._job_lifecycle_types import Outcome, RunToken
 from lizystudio.services._job_outcome_file import read_outcome, remove_outcome
 from lizystudio.services._job_sinks import ChildOutcomeSink, emit_effects
@@ -35,6 +36,7 @@ from lizystudio.services._progress_reader import (  # noqa: F401 — re-exports
 )
 from lizystudio.services._training_core import _subprocess_duration_seconds
 from lizystudio.services.jobs import Job, JobStore
+from lizystudio.services.memory_guard import apply_memory_budget
 
 if TYPE_CHECKING:
     from lizystudio.ws.progress import ProgressBroadcaster
@@ -138,6 +140,7 @@ def run_job_in_subprocess(
     retune_expand_boundary: bool | None = None,
     retune_boundary_threshold: float | None = None,
     resume_from_existing_study: bool = False,
+    memory_budget_bytes: int | None = None,
     token: RunToken,
 ) -> Job:
     """Execute a job in a subprocess and return the updated Job.
@@ -155,6 +158,10 @@ def run_job_in_subprocess(
     the Re-tune inputs without needing the in-memory WorkspaceState
     from the parent process.
 
+    *memory_budget_bytes* is the training memory budget the child applies
+    (P-0118); ``None`` means no check. ``_run_subprocess_job`` passes the
+    budget of the server's own backend.
+
     Orchestrates three phases (extracted as private helpers for #452):
     :func:`_write_child_args` → :func:`_supervise_child` →
     :func:`_reconcile_subprocess_result`.
@@ -171,6 +178,7 @@ def run_job_in_subprocess(
         retune_boundary_threshold=retune_boundary_threshold,
         resume_from_existing_study=resume_from_existing_study,
         run_gen=token.run_gen,
+        memory_budget_bytes=memory_budget_bytes,
     )
     relay: Any = _FencedRelay(broadcaster, job, job_store, token)
     returncode = _supervise_child(
@@ -202,6 +210,7 @@ def _write_child_args(
     retune_boundary_threshold: float | None,
     resume_from_existing_study: bool = False,
     run_gen: int = 0,
+    memory_budget_bytes: int | None = None,
 ) -> tuple[str, str]:
     """Serialize the child's launch arguments to a temp JSON file.
 
@@ -225,6 +234,9 @@ def _write_child_args(
         "resume_from_existing_study": resume_from_existing_study,
         # P-0119 PR-B: the run generation the child tags its outcome with.
         "run_gen": run_gen,
+        # P-0118: always written; null is ``off``. The child refuses arguments
+        # without the key, so a lost budget is never read as no check.
+        "memory_budget_bytes": memory_budget_bytes,
     }
     if mode == "retune":
         if parent_job_id is None:
@@ -529,7 +541,11 @@ def _forward_progress(
         return
 
     msg_type = msg.get("type", "")
-    if msg_type == "progress":
+    if msg_type == "memory_log":
+        # P-0118: the child has no server log. Its budget and its decisions
+        # are logged here, so that one log holds every decision.
+        log_line("child", job=job_id, line=json.dumps(msg.get("message")))
+    elif msg_type == "progress":
         kwargs: dict[str, Any] = {
             "current": msg.get("current", 0),
             "total": msg.get("total", 0),
@@ -655,10 +671,17 @@ def _child_main(args_path: str, progress_path: str) -> None:
         )
         sys.exit(1)
 
-    adapter = get_adapter(backend_name)
-    dataframe = load_dataframe(data_path)
+    def to_parent(line: str) -> None:
+        print(line, flush=True)  # the child's stdout is ``execution.log``
+        _write_progress(progress_path, {"type": "memory_log", "message": line})
 
-    _child_dispatch(args, job, job_store, adapter, dataframe, progress_path)
+    adapter = get_adapter(backend_name)
+    # P-0118: the parent's budget; this process never reads the environment
+    # variable. A missing key raises and fails the job.
+    with log_sink(to_parent):
+        apply_memory_budget(adapter, args["memory_budget_bytes"], process="child")
+        dataframe = load_dataframe(data_path)
+        _child_dispatch(args, job, job_store, adapter, dataframe, progress_path)
 
 
 def _child_dispatch(

@@ -9,8 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **Training now has a memory budget, 4 GiB by default (P-0118, #729).** A Fit whose estimated memory is over it answers `422` instead of starting. With Auto Num Leaves on, that is a Max Depth of about 13 or more under the default settings. A Tune whose space or config can use a GPU fails before its first trial, because the estimate is for CPU training. Set `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` to another number of GiB (0.1 to 1,000,000), or to `off` for no check. Any other value stops the server from starting.
 - **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be re-tuned or resumed: the request is refused with `PICKLE_INCOMPATIBLE`, and the job stays. Finish a paused Tune before you upgrade.
 - **A Fit on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the Fit again.
+
+### Added
+
+- **A training that would need too much memory is stopped before it starts (P-0118, #729).** LightGBM allocates memory for every configured leaf, so a deep Max Depth could end the process, and the server with it.
+  - `POST /fit` answers `422 VALIDATION_ERROR` with the estimate, the budget and the setting to lower. The worker checks again just before training, the Fit after a Tune included; such a job fails with `TRAINING_MEMORY_REFUSED`.
+  - A Tune stops only the trials over the budget and goes on. The job shows one warning with their number, in place of one per trial. When no trial completes, `TUNING_FAILED` says how many were stopped for memory. A trial may use a little less than the whole budget (5/6 with 5 folds), so that the final Fit of the same parameters fits too.
+  - The estimate leaves out the data itself, isotonic calibration and the process's own memory.
 
 ### Changed
 

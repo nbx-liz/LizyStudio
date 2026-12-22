@@ -810,6 +810,8 @@ class TestFileBroadcaster:
 def _write_args(tmp_path: Path, payload: dict[str, Any]) -> tuple[str, str]:
     args_path = tmp_path / "args.json"
     progress_path = tmp_path / "progress.jsonl"
+    # P-0118: the parent always writes the budget; null is ``off``.
+    payload = {"memory_budget_bytes": None, **payload}
     args_path.write_text(json.dumps(payload), encoding="utf-8")
     return str(args_path), str(progress_path)
 

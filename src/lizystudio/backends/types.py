@@ -136,6 +136,19 @@ class BackendInfo:
     version: str
 
 
+@dataclass(frozen=True)
+class FitMemoryEstimate:
+    """What a backend expects one Fit to need (P-0118).
+
+    ``path`` is the config path of the setting to change first when the Fit is
+    too heavy, and ``remedy`` says how, as the start of a sentence.
+    """
+
+    estimate_bytes: int
+    path: str
+    remedy: str
+
+
 @dataclass
 class ConfigSchema:
     """Config JSON Schema for frontend form generation."""

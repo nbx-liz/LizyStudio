@@ -171,6 +171,7 @@ def test_the_subprocess_child_writes_no_meta_json(
         "job_type": "fit",
         "mode": "job",
         "run_gen": token.run_gen,
+        "memory_budget_bytes": None,
     }
     args_path = tmp_path / "args.json"
     args_path.write_text(json.dumps(args))

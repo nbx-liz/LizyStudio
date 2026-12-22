@@ -164,6 +164,33 @@ def preflight_checkpoint_dir(self, job_dir: Any) -> None:
     """
 ```
 
+### Training memory budget (optional, P-0118)
+
+`BackendMemoryGuard` is not part of `BackendAdapter`. A backend that leaves it
+out trains with no memory check. One that has it is given the budget once per
+process (`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` in the server, the launch
+arguments in a subprocess child), and must keep to it:
+
+```python
+@property
+def memory_budget_bytes(self) -> int | None:
+    """The budget in bytes; None when nothing is checked."""
+
+def set_memory_budget(self, budget_bytes: int | None) -> None:
+    """Take the budget, before any training."""
+
+def estimate_fit_memory(self, config, dataframe) -> FitMemoryEstimate:
+    """Estimate a Fit without training it. POST /fit calls this."""
+```
+
+- `fit` checks the model and params it is about to train, and raises
+  `TrainingMemoryRefusedError` when they are over the budget (equal is within
+  it) or cannot be estimated. This is the guarantee; the request's check only
+  tells the user early.
+- `tune` trains no trial over the budget, and fails rather than run without it.
+- Record each decision, passes included, with
+  `backends.memory_budget.log_decision`.
+
 ## Common types
 
 All adapters must convert their native types to LizyStudio's common types,
