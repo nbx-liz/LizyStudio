@@ -22,8 +22,8 @@ from lizystudio.services.jobs import JobStore
 from tests import p0118_spy as spy
 from tests.p0118_support import (
     BUDGET_ENV,
+    CAUSES,
     MODES,
-    SAFE_CAUSES,
     Mode,
     assert_names_the_cause,
     binary_frame,
@@ -230,7 +230,7 @@ def test_the_request_accepts_equal_and_refuses_one_byte_over(
 # --- 3. No estimate -----------------------------------------------------------
 
 
-@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
+@pytest.mark.parametrize(("text", "cause"), CAUSES)
 def test_a_request_whose_estimate_fails_is_refused_with_the_reason(
     text: str | None,
     cause: str,

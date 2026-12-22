@@ -207,30 +207,23 @@ def run_job(
 
 
 #: The text of an estimate's error (``None``: the spy's own), and what a refusal
-#: shows of it.
-SAFE_CAUSES: list[tuple[str | None, str]] = [
+#: shows of it: the same words, on one line.
+CAUSES: list[tuple[str | None, str]] = [
     (None, "ValueError: p0118 assessment failure."),
     (
         "no bins in '/srv/p0118 data/model.txt'\nline\x07two",
-        "ValueError: no bins in '<path>' line two.",
-    ),
-    ("could not read //srv/p0118/data.json", "ValueError: could not read <path>."),
-    (
-        "could not read input[0]://srv/p0118/data.json",
-        "ValueError: could not read input[0]:<path>.",
+        "ValueError: no bins in '/srv/p0118 data/model.txt' line two.",
     ),
     (
-        "could not read input-https://srv/p0118/data.json",
-        "ValueError: could not read input-https:<path>.",
+        "'train' //srv/data.json has no usable folds for 'validation'",
+        "ValueError: 'train' //srv/data.json has no usable folds for 'validation'.",
     ),
 ]
 
 
 def assert_names_the_cause(message: str, cause: str) -> None:
-    """*message* is one printable line that names *cause* and no path."""
+    """*message* is one printable line that names *cause*."""
     assert f"could not be estimated: {cause}" in message
-    assert "p0118 data" not in message
-    assert "srv" not in message
     assert message.isprintable()
 
 

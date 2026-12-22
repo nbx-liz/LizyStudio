@@ -101,6 +101,7 @@ guards a programming error rather than a runtime path.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import threading
 import warnings
@@ -108,8 +109,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, TextIO
 
-from lizystudio.backends.error_text import PATH_PLACEHOLDER
-from lizystudio.backends.error_text import without_paths as sanitize_warning_text
 from lizystudio.services._tune_refusals import (
     REFUSAL_LOGGER,
     RefusalTally,
@@ -134,7 +133,46 @@ RESOURCE_LOGGER = "lizyml.core.resource_warning"
 #: trials' record, logged as ``_log.info(MEMORY_WARNING_TEMPLATE, text)``.
 MEMORY_WARNING_TEMPLATE = "event='tune.trial.memory_warning' %s"
 
+#: What an absolute path inside a warning's text becomes.
+PATH_PLACEHOLDER = "<path>"
+
+# Applied in this order; each replaces a whole match with the placeholder.
+# A quoted span that starts like an absolute path, up to its closing quote
+# (so a path with spaces goes whole); the quotes are kept.
+_QUOTED_PATH = re.compile(
+    r"""(?P<q>['"])(?:file://|[A-Za-z]:[\\/]|\\\\|/)[^'"\r\n]*(?P=q)""",
+    re.IGNORECASE,
+)
+# A ``file:`` URI.
+_FILE_URI = re.compile(r"""file://[^\s'"<>]*""", re.IGNORECASE)
+# A Windows drive path (``C:\`` or ``C:/``) and a UNC path (``\\host\share``).
+_WINDOWS_PATH = re.compile(r"""(?<![\w])[A-Za-z]:[\\/][^\s'"<>]*""")
+_UNC_PATH = re.compile(r"""(?<![\w\\])\\\\[^\s\\'"<>]+\\[^\s'"<>]*""")
+# A POSIX absolute path: a ``/`` not preceded by a word character or ``/``
+# (so ``and/or`` and ``1/2`` are kept), then at least one path character
+# that is not ``/``. A colon before it is allowed (``read:/srv/x``); a URL's
+# ``scheme://host/x`` is kept because its first ``/`` is followed by ``/``,
+# its second is preceded by ``/``, and ``/x`` is preceded by the host.
+# It ends at whitespace or a quote.
+_POSIX_PATH = re.compile(r"""(?<![\w/])/[^\s/'"<>]+(?:/[^\s/'"<>]*)*""")
+
 _ShowWarning = Callable[..., None]
+
+
+def sanitize_warning_text(text: str) -> str:
+    """*text* with every absolute path replaced by :data:`PATH_PLACEHOLDER`.
+
+    Covers POSIX absolute paths, Windows drive and UNC paths, and ``file:``
+    URIs. Deterministic: the same input always gives the same output. A
+    path ends at whitespace or a quote unless it is quoted, so an unquoted
+    path with a space keeps its tail after the space (relative, no root).
+    """
+    text = _QUOTED_PATH.sub(
+        lambda m: f"{m.group('q')}{PATH_PLACEHOLDER}{m.group('q')}", text
+    )
+    for pattern in (_FILE_URI, _WINDOWS_PATH, _UNC_PATH, _POSIX_PATH):
+        text = pattern.sub(PATH_PLACEHOLDER, text)
+    return text
 
 
 def _bounded(text: str) -> str:

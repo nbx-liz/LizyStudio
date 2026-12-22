@@ -18,8 +18,8 @@ from lizystudio.services.jobs import Job, JobStore
 from tests import p0118_spy as spy
 from tests.p0118_support import (
     BUDGET_ENV,
+    CAUSES,
     MODES,
-    SAFE_CAUSES,
     Mode,
     assert_names_the_cause,
     binary_frame,
@@ -178,7 +178,7 @@ def test_a_restored_study_of_another_budget_is_refused_at_its_fit(
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
+@pytest.mark.parametrize(("text", "cause"), CAUSES)
 def test_a_tune_whose_fold_estimate_fails_runs_no_trial(
     text: str | None,
     cause: str,

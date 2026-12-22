@@ -24,7 +24,7 @@ from typing import Any
 import pandas as pd
 
 from lizystudio.backends import memory_budget as mb
-from lizystudio.backends.error_text import safe_reason, safe_text
+from lizystudio.backends.error_text import one_line, reason_of
 from lizystudio.backends.exceptions import (
     BackendRefusalError,
     TrainingMemoryRefusedError,
@@ -75,8 +75,8 @@ def _not_estimable(exc: Exception) -> BackendRefusalError:
     """The refusal for *exc*, raised while a training was being estimated.
 
     An error of the user's data keeps its own class and code. Any other names
-    its cause: lizyml's message, or the exception's type and message, with
-    every path replaced (``error_text``). The log keeps the exception.
+    its cause: lizyml's message, or the exception's type and message, on one
+    line (``error_text``). The log keeps the exception.
     """
     from lizyml.core.exceptions import LizyMLError
 
@@ -84,9 +84,9 @@ def _not_estimable(exc: Exception) -> BackendRefusalError:
         known = translated(exc)
         if isinstance(known, BackendRefusalError):
             return known
-        cause = safe_text(exc.user_message, hide=str(_context_of(exc).get("path", "")))
+        cause = one_line(exc.user_message)
     else:
-        cause = safe_reason(exc)
+        cause = reason_of(exc)
     logger.warning("The memory of a training could not be estimated", exc_info=exc)
     return TrainingMemoryRefusedError(
         mb.not_estimated_message(cause),
@@ -126,7 +126,7 @@ class RoundBudget:
         if _code_of(exc) != "CONFIG_INVALID" or reason not in _ROUND_REASONS:
             return None
         message = (
-            f"The memory of this Tune cannot be checked: {safe_text(exc.user_message)}"
+            f"The memory of this Tune cannot be checked: {one_line(exc.user_message)}"
         )
         if reason == _DEVICE_REASON:
             message = (
@@ -202,7 +202,7 @@ def _other_trials(context: Mapping[str, Any], stopped: int, ended: Counter[str])
         text += f" {_trials(failed)} failed for a different reason."
         first = context.get("first_error")
         if isinstance(first, str):
-            text += f" First trial error: {safe_text(first).rstrip('. ')}."
+            text += f" First trial error: {one_line(first).rstrip('. ')}."
             if first.startswith(_REFUSED_TRIAL):
                 text += " The job log has the other errors."
     if pruned:

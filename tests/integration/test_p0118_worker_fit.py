@@ -16,9 +16,9 @@ from lizystudio.services.jobs import JobStore
 from tests import p0118_spy as spy
 from tests.p0118_support import (
     BUDGET_ENV,
+    CAUSES,
     GIB,
     MODES,
-    SAFE_CAUSES,
     Mode,
     assert_names_the_cause,
     binary_frame,
@@ -79,7 +79,7 @@ def test_one_byte_over_the_budget_is_refused_before_training(
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
+@pytest.mark.parametrize(("text", "cause"), CAUSES)
 def test_a_worker_whose_estimate_fails_trains_nothing(
     text: str | None,
     cause: str,

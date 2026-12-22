@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from lizystudio.backends.error_text import MAX_REASON_CHARS, safe_reason, safe_text
+from lizystudio.backends.error_text import MAX_REASON_CHARS, one_line, reason_of
 from lizystudio.backends.exceptions import TrainingMemoryRefusedError
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
 from lizystudio.backends.lizyml.memory_guard import RoundBudget
@@ -128,30 +128,10 @@ def test_states_that_do_not_add_up_give_no_number(states: Any) -> None:
 # --- The cause of an estimate that failed ------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("raw", "shown"),
-    [
-        ("input+http://srv/x", "input+http:<path>"),
-        ("input.ftp://srv/x", "input.ftp:<path>"),
-        ("see https://srv/x now", "see https:<path> now"),
-        ("(http://srv/x)", "(http:<path>"),
-        ("read//srv/x", "read<path>"),
-        ("'https://srv/my data/x' is gone", "'https:<path>' is gone"),
-        ("'in[0]://srv/my data/x' is gone", "'in[0]:<path>' is gone"),
-        ("'/srv//my data/x' is gone", "'<path>' is gone"),
-        ("/srv//data/x is gone", "<path> is gone"),
-        ("a // b, 1/2 and/or 3", "a // b, 1/2 and/or 3"),
-    ],
-)
-def test_a_refusal_hides_whatever_follows_two_slashes(raw: str, shown: str) -> None:
-    """A web address too: no rule tells its scheme from a word before a path."""
-    assert safe_text(raw) == shown
-
-
-def test_text_becomes_one_bounded_printable_line_without_paths() -> None:
-    raw = "a\r\nb\x00c\u2028d /etc/x C:\\y \\\\host\\z file:///q " + "e" * 999
-    text = safe_text(raw)
-    assert text.startswith("a b c d <path> <path> <path> <path> eee")
+def test_text_becomes_one_bounded_printable_line_with_its_words_kept() -> None:
+    raw = "a\r\nb\x00c\u2028d  '/etc/x y' https://h/z " + "e" * 999
+    text = one_line(raw)
+    assert text.startswith("a b c d '/etc/x y' https://h/z eee")
     assert text.isprintable()
     assert len(text) == MAX_REASON_CHARS
 
@@ -169,12 +149,12 @@ class _Hostile(Exception):
         (_Hostile(), "_Hostile"),
         (
             FileNotFoundError(2, "No such file", "/srv/a b.txt"),
-            "FileNotFoundError: [Errno 2] No such file: '<path>'",
+            "FileNotFoundError: [Errno 2] No such file: '/srv/a b.txt'",
         ),
     ],
 )
 def test_the_reason_names_the_type_and_the_message(exc: Exception, text: str) -> None:
-    assert safe_reason(exc) == text
+    assert reason_of(exc) == text
 
 
 def _model(result: Any) -> Any:
@@ -208,7 +188,10 @@ def test_a_lizyml_error_that_locates_a_file_keeps_its_message() -> None:
     )
     with pytest.raises(TrainingMemoryRefusedError) as refused:
         adapter.fit(_model(error))
-    assert "could not be estimated: Bad bins in <path>." in refused.value.message
+    assert (
+        "could not be estimated: Bad bins in /srv/a b/bins.json."
+        in refused.value.message
+    )
 
 
 class _OtherBackend:
@@ -226,4 +209,4 @@ class _OtherBackend:
 
 def test_the_request_names_the_cause_of_any_backend() -> None:
     (entry,) = fit_memory_errors(_OtherBackend(), {}, pd.DataFrame())
-    assert "estimated: RuntimeError: no plan in <path>." in entry["message"]
+    assert "estimated: RuntimeError: no plan in /srv/plan.json." in entry["message"]
