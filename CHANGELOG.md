@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unreadable `analysis_context.pkl` is recognised by the file name and reason lizyml 0.24 reports, not by the wording of its message. The answer is unchanged: 409 `MODEL_ARTIFACT_INVALID` with reason `unreadable_analysis_context` (P-0121, #829).
 - A Fit or Tune refused because of such a column name fails with `BACKEND_INPUT_REJECTED` and advice to rename the column (#829).
 
+### Fixed
+
+- Cancelling the selected job reports its end once. It ran the end-of-job handling twice, which sent two background notifications while the tab was not focused (#616).
+
 ## [0.10.0] - 2026-12-22
 
 A config-consistency release: a successful `PUT /config`, `PATCH /config` or `POST /config/upload` answers with the stored config view (P-0124), and the Tune tab's Re-tune setting reaches the Tune job (P-0122). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.21.1,<0.22.0`.
