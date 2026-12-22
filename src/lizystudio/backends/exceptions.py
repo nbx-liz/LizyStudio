@@ -292,8 +292,9 @@ class TrainingMemoryRefusedError(BackendRefusalError):
     ``reason`` is ``over_budget`` (the estimate is over the budget),
     ``estimate_failed`` (there is no estimate to judge) or, for a tuning round
     the budget cannot be applied to, ``device_not_cpu`` or the backend's own
-    reason.  ``message`` can quote the backend's user message for a failed
-    estimate, unless the backend's context locates a file.
+    reason.  ``message`` names the cause of a failed estimate in the
+    backend's or the exception's own words, with every absolute path replaced
+    (``error_text``).
     """
 
     code: ClassVar[str] = "TRAINING_MEMORY_REFUSED"

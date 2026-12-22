@@ -273,5 +273,7 @@ def test_stopped_and_ordinary_failures_are_told_apart(
     assert stopped and ordinary, depths
     message = broadcaster.of("error")[0]["message"]
     assert f"{stopped} of the 8 trials" in message
-    assert f"other {ordinary}" in message
-    assert "First trial error: " in message
+    others = "1 other trial" if ordinary == 1 else f"{ordinary} other trials"
+    assert f"{others} failed for a different reason." in message
+    first = "p0118 ordinary training failure" if depths[0] == 3 else "Trial refused"
+    assert first in message.split("First trial error: ")[1]

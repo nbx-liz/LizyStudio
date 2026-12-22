@@ -318,5 +318,5 @@ def test_a_default_tune_trains_a_trial_under_the_default_budget(
     lines = [r.getMessage() for r in caplog.records if r.name == "uvicorn.error"]
     decisions = [m for m in lines if "event='training_memory.decision'" in m]
     assert sum("point=tune_round outcome=pass" in m for m in decisions) == 1
-    assert sum("point=trial evaluated=6 " in m for m in decisions) == 1
+    assert sum("point=trial ended=6 " in m for m in decisions) == 1
     assert sum("point=worker_fit outcome=pass" in m for m in decisions) == 1

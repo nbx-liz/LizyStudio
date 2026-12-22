@@ -19,7 +19,9 @@ from tests import p0118_spy as spy
 from tests.p0118_support import (
     BUDGET_ENV,
     MODES,
+    SAFE_CAUSES,
     Mode,
+    assert_names_the_cause,
     binary_frame,
     fit_bytes,
     new_job,
@@ -107,9 +109,12 @@ def test_the_auto_fit_of_a_tune_is_refused_before_training(
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_the_auto_fit_of_a_retune_child_is_refused_before_training(
+def test_the_auto_fit_of_a_child_of_a_failed_tune_is_refused(
     mode: Mode, store: JobStore, data: Path, spy_file: Path
 ) -> None:
+    """The child of ``/resume``: the parent's trials ran, its own auto-fit was
+    refused. ``/retune``, whose parent completed, is in ``test_p0118_relaunch``.
+    """
     config = _light_trials_heavy_fit()
     parent = new_job(store, config, data)
     run_job(store, parent, data, mode="thread", budget=BUDGET)
@@ -173,7 +178,10 @@ def test_a_restored_study_of_another_budget_is_refused_at_its_fit(
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
 def test_a_tune_whose_fold_estimate_fails_runs_no_trial(
+    text: str | None,
+    cause: str,
     mode: Mode,
     store: JobStore,
     data: Path,
@@ -181,13 +189,15 @@ def test_a_tune_whose_fold_estimate_fails_runs_no_trial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(spy.ASSESS_FAIL_LEAVES, "32")  # the config's own depth 5
+    if text is not None:
+        monkeypatch.setenv(spy.ASSESS_FAIL_TEXT, text)
     job = new_job(store, tune_config(n_trials=2), data)
 
     done = run_job(store, job, data, mode=mode, budget=BUDGET)
 
     assert done.status == "failed"
     assert done.error is not None
-    assert "could not be estimated" in done.error
+    assert_names_the_cause(done.error.splitlines()[0], cause)
     assert spy.trained_leaves(spy_file) == []
     assert not (store.job_dir(job.job_id) / "optuna.db").exists()
     assert store.active_job_id is None

@@ -57,11 +57,26 @@ def is_refusal(record: logging.LogRecord) -> bool:
 
 
 class RefusalTally:
-    """Counts one job's stopped trials by reason, on its worker thread."""
+    """Counts one job's stopped trials by reason, and the trials that ended.
+
+    A trial ends with up to three signals, in this order: lizyml's event when
+    it was stopped, the progress callback, and the FAIL record. An interruption
+    can cut the row short, and a trial whose error lizyml does not catch has no
+    callback, so each trial is counted at the first signal it gives.
+    """
 
     def __init__(self) -> None:
         self._counts: Counter[str] = Counter()
-        self._fail_expected = False
+        self._restart()
+
+    def _restart(self) -> None:
+        self._counts.clear()
+        self._ended = 0
+        # Counted at its refusal, and the callback has not come yet.
+        self._await_callback = False
+        # The next FAIL record belongs to: a stopped trial, a counted trial.
+        self._await_refused_fail = False
+        self._await_fail = False
 
     def observe(self, record: logging.LogRecord) -> bool:
         """Count *record* if it is a refusal. True when it, or the FAIL record
@@ -71,23 +86,32 @@ class RefusalTally:
             reason = args[0] if isinstance(args, tuple) and args else None
             # An unknown reason is still a stopped trial: counted, not dropped.
             self._counts[reason if isinstance(reason, str) else "unknown"] += 1
-            self._fail_expected = True
+            self._ended += 1
+            self._await_callback = self._await_refused_fail = True
+            self._await_fail = False
             return True
-        if (
-            self._fail_expected
-            and record.name == _FAILED_LOGGER
-            and record.msg == _FAILED_TEMPLATE
-        ):
-            self._fail_expected = False
-            return True
-        return False
+        if record.name != _FAILED_LOGGER or record.msg != _FAILED_TEMPLATE:
+            return False
+        refused = self._await_refused_fail
+        if not refused and not self._await_fail:
+            self._ended += 1
+        self._await_callback = self._await_refused_fail = self._await_fail = False
+        return refused
 
-    def take(self) -> dict[str, int]:
-        """The counts since the last call, then start again from zero."""
-        counts = dict(self._counts)
-        self._counts.clear()
-        self._fail_expected = False
-        return counts
+    def trial_reported(self, trial_results: Any) -> None:
+        """The progress callback of one ended trial, the last of the list."""
+        if not self._await_callback:
+            self._ended += 1
+        self._await_callback = False
+        last = trial_results[-1] if trial_results else {}
+        self._await_fail = last.get("state") != "complete"
+
+    def take(self) -> tuple[dict[str, int], int]:
+        """The counts by reason and the trials that ended since the last call,
+        then start again from zero."""
+        found = dict(self._counts), self._ended
+        self._restart()
+        return found
 
 
 def summary_text(counts: dict[str, int], trials: int, report: int) -> str:
@@ -100,25 +124,30 @@ def summary_text(counts: dict[str, int], trials: int, report: int) -> str:
         parts.append(f"for a reason this version does not know: {unknown}")
     return (
         f"{SUMMARY_PREFIX}{report}: {sum(counts.values())} of the {trials} Tune "
-        f"trials were stopped before training ({'; '.join(parts)}). To let "
+        f"trials that ended were stopped before training ({'; '.join(parts)}). To let "
         f"heavier trials train, {mb.RAISE_HINT}."
     )
 
 
 def _close(
-    collector: JobWarningCollector | None, budget: int | None, trials: int
+    collector: JobWarningCollector | None,
+    tally: RefusalTally,
+    budget: int | None,
+    *,
+    interrupted: bool,
 ) -> None:
-    counts = {} if collector is None else collector.refusals.take()
+    counts, trials = tally.take()
     stopped = sum(counts.values())
-    trials = max(trials, stopped)
     if budget is not None:
-        over = counts.get("over_budget", 0)
+        known = {reason: counts.get(reason, 0) for reason in _REASON_TEXTS}
         mb.log_decision(
             mb.POINT_TRIAL,
-            evaluated=trials,
+            ended=trials,
             passed=trials - stopped,
-            over_budget=over,
-            unassessable=stopped - over,
+            **known,
+            unknown=stopped - sum(known.values()),
+            # A trial cut off while it trained ended with no signal.
+            interrupted="yes" if interrupted else "no",
         )
     if collector is None or not stopped:
         return
@@ -139,21 +168,23 @@ def tune_section(
     before the auto-fit and before the job's outcome is committed, so the
     warning is stored under the run's own token.
     """
-    trials = 0
+    tally = RefusalTally() if collector is None else collector.refusals
+    interrupted = False
 
     def counting(*, current: int, total: int, message: str, **extra: Any) -> None:
-        nonlocal trials
         if extra.get("trial_results") is not None:
-            trials += 1
+            tally.trial_reported(extra["trial_results"])
         on_progress(current=current, total=total, message=message, **extra)
 
-    if collector is not None:
-        collector.refusals.take()
+    tally.take()
     try:
         yield counting
+    except KeyboardInterrupt:
+        interrupted = True
+        raise
     finally:
         try:
-            _close(collector, budget, trials)
+            _close(collector, tally, budget, interrupted=interrupted)
         except Exception:  # noqa: BLE001 - a report must not replace the outcome
             _logger.exception("Failed to report the trials stopped for memory")
 

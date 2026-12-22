@@ -18,7 +18,9 @@ from tests.p0118_support import (
     BUDGET_ENV,
     GIB,
     MODES,
+    SAFE_CAUSES,
     Mode,
+    assert_names_the_cause,
     binary_frame,
     fit_bytes,
     fit_config,
@@ -77,7 +79,10 @@ def test_one_byte_over_the_budget_is_refused_before_training(
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
 def test_a_worker_whose_estimate_fails_trains_nothing(
+    text: str | None,
+    cause: str,
     mode: Mode,
     tmp_path: Path,
     data: Path,
@@ -85,6 +90,8 @@ def test_a_worker_whose_estimate_fails_trains_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(spy.ASSESS_FAIL_LEAVES, "16")
+    if text is not None:
+        monkeypatch.setenv(spy.ASSESS_FAIL_TEXT, text)
     store = JobStore(tmp_path / "jobs")
     job = new_job(store, fit_config(depth=4), data)
 
@@ -92,8 +99,8 @@ def test_a_worker_whose_estimate_fails_trains_nothing(
 
     assert done.status == "failed"
     assert done.error is not None
-    assert "could not be estimated" in done.error
-    assert "ValueError" in done.error
+    # The API and the WebSocket send the first line; the traceback stays below.
+    assert_names_the_cause(done.error.splitlines()[0], cause)
     assert spy.trained_leaves(spy_file) == []
     assert store.active_job_id is None
 

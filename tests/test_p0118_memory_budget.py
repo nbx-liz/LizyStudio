@@ -255,30 +255,6 @@ def _lizyml_error(code: str, context: dict[str, Any]) -> Any:
     )
 
 
-@pytest.mark.parametrize("count", [None, 0, -1, True, "3"])
-def test_a_round_that_stopped_no_trial_keeps_lizymls_message(count: Any) -> None:
-    context = {} if count is None else {"memory_refused_this_call": count}
-    error = _lizyml_error("TUNING_FAILED", context)
-    assert RoundBudget(10, 8).no_trial_message(error) is None
-
-
-def test_the_rest_of_a_round_is_not_blamed_on_the_budget() -> None:
-    context = {
-        "memory_refused_this_call": 2,
-        "trial_states": {"trials": 7, "FAIL": 4, "PRUNED": 3, "interrupted": 0},
-        "first_error": "boom",
-    }
-    message = RoundBudget(5 * GIB, 4 * GIB).no_trial_message(
-        _lizyml_error("TUNING_FAILED", context)
-    )
-    assert message is not None
-    assert "2 of the 7 trials" in message
-    assert "other 5" in message
-    assert "4.00 GiB" in message
-    assert "5.00 GiB" in message
-    assert "First trial error: boom" in message
-
-
 @pytest.mark.parametrize(
     ("code", "reason", "expected"),
     [

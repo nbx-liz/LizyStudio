@@ -156,9 +156,15 @@ def run_job(
     parent: Job | None = None,
     n_trials: int = 2,
 ) -> Job:
-    """Run *job* the way the launchers do, under *budget* bytes."""
+    """Run *job* the way the launchers do, under *budget* bytes.
+
+    ``None`` is no budget, and then names nothing P-0118 added, so that a
+    parent job can also be made on a tree without it.
+    """
     if mode == "subprocess":
         extra: dict[str, Any] = {}
+        if budget is not None:
+            extra["memory_budget_bytes"] = budget
         if unpause:
             extra["resume_from_existing_study"] = True
         if parent is not None:
@@ -172,11 +178,11 @@ def run_job(
             backend_name="lizyml",
             data_path=str(data),
             token=admit_running(store, job),
-            memory_budget_bytes=budget,
             **extra,
         )
     backend = LizyMLAdapter()
-    backend.set_memory_budget(budget)
+    if budget is not None:
+        backend.set_memory_budget(budget)
     common: dict[str, Any] = {
         "job_store": store,
         "backend": backend,
@@ -198,6 +204,24 @@ def run_job(
     return run_tune(
         job=job, config=job.config, resume_from_existing_study=unpause, **common
     )
+
+
+#: The text of an estimate's error (``None``: the spy's own), and what a refusal
+#: shows of it.
+SAFE_CAUSES: list[tuple[str | None, str]] = [
+    (None, "ValueError: p0118 assessment failure."),
+    (
+        "no bins in '/srv/p0118 data/model.txt'\nline\x07two",
+        "ValueError: no bins in '<path>' line two.",
+    ),
+]
+
+
+def assert_names_the_cause(message: str, cause: str) -> None:
+    """*message* is one printable line that names *cause* and no path."""
+    assert f"could not be estimated: {cause}" in message
+    assert "p0118 data" not in message
+    assert message.isprintable()
 
 
 def study_url(store: JobStore, job: Job) -> str:

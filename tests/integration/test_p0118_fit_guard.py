@@ -23,7 +23,9 @@ from tests import p0118_spy as spy
 from tests.p0118_support import (
     BUDGET_ENV,
     MODES,
+    SAFE_CAUSES,
     Mode,
+    assert_names_the_cause,
     binary_frame,
     fit_bytes,
     fit_config,
@@ -228,15 +230,21 @@ def test_the_request_accepts_equal_and_refuses_one_byte_over(
 # --- 3. No estimate -----------------------------------------------------------
 
 
+@pytest.mark.parametrize(("text", "cause"), SAFE_CAUSES)
 def test_a_request_whose_estimate_fails_is_refused_with_the_reason(
-    make_client: MakeClient, spy_file: Path, monkeypatch: pytest.MonkeyPatch
+    text: str | None,
+    cause: str,
+    make_client: MakeClient,
+    spy_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(spy.ASSESS_FAIL_LEAVES, "16")
+    if text is not None:
+        monkeypatch.setenv(spy.ASSESS_FAIL_TEXT, text)
     with make_client() as client:
         entry = _refused(client, fit_config(depth=4), spy_file)
 
-    assert "could not be estimated" in entry["message"]
-    assert "ValueError" in entry["message"]
+    assert_names_the_cause(entry["message"], cause)
     assert BUDGET_ENV in entry["message"]
 
 

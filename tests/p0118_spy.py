@@ -12,6 +12,10 @@ Controls, all environment variables so that both processes read them:
 - ``P0118_FAIL_LEAVES``: training this many leaves raises (an ordinary FAIL);
 - ``P0118_ASSESS_FAIL_LEAVES``: estimating this many leaves raises (a trial
   whose memory cannot be assessed);
+- ``P0118_ASSESS_FAIL_TEXT``: the text of that error;
+- ``P0118_FAIL_FROM_CALL``: the n-th training call (from 1) and later raise;
+- ``P0118_TUNE_FILE``: where the ``memory_budget_bytes`` of every
+  ``Model.tune`` call goes, one per line, ``absent`` when it was not passed;
 - ``P0118_PAUSE_FLAG``: every training call creates this file, the PAUSE flag of
   the job, which is how a click reaches a running worker in both modes.
 """
@@ -25,11 +29,14 @@ from typing import Any
 SPY_FILE = "P0118_SPY_FILE"
 FAIL_LEAVES = "P0118_FAIL_LEAVES"
 ASSESS_FAIL_LEAVES = "P0118_ASSESS_FAIL_LEAVES"
+ASSESS_FAIL_TEXT = "P0118_ASSESS_FAIL_TEXT"
+FAIL_FROM_CALL = "P0118_FAIL_FROM_CALL"
+TUNE_FILE = "P0118_TUNE_FILE"
 PAUSE_FLAG = "P0118_PAUSE_FLAG"
 
 _SITECUSTOMIZE = """\
 import sys
-sys.path.insert(0, {root!r})
+sys.path[:0] = [{root!r}, {root!r} + "/src"]
 from tests.p0118_spy import install
 install(setattr)
 """
@@ -39,10 +46,12 @@ def install(setattr_: Any) -> None:
     """Patch ``lightgbm.train`` and the provider's estimate through *setattr_*
     (``monkeypatch.setattr`` in a test, ``setattr`` in a child)."""
     import lightgbm
+    from lizyml import Model
     from lizyml.estimators.lgbm.provider import LGBMProvider
 
     real_train = lightgbm.train
     real_estimate = LGBMProvider.estimate_memory
+    real_tune = Model.tune
 
     def train(params: dict[str, Any], train_set: Any, *args: Any, **kwargs: Any) -> Any:
         leaves = int(params.get("num_leaves", 31))
@@ -53,6 +62,10 @@ def install(setattr_: Any) -> None:
         if os.environ.get(FAIL_LEAVES) == str(leaves):
             msg = "p0118 ordinary training failure"
             raise RuntimeError(msg)
+        first = os.environ.get(FAIL_FROM_CALL)
+        if first and len(trained_leaves(Path(os.environ[SPY_FILE]))) >= int(first):
+            msg = "p0118 late training failure"
+            raise RuntimeError(msg)
         small = {**params, "num_leaves": 4, "max_depth": 2, "device_type": "cpu"}
         kwargs["num_boost_round"] = 3
         return real_train(small, train_set, *args, **kwargs)
@@ -60,11 +73,18 @@ def install(setattr_: Any) -> None:
     def estimate_memory(self: Any, **kwargs: Any) -> Any:
         found = real_estimate(self, **kwargs)
         if os.environ.get(ASSESS_FAIL_LEAVES) == str(found.num_leaves):
-            msg = "p0118 assessment failure"
+            msg = os.environ.get(ASSESS_FAIL_TEXT, "p0118 assessment failure")
             raise ValueError(msg)
         return found
 
+    def tune(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if TUNE_FILE in os.environ:
+            with open(os.environ[TUNE_FILE], "a", encoding="utf-8") as f:
+                f.write(f"{kwargs.get('memory_budget_bytes', 'absent')}\n")
+        return real_tune(self, *args, **kwargs)
+
     setattr_(lightgbm, "train", train)
+    setattr_(Model, "tune", tune)
     setattr_(LGBMProvider, "estimate_memory", estimate_memory)
 
 

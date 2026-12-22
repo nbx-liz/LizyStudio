@@ -14,6 +14,7 @@ import pandas as pd
 
 from lizystudio.backends import memory_budget as mb
 from lizystudio.backends.base import memory_guard_of
+from lizystudio.backends.error_text import safe_reason
 from lizystudio.backends.exceptions import BackendRefusalError
 
 _logger = logging.getLogger(__name__)
@@ -64,14 +65,8 @@ def fit_memory_errors(
         if isinstance(exc, BackendRefusalError):
             return [_entry("", f"{exc.message} {exc.remedy}.")]
         _logger.warning("The memory of a Fit could not be estimated", exc_info=True)
-        cause = type(exc).__name__
-        return [
-            _entry(
-                "",
-                f"The memory of this training could not be estimated: {cause}. "
-                f"{mb.OFF_HINT}.",
-            )
-        ]
+        message = mb.not_estimated_message(safe_reason(exc))
+        return [_entry("", f"{message} {mb.OFF_HINT}.")]
     over = estimate.estimate_bytes > budget
     mb.log_decision(
         mb.POINT_FIT_REQUEST,

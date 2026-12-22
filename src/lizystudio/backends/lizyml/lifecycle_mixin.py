@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from pickle import PicklingError
 from typing import TYPE_CHECKING, Any
@@ -31,6 +33,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _counting(
+    ended: Counter[str], callback: Callable[[Any], None] | None
+) -> Callable[[Any], None]:
+    """*callback*, counting in *ended* the trials that end, by lizyml's state."""
+
+    def count(info: Any) -> None:
+        ended[info.latest_state] += 1
+        if callback is not None:
+            callback(info)
+
+    return count
+
+
 def _run_tune_round(model: Any, memory: RoundBudget | None, **kwargs: Any) -> Any:
     """Run one ``model.tune`` round, reporting three lizyml failures as their own.
 
@@ -49,8 +64,10 @@ def _run_tune_round(model: Any, memory: RoundBudget | None, **kwargs: Any) -> An
     from lizyml.core.exceptions import LizyMLError
 
     outcome = PASS
+    ended: Counter[str] = Counter()
     if memory is not None:
         kwargs["memory_budget_bytes"] = memory.per_trial
+        kwargs["progress_callback"] = _counting(ended, kwargs.get("progress_callback"))
     try:
         return model.tune(**kwargs)
     except LizyMLError as exc:
@@ -61,7 +78,9 @@ def _run_tune_round(model: Any, memory: RoundBudget | None, **kwargs: Any) -> An
             outcome = UNASSESSABLE
             raise refusal from exc
         if code == "TUNING_FAILED":
-            stopped = memory.no_trial_message(exc) if memory is not None else None
+            stopped = (
+                memory.no_trial_message(exc, ended) if memory is not None else None
+            )
             if stopped is not None:
                 raise TuningFailedError(stopped) from exc
             message = exc.user_message

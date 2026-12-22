@@ -91,7 +91,7 @@ def test_two_runs_with_equal_counts_store_two_summaries(
     assert len(found.warnings) == 2
     first, second = found.warnings
     assert first.replace("report 1", "report 2") == second
-    assert "2 of the 3 Tune trials" in first
+    assert "2 of the 3 Tune trials that ended" in first
 
 
 def test_the_summary_is_stored_past_the_cap(store: JobStore, job: Job) -> None:
@@ -115,6 +115,51 @@ def test_a_run_that_ends_early_still_reports_and_keeps_its_error(
         raise ending
     # The trial was stopped, though its progress frame never came.
     assert "1 of the 1 Tune trials" in job.warnings[0]
+
+
+@pytest.mark.parametrize("refusal_first", [False, True])
+def test_an_interrupted_run_counts_every_trial_that_ended(
+    refusal_first: bool,
+    store: JobStore,
+    job: Job,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A trained trial, then a stopped one cut off before its callback."""
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    collector = _collector(store, job)
+    trained: Any = {"trial_results": [{"state": "complete"}]}
+    with (
+        pytest.raises(KeyboardInterrupt),
+        tune_section(collector, _progress, budget=10) as cb,
+    ):
+        if refusal_first:
+            collector.record_log(_refusal())
+            cb(current=1, total=9, message="t", trial_results=[{"state": "fail"}])
+            collector.record_log(_failed(0, "stopped"))
+        cb(current=1, total=9, message="t", **trained)
+        collector.record_log(_refusal())
+        raise KeyboardInterrupt
+    stopped, ended = (2, 3) if refusal_first else (1, 2)
+    assert f"{stopped} of the {ended} Tune trials that ended" in job.warnings[0]
+    assert f"ended={ended} passed=1 " in caplog.text
+    assert "interrupted=yes" in caplog.text
+
+
+def test_a_trial_that_ended_without_a_callback_is_counted(
+    store: JobStore, job: Job
+) -> None:
+    """lizyml logs the FAIL of an error it does not catch, and stops there."""
+    collector = _collector(store, job)
+    with pytest.raises(ValueError), tune_section(collector, _progress, budget=1) as cb:
+        collector.record_log(_refusal())
+        cb(current=1, total=9, message="t", trial_results=[{"state": "fail"}])
+        collector.record_log(_failed(0, "stopped"))
+        cb(current=2, total=9, message="t", trial_results=[{"state": "fail"}])
+        collector.record_log(_failed(1, "ordinary"))
+        cb(current=3, total=9, message="t", trial_results=[{"state": "complete"}])
+        collector.record_log(_failed(3, "uncaught"))
+        raise ValueError
+    assert "1 of the 4 Tune trials that ended" in job.warnings[-1]
 
 
 def test_only_the_stopped_trials_own_fail_record_is_not_stored(
@@ -160,12 +205,13 @@ def test_the_trials_are_logged_passes_included(
     caplog.set_level(logging.INFO, logger="uvicorn.error")
     collector = _collector(store, job)
     with tune_section(collector, _progress, budget=10) as cb:
-        for reason in ("over_budget", "assessment_failed"):
+        for reason in ("over_budget", "assessment_failed", "device_not_cpu", "x"):
             collector.record_log(_refusal(reason))
             cb(current=1, total=3, message="t", trial_results=[])
         cb(current=1, total=3, message="t", trial_results=[])
     lines = [r.getMessage() for r in caplog.records if r.name == "uvicorn.error"]
     assert lines == [
-        "event='training_memory.decision' point=trial evaluated=3 passed=1 "
-        "over_budget=1 unassessable=1"
+        "event='training_memory.decision' point=trial ended=5 passed=1 "
+        "over_budget=1 assessment_failed=1 device_not_cpu=1 unknown=1 "
+        "interrupted=no"
     ]

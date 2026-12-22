@@ -84,6 +84,11 @@ def gib_texts(*amounts: int) -> tuple[str, ...]:
     return texts
 
 
+def not_estimated_message(cause: str) -> str:
+    """Why a training with no estimate is refused; *cause* is safe to show."""
+    return f"The memory of this training could not be estimated: {cause.rstrip('. ')}."
+
+
 def over_budget_message(estimate: FitMemoryEstimate, budget: int) -> str:
     """What a Fit whose *estimate* is over *budget* is refused with."""
     needed, allowed = gib_texts(estimate.estimate_bytes, budget)
@@ -143,6 +148,7 @@ __all__ = [
     "log_decision",
     "log_line",
     "log_sink",
+    "not_estimated_message",
     "over_budget_message",
     "over_budget_remedy",
     "parse_memory_budget",
