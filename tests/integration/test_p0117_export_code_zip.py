@@ -26,10 +26,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
 from lizystudio.services.jobs import JobStore
 from lizystudio.services.training import run_fit
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -50,13 +50,7 @@ def exported(
     job = job_store.create_and_claim_active(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
-            source_type="path",
-            path=str(data),
-            filename=data.name,
-            fingerprint="export-code-zip",
-            shape=df.shape,
-        ),
+        data_ref=ref_of(df, data),
         job_type="fit",
     )
     assert job is not None

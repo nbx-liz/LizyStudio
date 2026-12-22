@@ -165,6 +165,31 @@ class JobStoreLifecycle:
             self._meta.update(job)
             return True
 
+    def write_files_if_live(
+        self, job_id: str, token: RunToken | None, write: Callable[[], None]
+    ) -> bool:
+        """Call *write*, which puts files in the job's directory, only while
+        the run may still write there (INV-LC-5); else drop it and log.
+
+        It may not once its *token* is revoked, once it is asked to stop (a
+        cascade Delete flags a live child and then removes its directory), or
+        once the job is gone. The check and *write* are one step under the
+        lifecycle lock, so a Delete comes before both or after both. The
+        subprocess child has no token and its own lock: it sees the CANCEL file
+        and the missing job, but a Delete can still fall between the two.
+        """
+        with self._lc.lock:
+            revoked = token is not None and not self._lc._is_live_locked(token)
+            if (
+                revoked
+                or self._lc._flags.is_cancel_requested(job_id)
+                or self._meta.get(job_id) is None
+            ):
+                _logger.warning("event='lifecycle.stale_write_dropped' job=%s", job_id)
+                return False
+            write()
+            return True
+
     def emit_if_live(self, token: RunToken, send: Callable[[], None]) -> bool:
         """See :meth:`JobLifecycle.emit_if_live` (the token-fenced frame)."""
         return self._lc.emit_if_live(token, send)

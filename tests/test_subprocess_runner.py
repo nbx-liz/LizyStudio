@@ -24,6 +24,7 @@ from lizystudio.services.subprocess_runner import (
     _forward_progress,
     run_job_in_subprocess,
 )
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admit_running
 
 pytestmark = pytest.mark.unit
@@ -111,13 +112,7 @@ class TestRunJobInSubprocess:
 
     @staticmethod
     def _make_data_ref(csv_path: Path) -> DataRef:
-        return DataRef(
-            source_type="path",
-            path=str(csv_path),
-            filename="data.csv",
-            fingerprint="test123",
-            shape=(10, 2),
-        )
+        return ref_of(pd.read_csv(csv_path), csv_path)
 
     def test_fit_completes_via_subprocess(
         self,

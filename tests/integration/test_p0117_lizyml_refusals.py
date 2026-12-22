@@ -43,12 +43,12 @@ from lizyml.core.exceptions import LizyMLError
 from lizystudio.api.errors import backend_error_from
 from lizystudio.backends.exceptions import BackendInputError
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
 from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.subprocess_runner import run_job_in_subprocess
 from lizystudio.services.training import run_fit
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admit_running, admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -90,17 +90,10 @@ def _write(frame: pd.DataFrame, path: Path) -> Path:
 
 
 def _new_job(store: JobStore, config: dict[str, Any], data: Path) -> Job:
-    frame = load_dataframe(str(data))
     job = store.create(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
-            source_type="path",
-            path=str(data),
-            filename=data.name,
-            fingerprint="p0117",
-            shape=frame.shape,
-        ),
+        data_ref=ref_of(load_dataframe(str(data)), data),
         job_type="fit",
     )
     return job
@@ -264,18 +257,18 @@ def test_the_job_api_returns_the_coded_error(
 def test_an_unclassified_job_failure_keeps_its_traceback(
     tmp_path: Path, jobs_dir: Path
 ) -> None:
-    # A dict category fails before lizyml can classify it (TypeError:
-    # unhashable type): the job error keeps today's shape.
-    data = _write(
-        _frame({"c": [{"a": int(v)} for v in _codes()]}), tmp_path / "dict.parquet"
-    )
+    # LightGBM itself refuses the value and lizyml passes its error on
+    # unclassified: the job error keeps today's shape.
+    data = _write(_frame({"c": _codes().astype(str)}), tmp_path / "plain.parquet")
+    config = _config(["c"])
+    config["model"]["params"]["bagging_fraction"] = 5.0
     broadcaster = MagicMock()
 
-    done = _fit(JobStore(jobs_dir), _config(["c"]), data, broadcaster=broadcaster)
+    done = _fit(JobStore(jobs_dir), config, data, broadcaster=broadcaster)
 
     assert done.status == "failed"
     assert done.error is not None
-    assert done.error.startswith("TypeError: ")
+    assert done.error.startswith("LightGBMError: ")
     assert "Traceback" in done.error
     assert broadcaster.send_error.call_count == 1
     assert broadcaster.send_error.call_args.kwargs == {}

@@ -27,13 +27,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
 from lizystudio.services._job_warnings import install_job_warning_hooks
 from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.subprocess_runner import run_job_in_subprocess
 from lizystudio.services.training import run_fit, run_tune
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admit_running, admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -129,13 +129,7 @@ def _run(
     job = store.create(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
-            source_type="path",
-            path=str(data),
-            filename=data.name,
-            fingerprint="p0117-d4",
-            shape=frame.shape,
-        ),
+        data_ref=ref_of(frame, data),
         job_type=job_type,
     )
     if mode == "subprocess":

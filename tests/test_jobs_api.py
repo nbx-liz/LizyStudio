@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.services.jobs import JobStore
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admit_running, seed_job, seed_status
 
 pytestmark = pytest.mark.integration
@@ -591,7 +593,6 @@ def test_pause_job_not_found(client: TestClient) -> None:
 
 def test_unpause_paused_tune_clears_flag_and_starts_worker(
     client: TestClient,
-    sample_data_ref: DataRef,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """POST /unpause clears the pause flag and re-launches the tune worker.
@@ -607,12 +608,14 @@ def test_unpause_paused_tune_clears_flag_and_starts_worker(
     app = client.app  # type: ignore[union-attr]
     job_store: JobStore = app.state.job_store
     ws = app.state.workspace
-    ws.set_data(_make_tiny_dataframe(), sample_data_ref)
+    frame = _make_tiny_dataframe()
+    data_ref = ref_of(frame)
+    ws.set_data(frame, data_ref)
 
     job = job_store.create(
         backend_name="lizyml",
         config={"task": "binary"},
-        data_ref=sample_data_ref,
+        data_ref=data_ref,
         job_type="tune",
     )
     seed_status(job_store, job.job_id, "running")
@@ -713,10 +716,8 @@ def test_unpause_job_not_found(client: TestClient) -> None:
     assert res.status_code == 404
 
 
-def _make_tiny_dataframe() -> object:
+def _make_tiny_dataframe() -> pd.DataFrame:
     """Minimal DataFrame for unpause tests — not used for actual training."""
-    import pandas as pd
-
     return pd.DataFrame({"y": [0, 1, 0, 1], "x": [1.0, 2.0, 3.0, 4.0]})
 
 

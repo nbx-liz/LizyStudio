@@ -247,6 +247,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `JOB_NOT_FOUND` | Job does not exist | 404 |
 | `JOB_NOT_COMPLETED` | Job still running or failed | 400 |
 | `JOB_CONFLICT` | Another job already holds the active slot | 409 |
+| `DATA_MISMATCH` | The loaded data is not the data the job recorded (P-0125). `POST /unpause`, `/retune` and `/resume` answer it after their other checks and change nothing: a paused job stays paused, and no child is created. The message names the original file, its rows and its columns; load that data again. A job whose worker finds other data just before training fails with this code in its error, and in the WebSocket `error.code` | 409 |
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |
 | `PARENT_LOCKED` | A re-tune / resume child is already running for this parent (H-0062) | 409 |
 | `PICKLE_INCOMPATIBLE` | Re-tune / resume rejected because pickle schema or library major version differs (H-0062); unpause rejected before the relaunch because the stored study cannot be continued, e.g. one lizyml 0.15 wrote (`details.kind` `study_not_resumable`, P-0116 D4) | 400 |

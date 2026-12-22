@@ -6085,3 +6085,90 @@ nbx-liz/LizyML#475（`memory_role` に `min_data_in_bin_ratio` を足す）。�
   - **Tune は job ごと拒否せず、予算を超える試行だけを止める。** 全試行が重すぎる場合に job が始まってから失敗すること、試行の上限が自動 Fit のために予算より低くなることを受け入れる。
   - これは 2026-11-20 の決定のうち、Tune の job ごとの拒否、retune / resume / unpause の開始前の見積もり、unpause での記録済みの範囲の確認を置き換える。
 - **Implementation（2026-12-22）:** branch `feat/729-training-memory-guard` で実装した。worker が学習を止めた job の code は `TRAINING_MEMORY_REFUSED`。止めた試行は、件数の警告 1 件にまとめ、試行ごとの `trial.failed` は job の log だけに残す。GPU に届きうる Tune を拒否したとき、study と試行は書かれないが、lizyml が空の `optuna.db` を先に作る（測定 6 の「書き込みの前」は study と試行についていう）。受け入れ条件 8 のうち V と W の記録は、まだ取っていない。上の決定は変えない。
+
+### P-0125: job が記録したデータと違うデータでの unpause・retune・resume を、始める前に拒否する（Change Gate: API の拒否・job とデータの不変条件、Issue #625）
+
+- 2026-12-22 起票、同日 Accepted。
+- **Related:** P-0116 D4 / P-0117 D3（続けられない study の開始前の拒否）、P-0119（job の遷移）、P-0118（学習の直前の確認）
+
+Gate-category: state-machine, shared-state-invariant
+
+#### Motivation
+
+再現（develop `8a978eb`、lizyml 0.24.0、[#625 comment 7936273482](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936273482)）:
+
+| 操作の前に読み込んだデータ | `POST /unpause` | `POST /retune` |
+|---|---|---|
+| 同じファイル | 200、`completed` | 未測定 |
+| 値が違う、列は同じ | 200 のあと job が `failed`。二度と unpause できない | 200、`completed`。試行は親のデータ（checkpoint の中）、最後の Fit は今のデータで学習する |
+| 値は同じ、列名が違う | 200 のあと job が `failed` | 未測定 |
+
+retune は error なしで、1 つの job に別々のデータの結果を混ぜる。thread mode で、200 行の親に 1000 行のファイルを読み込んだとき、`lightgbm.train` に渡った行数は、試行で 137〜140、最後の Fit で 688〜860 だった。subprocess mode と resume は測っていないが、同じ `run_retune` を通る。
+
+#### Purpose
+
+job は、自分の `data_ref` が指すデータだけで学習する。違うデータなら、job を作る前、または paused のまま拒否する。
+
+#### 設計
+
+1. **fingerprint に列名を含める。** 今の `make_data_ref` は値だけを hash するので、列名が違っても同じ値になる（測定済み）。新しい形式は `n1:` に 16 桁の hash を続けたもので、列名の並びと値から作る。列名は JSON の配列として符号化し、`["a,b", "c"]` と `["a", "b,c"]` を区別する。dtype の名前は含めない。
+2. **照合の関数を 1 つにする。** `matches_data_ref(dataframe, ref)` は、`ref.fingerprint` が `n1:` で始まれば新しい方法で、そうでなければ今の式（値と index）で dataframe の fingerprint を計算し直し、`shape` とともに比べる。だから、保存済みの job も照合できる。`DataRef` の項目は変えない。
+3. **API での拒否:** unpause・retune・resume は、今の検査（status、checkpoint と study の互換性、config）がすべて通ったあと、workspace の dataframe と、job（retune と resume では親）の `data_ref` を照合する。違えば 409 `DATA_MISMATCH` を返す。
+   - 位置は、unpause では admission の前、retune と resume では親の lock を取る前である。状態、印、checkpoint、study、lock、子の job、slot のどれにも触らない。paused の job は paused のまま残る。
+   - 今の検査で拒否される job（0.21 の checkpoint など）は、今と同じ error になる。
+   - message は、元のファイル名と行数・列数を示し、それを読み込み直すよう案内する。
+   - データが読み込まれていない場合の動作は変えない（unpause は 400、retune と resume は子の job が `failed`）。
+4. **画面:** Unpause・Re-tune・Resume の 3 つのボタンは、今は失敗の通知に HTTP status しか出さない。既存の `errors.ts` の取り出しを使い、server の message を出す。
+5. **worker での確認:** 上の検査のあとでデータが差し替わる場合と、subprocess の子が読み直したファイルの中身が変わっている場合がある。そこで worker は、実際に使う dataframe を job の `data_ref` と照合する。Fit、Tune、retune、resume、unpause のすべてで、thread と subprocess の両方で行う。
+   - 位置は、最初の学習の前である。retune と resume では、最後の Fit に渡す dataframe を、子の job が親から受け継いだ `data_ref` と比べる。checkpoint を複写する前、試行の前に確かめる。最後の Fit の直前では、試行が先に走ってしまう。
+   - 違えば学習せず、普通の失敗と同じ経路で、理由つきで job を `failed` にする。
+   - Fit と Tune も対象にするのは、読み込んだあとにファイルが上書きされると、記録と違うデータで学習するためである。
+6. **費用:** 今の fingerprint の計算は、10 万行 × 200 列で 0.09 秒、100 万行 × 50 列で 0.2 秒だった（どちらも文字列の列を 1 つ足して測った）。
+
+#### 覆えない範囲
+
+- `n1:` のない job と、それを親にした子では、列名だけが違うデータを見分けられない。再現した unpause（study の途中で止めた job）では lizyml が拒否し、今と同じく job が `failed` になった。study が始まる前に止めた job の unpause、retune、resume では、学習が進む。
+- 同じく `n1:` のない job とその子では、値が違っても bit が同じ数値や日時の列（例: `0.0, 1.0` と `0, 4607182418800017408`）を見分けられない。記録に行の hash と `shape` しかないためである（owner、2026-12-23、[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）。
+- unpause の検査を通ったあと、読み込み直さずにファイルが上書きされていた場合、subprocess mode では job は worker の確認で `failed` になる。学習はしない。
+- 値が同じで dtype だけが違うデータは、見分けないことがある（文字列と category で同じ値になった）。
+- 過去の checkpoint が、記録と違うデータで作られていた場合は分からない。
+- pandas の版が変わると、同じファイルでも読み方や hash が変わり、拒否する可能性がある。
+
+#### Firing rate
+
+対象外とする。この照合は、違うデータでの実行を止める fail-closed の検査で、仕事を省く条件ではない（P-0119 の遷移の検査と同じ扱い）。`data_ref` が読めない job は、今と同じく照合の前に読み込みで失敗する。
+
+#### Alternatives
+
+- **元のファイルを自動で読み込み直す:** ファイルが消えた場合、中身が変わった場合、upload の一時ファイルの場合の扱いが別に要る。owner が退けた（2026-12-22）。
+- **`DataRef` に列名の hash の項目を足す:** 古い版の Studio は知らない項目のある `meta.json` を読めず、戻したときに job が開けなくなる。
+- **lizyml の拒否に任せる:** unpause では job が `failed` になる。retune は拒否されない。
+- **ファイルの path で比べる:** 同じ path で中身が変わった場合を見逃し、同じデータの upload し直しを拒否する。
+
+#### Compatibility
+
+- `BackendAdapter` Protocol、共通型の項目、OpenAPI の型、`format_version`: 変更なし。`fingerprint` の文字列だけが `n1:` つきになる。対象は、新しい job、データの読み込みの答え、推論の記録である。
+- 古い版の Studio に戻しても、job は読める（今の読み手は fingerprint の中身を解釈しない）。
+- 新しい拒否は 409 `DATA_MISMATCH` である。今まで通っていた、違うデータでの retune と resume は拒否になる。
+
+#### Acceptance Criteria
+
+1. [ ] **unpause の拒否:** 値、列名、行数が違うデータのそれぞれで、409 `DATA_MISMATCH` になり、message に元のファイル名、行数・列数、読み込み直しの案内がある。admission と launcher は 0 回呼ばれ、status、印、`outcome.json`、checkpoint、study は変わらず、slot は job が持ち続ける。元のファイルを読み込み直すと `completed` まで進む。
+2. [ ] **retune と resume の拒否:** 同じ 3 種類で同じ 409 と message になる。親の lock、子の job の作成、slot の取得、launcher は、どれも 0 回である。元のファイルを読み込み直すと `completed` まで進む。
+3. [ ] **同じデータ:** 別名の複写を path で読み込む場合と、upload し直す場合の両方で、CSV と parquet のどちらでも、unpause・retune・resume が `completed` まで進む。学習の直前の照合が正しいデータを通すことを、Fit、Tune、retune、resume、unpause の thread と subprocess の両方で確かめる。
+4. [ ] **保存済みの job:** `n1:` のない 0.24 の job は、3 つの経路のどれでも、元のデータなら `completed` まで進み、値が違えば 409 になる。0.21 の fixture は、独立に読み込んだ元のデータと違うデータの両方について、照合の関数では一致と不一致になり、API ではどちらも今と同じ 400 `PICKLE_INCOMPATIBLE` になる。
+5. [ ] **worker の確認:** 次のそれぞれで、学習は 0 回になる。回数は、学習が走るはずの process の中で数える。読み直した job は照合の理由つきで `failed` で、slot が解放される。retune と resume では、試行も checkpoint の複写も 0 回で、親の lock も解放される。
+   - thread の Fit、Tune、unpause: 違う dataframe を渡す。
+   - thread の retune、resume: API の検査のあとで workspace のデータを差し替える。
+   - subprocess の 5 経路: 読み込んだあと、子が読む前にファイルを上書きする。
+6. [ ] **fingerprint:** 列名の変更、列の入れ替え、同じ形での値の変更で変わる。値の同じ 2 列の名前を入れ替えた場合も変わる。`["a,b", "c"]` と `["a", "b,c"]` で違う値になる。固定したデータの `n1:` つきの値を test で固定する。
+7. [ ] **画面:** 409 `DATA_MISMATCH` のとき、3 つのボタンのそれぞれの通知に、server の message（元のファイル名、行数・列数、読み込み直しの案内）が出る。
+8. [ ] #625 の再現（別のデータでの unpause と retune）が、1 と 2 の確認を持つ regression test になっている。今のコードでは失敗する。
+
+#### Decision
+
+- 方針（始める前に拒否する）: 2026-12-22、owner（[#625 comment 7936610876](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936610876)）。
+- Codex critique: 2 round（`ls-p0125-critique-20261222T041355Z-c15de013`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
+- 2026-12-23 owner の判断（[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）: 保存済みの job で、bit が同じ別の数値を見分けられないことも受け入れる。基準 4 はこの限界つきで読む。動作は変えない。
+- **Implementation（2026-12-22）:** branch `fix/625-relaunch-data-identity` で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。

@@ -412,7 +412,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-2**: 終端は 1 度だけ書かれ、書き換えられない。終端の通知と metric は、その書き込みに従って 1 度だけ出る。起動時の `recover` が書いた終端も同じで、`recover` はその effects を返し、server の lifespan が broadcaster を作った直後に 1 度だけ出す（metric を 1 回数え、frame は P-0093 の replay cache に入るので、再接続した client に届く）。1 行の書き込みが失敗しても、その行だけを ERROR でログに残して非終端のまま残し（次の起動で再試行）、ほかの行の effects は返して出す。起動は止めない。`force_release` は `cancelled` の書き込みが公開されてから token を失効させ slot を解放する。書き込みが失敗すれば何も失効させず、run 自身の後の commit が終端を書ける。違反: 終端のあとに別の status が書かれる。あるいは、書かれなかった終端の通知、または 2 度目の通知が出る。
 - **INV-LC-3**: 親の slot を持てるのは次の 3 つだけである（thread / subprocess の両方）: `create_and_reserve` から受付までの `pending` の予約（同じ request の中）、受付を通った live な run、`paused` の job。違反: live な run の slot が空になる、または別の job が slot を持つ。例外は Q1 の force-release の後の thread だけである。
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
-- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、古い世代の outcome である。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
+- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`WorkspaceState` の lock とは交わらない（どちらかを持ったまま他方を取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
@@ -420,6 +420,13 @@ paused  → failed       (複数 paused の recover)
 **reset の順序（P-0119、不変）:** (1) 1 つの lock 区間で lifecycle の reset 世代を進め、active な job を cancel する（live な token には CANCEL、token の無い `pending` / `paused` は settle で `cancelled`）→ (2) lock の外で slot の解放を待ち、解放されなければ `force_release`（token を失効させ、終端でなければ `cancelled` を書き、slot を解放。CANCEL は残す）→ (3) `ws.reset()` が P-0114 の workspace epoch を進める。2 つの世代は所有者・取得点・lock が別なので統合しない。
 
 **API の挙動（P-0119）:** 2 本目の並行 unpause は join を待たずに 400 `JOB_NOT_PAUSED`。reset より古い unpause、受付後の join の失敗は 409 `JOB_CONFLICT`（join の失敗後、job は `paused` に戻る）。retune / resume の受付で slot が他の job に取られていれば 409 `JOB_CONFLICT`（子は `failed` に settle）。token の無い `pending` への cancel は 200 で `cancelled`。準備中の job は `running` なので Pause を受け付け（最初の callback で止まる）、Delete は 400 `JOB_RUNNING` で拒否される。応答の形は変わらない。
+
+**データの照合（P-0125）:** job は、自分の `data_ref` が指すデータだけで学習する。照合は `services/data.py` の `matches_data_ref`（`shape` と fingerprint。path とファイル名は見ない。比べられないもの、hash できない値を含むものは不一致）が 1 か所で行い、次の 2 つの時点で呼ぶ。
+
+- **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
+- **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
+
+`n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
 #### 3.4.3 DataRef（データ参照）
 
@@ -430,7 +437,7 @@ class DataRef:
     source_type: Literal["path", "upload"]
     path: str                          # ローカルパス or アップロード先の一時パス
     filename: str                      # 元のファイル名
-    fingerprint: str                   # データのハッシュ（再現性追跡用）
+    fingerprint: str                   # データの hash。`n1:` + 16 桁は列名の並びと行（値とその種類、index）から、`n1:` なしは行だけから作る（P-0125）
     shape: tuple[int, int]             # (行数, 列数)
 ```
 
@@ -2607,9 +2614,9 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | GET | `/api/jobs/{job_id}/log` | 実行ログ取得（H-0006） |
 | POST | `/api/jobs/{job_id}/cancel` | Running / Paused / Pending ジョブのキャンセル（H-0011 / P-0099 v3-20c / P-0119）。live な run には CANCEL を立てて 200（その run の終端は `cancelled`）、token の無い `pending` / `paused` は即座に `cancelled` に settle して 200、終端は 400 `JOB_NOT_RUNNING`、CANCEL file を書けなければ 500 `CANCEL_NOT_PERSISTED`（受け付けない） |
 | POST | `/api/jobs/{job_id}/pause` | Running Tune を paused に遷移（次の trial 完了時）。Fit ジョブは `JOB_NOT_PAUSEABLE`、live な run が無い（`pending` / `paused` / 終端）か cancel が保留中なら `JOB_NOT_RUNNING`（P-0099 v3-20d / P-0119）。準備中の job も live な run なので受け付け、最初の callback で止まる |
-| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
-| POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062） |
-| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る） |
+| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。job のデータと違うデータが読み込まれていれば、ほかの検査のあとに 409 `DATA_MISMATCH` で拒否し、job は paused のまま（P-0125）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
+| POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062）。親と違うデータが読み込まれていれば、子を作る前に 409 `DATA_MISMATCH`（P-0125） |
+| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る）。親と違うデータの扱いは `retune` と同じ（P-0125） |
 | GET | `/api/jobs/{job_id}/lineage` | ジョブ系譜のサブツリー（H-0062） |
 | DELETE | `/api/jobs/{job_id}` | ジョブを削除（query: `cascade=true` で子孫も削除） |
 
@@ -3031,6 +3038,7 @@ lizystudio_active_jobs 0.0
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
 | `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`） | 409 |
+| `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
 | `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |

@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import pandas as pd
 import pytest
 
 import lizystudio.services._job_metadata as metadata_mod
@@ -45,6 +44,7 @@ from lizystudio.services.subprocess_runner import _reconcile_subprocess_result
 from lizystudio.services.training import start_fit_async, start_tune_async
 from lizystudio.services.workspace import WorkspaceState
 from lizystudio.ws.progress import ProgressBroadcaster
+from tests.data_seed import ref_of, small_frame
 from tests.lifecycle_seed import admit_running, reserve_for_launch
 
 pytestmark = pytest.mark.unit
@@ -134,13 +134,7 @@ def _results_at_completed_write(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 
 def _data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path="/data/x.csv",
-        filename="x.csv",
-        fingerprint="f",
-        shape=(3, 2),
-    )
+    return ref_of(small_frame())
 
 
 def _claimed_job(job_store: JobStore, job_type: str) -> Job:
@@ -191,7 +185,7 @@ def test_results_are_on_disk_before_completed_is_written_in_thread_mode(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )
@@ -268,7 +262,7 @@ def test_a_failed_results_write_fails_the_job_with_one_frame_and_one_metric(
         job_store=job_store,
         broadcaster=broadcaster,
         config=_CONFIG,
-        dataframe=pd.DataFrame({"x": [1, 2, 3], "y": [0, 1, 0]}),
+        dataframe=small_frame(),
         job=job,
         reset_gen=reserve_for_launch(job_store, job),
     )

@@ -25,6 +25,7 @@ from lizystudio.backends.base import (
     ProgressCallback,
     memory_budget_of,
 )
+from lizystudio.backends.exceptions import CancelledError
 from lizystudio.backends.types import FitSummary, TuningSummary
 from lizystudio.services._job_lifecycle_types import AdmissionRefused, RunToken
 from lizystudio.services._job_sinks import OutcomeSink, ParentCommitSink, emit_effects
@@ -41,6 +42,7 @@ from lizystudio.services._training_core import (
     start_worker,
 )
 from lizystudio.services._tune_refusals import tune_section
+from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore
 
 if TYPE_CHECKING:
@@ -81,15 +83,28 @@ def run_retune(
     ``backend.tune`` with a ``re_tune`` override so the Optuna study is
     continued for the requested n_trials. Subsequent trials are saved
     back to the child's own checkpoint via the standard bridge callback.
+
+    P-0125: *dataframe* is compared with the reference the child inherited
+    before the checkpoint is copied and before any trial; the trials train on
+    the parent's data, which the checkpoint holds, and the final Fit on
+    *dataframe*. The copy and the preflight run inside the core, so a failure
+    there also reaches the job from a subprocess child. A Reset and a Delete
+    can run before the copy, so it is made only while the run is still live.
     """
     parent_dir = job_store.job_dir(parent_job.job_id)
     child_dir = job_store.job_dir(child_job.job_id)
-    _copy_checkpoint_to_child(parent_dir, child_dir)
-    _run_pickle_preflight(backend, child_dir)
 
     def execute(
         cb: ProgressCallback,
     ) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, child_job.data_ref, training=True)
+        if not job_store.write_files_if_live(
+            child_job.job_id,
+            sink.token,
+            lambda: _copy_checkpoint_to_child(parent_dir, child_dir),
+        ):
+            raise CancelledError
+        _run_pickle_preflight(backend, child_dir)
         # CRITICAL-1: constrain cloudpickle deserialization to the
         # studio's own jobs directory so a compromised checkpoint file
         # elsewhere on disk cannot trigger arbitrary code execution.

@@ -1,6 +1,7 @@
 import { PlayCircle } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { getErrorMessage } from "@/api/errors";
 import { useResumeJob } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,7 +74,7 @@ export function ResumeActionButton({
           onStarted?.(res.job_id);
         },
         onError: (err: Error) => {
-          toast.error(`Resume failed: ${err.message}`);
+          toast.error(`Resume failed: ${getErrorMessage(err)}`);
         },
       },
     );

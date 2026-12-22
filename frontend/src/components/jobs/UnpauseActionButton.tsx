@@ -1,5 +1,6 @@
 import { PlayCircle } from "lucide-react";
 import { toast } from "sonner";
+import { getErrorMessage } from "@/api/errors";
 import { useUnpauseJob } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 
@@ -45,7 +46,7 @@ export function UnpauseActionButton({
         onUnpauseStarted?.();
       },
       onError: (err: Error) => {
-        toast.error(`Resume failed: ${err.message}`);
+        toast.error(`Resume failed: ${getErrorMessage(err)}`);
       },
     });
   };

@@ -34,6 +34,7 @@ import pytest
 from lizystudio.backends.base import BackendAdapter
 from lizystudio.backends.lizyml import LizyMLAdapter
 from lizystudio.backends.types import FitSummary, TuningSummary
+from tests.data_seed import ref_of, small_frame
 from tests.lifecycle_seed import admitted_sink, seed_job
 
 pytestmark = pytest.mark.unit
@@ -215,7 +216,6 @@ def test_run_tune_passes_storage_kwargs_to_backend(tmp_path: Path) -> None:
     carry the per-job SQLite URL plus the matching ``studio-tune-``
     identifier.
     """
-    from lizystudio.backends.types import DataRef
     from lizystudio.services.jobs import JobStore
     from lizystudio.services.training import run_tune
 
@@ -223,13 +223,7 @@ def test_run_tune_passes_storage_kwargs_to_backend(tmp_path: Path) -> None:
     job = job_store.create_and_claim_active(
         backend_name="lizyml",
         config={"task": "binary", "data": {"target": "y"}},
-        data_ref=DataRef(
-            source_type="path",
-            path="/data/x.csv",
-            filename="x.csv",
-            fingerprint="f",
-            shape=(10, 2),
-        ),
+        data_ref=ref_of(small_frame()),
         job_type="tune",
     )
     assert job is not None
@@ -263,7 +257,7 @@ def test_run_tune_passes_storage_kwargs_to_backend(tmp_path: Path) -> None:
         job_store=job_store,
         backend=backend,
         config=config,
-        dataframe=MagicMock(),
+        dataframe=small_frame(),
         broadcaster=None,
         sink=admitted_sink(job_store, job, None),
     )
@@ -301,7 +295,6 @@ def test_run_retune_does_not_pass_storage_kwargs_yet(
     ``storage`` / ``study_name`` so the existing model.pkl-based
     Optuna study continuation keeps working.
     """
-    from lizystudio.backends.types import DataRef
     from lizystudio.services.jobs import JobStore
     from lizystudio.services.training_retune import run_retune
 
@@ -309,13 +302,7 @@ def test_run_retune_does_not_pass_storage_kwargs_yet(
     parent = job_store.create_and_claim_active(
         backend_name="lizyml",
         config={"task": "binary", "data": {"target": "y"}},
-        data_ref=DataRef(
-            source_type="path",
-            path="/data/x.csv",
-            filename="x.csv",
-            fingerprint="f",
-            shape=(10, 2),
-        ),
+        data_ref=ref_of(small_frame()),
         job_type="tune",
     )
     assert parent is not None
@@ -366,7 +353,7 @@ def test_run_retune_does_not_pass_storage_kwargs_yet(
         child_job=child,
         job_store=job_store,
         backend=backend,
-        dataframe=MagicMock(),
+        dataframe=small_frame(),
         n_trials=3,
         expand_boundary=None,
         boundary_threshold=None,

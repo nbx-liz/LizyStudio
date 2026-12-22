@@ -17,12 +17,15 @@ Controls, all environment variables so that both processes read them:
 - ``P0118_TUNE_FILE``: where the ``memory_budget_bytes`` of every
   ``Model.tune`` call goes, one per line, ``absent`` when it was not passed;
 - ``P0118_PAUSE_FLAG``: every training call creates this file, the PAUSE flag of
-  the job, which is how a click reaches a running worker in both modes.
+  the job, which is how a click reaches a running worker in both modes;
+- ``P0125_CHECK_FILE``: every comparison of data with a job, and every
+  training call, goes here with the process and thread that made it.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +36,7 @@ ASSESS_FAIL_TEXT = "P0118_ASSESS_FAIL_TEXT"
 FAIL_FROM_CALL = "P0118_FAIL_FROM_CALL"
 TUNE_FILE = "P0118_TUNE_FILE"
 PAUSE_FLAG = "P0118_PAUSE_FLAG"
+CHECK_FILE = "P0125_CHECK_FILE"
 
 _SITECUSTOMIZE = """\
 import sys
@@ -57,6 +61,7 @@ def install(setattr_: Any) -> None:
         leaves = int(params.get("num_leaves", 31))
         with open(os.environ[SPY_FILE], "a", encoding="utf-8") as f:
             f.write(f"{leaves}\n")
+        _record_check("trained")
         if PAUSE_FLAG in os.environ:
             Path(os.environ[PAUSE_FLAG]).touch()
         if os.environ.get(FAIL_LEAVES) == str(leaves):
@@ -86,6 +91,31 @@ def install(setattr_: Any) -> None:
     setattr_(lightgbm, "train", train)
     setattr_(Model, "tune", tune)
     setattr_(LGBMProvider, "estimate_memory", estimate_memory)
+    if CHECK_FILE in os.environ:
+        _spy_on_comparison(setattr_)
+
+
+def _spy_on_comparison(setattr_: Any) -> None:
+    """Record the answers of the real comparison of data with a job (P-0125)."""
+    from lizystudio.services import data
+
+    # Absent on a tree without P-0125: the tests then fail on the record.
+    real = getattr(data, "matches_data_ref", None)
+    if real is None:
+        return
+
+    def matches_data_ref(*args: Any, **kwargs: Any) -> bool:
+        same: bool = real(*args, **kwargs)
+        _record_check("accepted" if same else "refused")
+        return same
+
+    setattr_(data, "matches_data_ref", matches_data_ref)
+
+
+def _record_check(what: str) -> None:
+    if CHECK_FILE in os.environ:
+        with open(os.environ[CHECK_FILE], "a", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {threading.get_ident()} {what}\n")
 
 
 def trained_leaves(spy_file: Path) -> list[int]:
