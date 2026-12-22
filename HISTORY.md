@@ -6243,3 +6243,4 @@ Gate-category: concurrency-ownership
 
 - Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
+- **Implementation（2026-12-23）:** branch `fix/621-child-exits-with-server` で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。

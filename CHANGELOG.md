@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An unpause with other data ended a paused Tune as `failed`, and it could not be unpaused again. It is now refused with `409 DATA_MISMATCH`, and the job stays paused.
   - Every Fit and Tune checks its data once more just before training. A job whose file was overwritten after it was loaded fails with `DATA_MISMATCH` instead of training on it.
   - The three buttons show the server's message, which names the file to load, instead of only the HTTP status.
+- A training process no longer outlives its server (P-0126, #621). When the server stopped, was killed or crashed during a job that ran in its own process, the training went on to its end, took CPU and memory from the next job, and wrote a model into the directory of a job already marked `failed`. It now ends with the server. The job's status after a restart is unchanged.
 - Cancelling the selected job reports its end once. It ran the end-of-job handling twice, which sent two background notifications while the tab was not focused (#616).
 
 ## [0.10.0] - 2026-12-22

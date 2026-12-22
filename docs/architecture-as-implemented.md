@@ -272,7 +272,8 @@ stateDiagram-v2
 ### Thread vs Subprocess（`services/openmp_detect.py:should_use_subprocess`）
 - デフォルト: in-process thread
 - OpenMP検出 or `LIZYSTUDIO_FORCE_SUBPROCESS=1` → `subprocess.Popen` 分離
-- 子プロセス: `python -m lizystudio.services.subprocess_runner`、JSONL progress file を tail
+- 子プロセス: `python -m lizystudio.services._child_entry --exit-with-parent`（`subprocess_runner._child_main` を呼ぶ）、JSONL progress file を tail
+- 子の寿命（P-0126、INV-9）: 子の標準入力は、親だけが書く側を持つ pipe。server が終わると EOF になり、子はすぐ終わる
 - 親: `_ProgressReader` が JSONL を読み `ProgressBroadcaster.send_progress` に forward。子が `status="paused"` を書き込んだ場合は親の `finally` で `release_active` を skip（v3-20d、in-process 修正と対称）
 
 ### Pause / Resume (Tune long-run resumability, P-0099 R-1.4)

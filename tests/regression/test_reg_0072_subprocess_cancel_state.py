@@ -59,6 +59,7 @@ def _patch_subprocess(monkeypatch: pytest.MonkeyPatch, returncode: int) -> None:
     class _StubProc:
         def __init__(self) -> None:
             self.returncode = returncode
+            self.stdin = None
             self.stderr = MagicMock()
             self.stderr.read = MagicMock(return_value=b"")
 

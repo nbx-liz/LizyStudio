@@ -437,6 +437,7 @@ class TestRetuneArgValidation:
 
         class _OkProc:
             returncode = 0
+            stdin = None
             stderr = None
 
             def poll(self) -> int:
@@ -498,6 +499,7 @@ class _FakeProcTimeoutThenExit:
 
     def __init__(self, returncode: int = 0, stderr_bytes: bytes = b"") -> None:
         self.returncode = returncode
+        self.stdin = None
         self._wait_calls = 0
         self._terminated = False
         self._killed = False
