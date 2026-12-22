@@ -124,7 +124,8 @@ def test_an_interrupted_run_counts_every_trial_that_ended(
     job: Job,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A trained trial, then a stopped one cut off before its callback."""
+    """A trained trial, then a stopped one cut off before its callback. A trial
+    can also end with no signal at all, so the warning gives no total."""
     caplog.set_level(logging.INFO, logger="uvicorn.error")
     collector = _collector(store, job)
     trained: Any = {"trial_results": [{"state": "complete"}]}
@@ -140,7 +141,11 @@ def test_an_interrupted_run_counts_every_trial_that_ended(
         collector.record_log(_refusal())
         raise KeyboardInterrupt
     stopped, ended = (2, 3) if refusal_first else (1, 2)
-    assert f"{stopped} of the {ended} Tune trials that ended" in job.warnings[0]
+    assert (
+        f"before the run was interrupted: {stopped} (over the budget"
+        in (job.warnings[0])
+    )
+    assert " of the " not in job.warnings[0]
     assert f"ended={ended} passed=1 " in caplog.text
     assert "interrupted=yes" in caplog.text
 

@@ -114,18 +114,29 @@ class RefusalTally:
         return found
 
 
-def summary_text(counts: dict[str, int], trials: int, report: int) -> str:
+def summary_text(counts: dict[str, int], trials: int | None, report: int) -> str:
     """The one warning of a section. *report* numbers the job's summaries, so
-    that two sections with equal counts do not read as one repeated text."""
+    that two sections with equal counts do not read as one repeated text.
+    *trials* is ``None`` when the number that ended is not known."""
     known = [r for r in _REASON_TEXTS if counts.get(r)]
     parts = [f"{_REASON_TEXTS[r]}: {counts[r]}" for r in known]
     unknown = sum(n for r, n in counts.items() if r not in _REASON_TEXTS)
     if unknown:
         parts.append(f"for a reason this version does not know: {unknown}")
+    stopped, reasons = sum(counts.values()), "; ".join(parts)
+    if trials is None:
+        found = (
+            "Tune trials stopped before training, before the run was "
+            f"interrupted: {stopped} ({reasons})"
+        )
+    else:
+        found = (
+            f"{stopped} of the {trials} Tune trials that ended were stopped "
+            f"before training ({reasons})"
+        )
     return (
-        f"{SUMMARY_PREFIX}{report}: {sum(counts.values())} of the {trials} Tune "
-        f"trials that ended were stopped before training ({'; '.join(parts)}). To let "
-        f"heavier trials train, {mb.RAISE_HINT}."
+        f"{SUMMARY_PREFIX}{report}: {found}. To let heavier trials train, "
+        f"{mb.RAISE_HINT}."
     )
 
 
@@ -146,13 +157,15 @@ def _close(
             passed=trials - stopped,
             **known,
             unknown=stopped - sum(known.values()),
-            # A trial cut off while it trained ended with no signal.
+            # An interruption can hide a trial's signals: ``ended`` and
+            # ``passed`` are then lower bounds.
             interrupted="yes" if interrupted else "no",
         )
     if collector is None or not stopped:
         return
     report = 1 + sum(w.startswith(SUMMARY_PREFIX) for w in collector.warnings)
-    collector.record_summary(summary_text(counts, trials, report))
+    known_trials = None if interrupted else trials
+    collector.record_summary(summary_text(counts, known_trials, report))
 
 
 @contextmanager

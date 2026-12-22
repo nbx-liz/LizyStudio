@@ -214,6 +214,7 @@ SAFE_CAUSES: list[tuple[str | None, str]] = [
         "no bins in '/srv/p0118 data/model.txt'\nline\x07two",
         "ValueError: no bins in '<path>' line two.",
     ),
+    ("could not read //srv/p0118/data.json", "ValueError: could not read <path>."),
 ]
 
 
@@ -221,6 +222,7 @@ def assert_names_the_cause(message: str, cause: str) -> None:
     """*message* is one printable line that names *cause* and no path."""
     assert f"could not be estimated: {cause}" in message
     assert "p0118 data" not in message
+    assert "srv" not in message
     assert message.isprintable()
 
 

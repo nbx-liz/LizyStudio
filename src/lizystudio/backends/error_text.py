@@ -27,13 +27,15 @@ _FILE_URI = re.compile(r"""file://[^\s'"<>]*""", re.IGNORECASE)
 # A Windows drive path (``C:\`` or ``C:/``) and a UNC path (``\\host\share``).
 _WINDOWS_PATH = re.compile(r"""(?<![\w])[A-Za-z]:[\\/][^\s'"<>]*""")
 _UNC_PATH = re.compile(r"""(?<![\w\\])\\\\[^\s\\'"<>]+\\[^\s'"<>]*""")
-# A POSIX absolute path: a ``/`` not preceded by a word character or ``/``
-# (so ``and/or`` and ``1/2`` are kept), then at least one path character
-# that is not ``/``. A colon before it is allowed (``read:/srv/x``); a URL's
-# ``scheme://host/x`` is kept because its first ``/`` is followed by ``/``,
-# its second is preceded by ``/``, and ``/x`` is preceded by the host.
+# A POSIX absolute path: one or more ``/`` not preceded by a word character or
+# ``/`` (so ``and/or`` and ``1/2`` are kept), then at least one path character
+# that is not ``/``. A colon before it is allowed (``read:/srv/x``,
+# ``sqlite:////srv/x``), except before exactly two slashes: those open the host
+# of a URL, and ``scheme://host/x`` is kept whole.
 # It ends at whitespace or a quote.
-_POSIX_PATH = re.compile(r"""(?<![\w/])/[^\s/'"<>]+(?:/[^\s/'"<>]*)*""")
+_POSIX_PATH = re.compile(
+    r"""(?<![\w/])(?:/|(?<!:)//|/{3,})[^\s/'"<>]+(?:/[^\s/'"<>]*)*"""
+)
 
 
 def without_paths(text: str) -> str:
