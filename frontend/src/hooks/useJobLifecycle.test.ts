@@ -318,6 +318,36 @@ describe("useJobLifecycle", () => {
       expect(onTerminal).toHaveBeenCalledTimes(1);
     });
 
+    it.each(["poll", "websocket"])(
+      "fires once when the cancel response is lost and the job is cancelled later (%s)",
+      async (observer) => {
+        const { result, onTerminal } = await mountRunning();
+        cancelMock.mockRejectedValueOnce(new Error("network error"));
+
+        await cancelAndSettle(result, "running");
+        // The release of the running flag (Issue #237).
+        expect(onTerminal).toHaveBeenCalledTimes(1);
+
+        status = "cancelled";
+        await act(async () => {
+          if (observer === "poll") {
+            await result.current.refetchJob();
+          } else {
+            socketMock.mock.calls.at(-1)?.[1].onError({
+              type: "error",
+              code: "JOB_CANCELLED",
+              message: "Job cancelled",
+            });
+          }
+        });
+        await waitFor(() =>
+          expect(result.current.job?.status).toBe("cancelled"),
+        );
+
+        expect(onTerminal).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it("still reports the real end after a rejected cancel", async () => {
       const { result, onTerminal } = await mountRunning();
       cancelMock.mockRejectedValueOnce(new Error("500"));

@@ -33,14 +33,20 @@ export function useJobLifecycle({
 }: UseJobLifecycleParams) {
   const queryClient = useQueryClient();
   const { data: job, refetch: refetchJob } = useJob(jobId);
-  const { progress, foldLog, liveWarnings, clearProgress, reportTerminal } =
-    useJobProgress({
-      jobId,
-      job,
-      onTerminal,
-      trackFoldLog,
-      onWsError,
-    });
+  const {
+    progress,
+    foldLog,
+    liveWarnings,
+    clearProgress,
+    reportTerminal,
+    releaseUnconfirmedCancel,
+  } = useJobProgress({
+    jobId,
+    job,
+    onTerminal,
+    trackFoldLog,
+    onWsError,
+  });
 
   // Issue #238: ``useQueryClient`` returns the same underlying client
   // across renders but the hook's return value itself is not reference-
@@ -60,9 +66,8 @@ export function useJobLifecycle({
   //
   // Issue #616: a cancel that ends the job goes through ``reportTerminal``,
   // so the status change seen by useJobProgress does not report it again.
-  // After a rejected cancel the job may still be running: the parent is
-  // released through the raw ``onTerminal``, and the job's own end is
-  // still reported later.
+  // After a failed cancel request the job may still be running: the parent
+  // is released, and an end other than that cancel is still reported later.
   const cancel = useCallback(async () => {
     if (!jobId) return;
     let accepted = false;
@@ -79,13 +84,21 @@ export function useJobLifecycle({
         queryKey: queryKeys.job(jobId),
       });
       queryClientRef.current.invalidateQueries({ queryKey: queryKeys.jobs() });
-      if (accepted || isTerminalStatus(latest?.status)) {
-        reportTerminal();
+      if (isTerminalStatus(latest?.status)) {
+        reportTerminal(latest?.status === "cancelled");
+      } else if (accepted) {
+        reportTerminal(true);
       } else {
-        onTerminal?.();
+        releaseUnconfirmedCancel();
       }
     }
-  }, [jobId, refetchJob, onTerminal, clearProgress, reportTerminal]);
+  }, [
+    jobId,
+    refetchJob,
+    clearProgress,
+    reportTerminal,
+    releaseUnconfirmedCancel,
+  ]);
 
   return {
     job,

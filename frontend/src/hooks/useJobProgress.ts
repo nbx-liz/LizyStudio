@@ -54,7 +54,13 @@ export interface UseJobProgress {
    * so the status change it causes is not reported a second time. It does
    * not end the WebSocket subscription: the job may still be running.
    */
-  reportTerminal: () => void;
+  reportTerminal: (cancelled: boolean) => void;
+  /**
+   * Release the parent after a cancel whose outcome is unknown (the
+   * request failed and the job still runs). If the job turns out to be
+   * cancelled, that end counts as reported; any other end is reported.
+   */
+  releaseUnconfirmedCancel: () => void;
 }
 
 export function isTerminalStatus(status: string | undefined): boolean {
@@ -87,15 +93,29 @@ export function useJobProgress({
   // ``onTerminal``, ``terminalFiredRef`` records that the end was seen.
   const terminalFiredRef = useRef<string | null>(null);
   const terminalReportedRef = useRef<string | null>(null);
-  const reportTerminal = useCallback(() => {
-    if (terminalReportedRef.current === jobId) return;
-    terminalReportedRef.current = jobId;
+  // ``releasedCancelRef`` holds the job released by a cancel whose
+  // response was an error although the server may have accepted it.
+  const releasedCancelRef = useRef<string | null>(null);
+  const reportTerminal = useCallback(
+    (cancelled: boolean) => {
+      if (terminalReportedRef.current === jobId) return;
+      terminalReportedRef.current = jobId;
+      if (cancelled && releasedCancelRef.current === jobId) return;
+      onTerminal?.();
+    },
+    [jobId, onTerminal],
+  );
+  const releaseUnconfirmedCancel = useCallback(() => {
+    releasedCancelRef.current = jobId;
     onTerminal?.();
   }, [jobId, onTerminal]);
-  const fireTerminal = useCallback(() => {
-    terminalFiredRef.current = jobId;
-    reportTerminal();
-  }, [jobId, reportTerminal]);
+  const fireTerminal = useCallback(
+    (cancelled: boolean) => {
+      terminalFiredRef.current = jobId;
+      reportTerminal(cancelled);
+    },
+    [jobId, reportTerminal],
+  );
 
   // ------------------------------------------------------------------
   // WebSocket subscription
@@ -146,14 +166,14 @@ export function useJobProgress({
         setProgress(null);
         if (trackFoldLog) setFoldLog([]);
         invalidateOnce();
-        fireTerminal();
+        fireTerminal(false);
       },
       onError: (msg) => {
         setProgress(null);
         if (trackFoldLog) setFoldLog([]);
         onWsError?.(msg.message);
         invalidateOnce();
-        fireTerminal();
+        fireTerminal(msg.code === "JOB_CANCELLED");
       },
       onWarning: (msg) => {
         // P-0117 D4: append only a message not already held (absorbs a
@@ -198,6 +218,7 @@ export function useJobProgress({
       prevStatusRef.current = undefined;
       terminalFiredRef.current = null;
       terminalReportedRef.current = null;
+      releasedCancelRef.current = null;
       terminalInvalidatedRef.current = null;
       setLiveWarnings((held) => (held.length === 0 ? held : []));
     }
@@ -211,7 +232,7 @@ export function useJobProgress({
     if (prev === undefined || prev === "running" || prev === "pending") {
       setProgress(null);
       if (trackFoldLog) setFoldLog([]);
-      fireTerminal();
+      fireTerminal(job?.status === "cancelled");
     }
   }, [jobId, job?.status, fireTerminal, trackFoldLog]);
 
@@ -228,5 +249,6 @@ export function useJobProgress({
     liveWarnings,
     clearProgress,
     reportTerminal,
+    releaseUnconfirmedCancel,
   };
 }
