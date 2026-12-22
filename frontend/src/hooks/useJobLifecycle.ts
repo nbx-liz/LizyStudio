@@ -15,6 +15,7 @@ import { useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { cancelJob } from "@/api/jobs";
 import { queryKeys } from "@/api/queryKeys";
+import type { JobDetail } from "@/api/types";
 import { useJob } from "./useJob";
 import { isTerminalJobStatus, useJobProgress } from "./useJobProgress";
 
@@ -56,7 +57,6 @@ export function useJobLifecycle({
   //
   // Issue #238: deps list only stable references. ``queryClientRef``
   // is a ref (stable by definition). The progress callbacks use useCallback.
-  // ``refetchJob`` is stable via useQuery.
   const cancel = useCallback(async () => {
     if (!jobId) return;
     let cancelSucceeded = false;
@@ -70,15 +70,18 @@ export function useJobLifecycle({
       clearProgress();
       let refetchedStatus: string | undefined;
       try {
-        const result = await refetchJob();
-        // The query observer may follow a different job after reselection.
-        // A failed refetch may still return this job's cached data. Trust a
-        // cached terminal status because terminal states are final.
-        if (result.data?.job_id === jobId) {
-          refetchedStatus = result.data.status;
-        }
+        // The observer follows the selected job. Refetch and read the
+        // cancelled job by its own key. A failed fetch can leave its
+        // cached terminal status intact, and terminal states are final.
+        await queryClientRef.current.refetchQueries({
+          queryKey: queryKeys.job(jobId),
+          exact: true,
+        });
+        refetchedStatus = queryClientRef.current.getQueryData<JobDetail>(
+          queryKeys.job(jobId),
+        )?.status;
       } catch {
-        // A rejected refetch leaves the job status unknown.
+        // An unexpected query client error leaves the job status unknown.
         refetchedStatus = undefined;
       }
       queryClientRef.current.invalidateQueries({
@@ -95,14 +98,7 @@ export function useJobLifecycle({
         onTerminal?.();
       }
     }
-  }, [
-    jobId,
-    refetchJob,
-    onTerminal,
-    clearProgress,
-    fireTerminal,
-    hasFiredTerminal,
-  ]);
+  }, [jobId, onTerminal, clearProgress, fireTerminal, hasFiredTerminal]);
 
   return {
     job,

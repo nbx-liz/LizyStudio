@@ -34,9 +34,9 @@ beforeEach(() => {
 });
 
 describe("useJobLifecycle — terminal guard across selection and refetch", () => {
-  function renderSelection(onTerminal: () => void) {
+  function renderSelection(onTerminal: () => void, gcTime = 0) {
     const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      defaultOptions: { queries: { retry: false, gcTime } },
     });
     const selectionWrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
@@ -167,6 +167,78 @@ describe("useJobLifecycle — terminal guard across selection and refetch", () =
 
     await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
     expect(client.getQueryState(queryKeys.job("A"))?.status).toBe("error");
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports once when another job is selected while a lost cancel's refetch is in flight", async () => {
+    const onTerminal = vi.fn();
+    const rejectCancel = deferCancel(new Error("cancel response lost"));
+    let statusA: JobDetail["status"] = "running";
+    const fetchJobMock = vi.mocked(fetchJob, { partial: true });
+    fetchJobMock.mockImplementation(async (jobId) => ({
+      job_id: jobId,
+      status: jobId === "A" ? statusA : "running",
+    }));
+    const { client, result, rerender } = renderSelection(onTerminal, 60_000);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    let finishRefetch = () => {};
+    fetchJobMock.mockImplementationOnce(
+      (jobId) =>
+        new Promise((resolve) => {
+          finishRefetch = () => resolve({ job_id: jobId, status: statusA });
+        }),
+    );
+    await act(async () => {
+      rejectCancel();
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(queryKeys.job("A"))?.fetchStatus).toBe(
+        "fetching",
+      ),
+    );
+
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    await act(async () => {
+      statusA = "cancelled";
+      finishRefetch();
+      await cancellation;
+    });
+    expect(client.getQueryData<JobDetail>(queryKeys.job("A"))?.status).toBe(
+      "cancelled",
+    );
+
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports once when another job is selected before a cancel response is lost", async () => {
+    const onTerminal = vi.fn();
+    const rejectCancel = deferCancel(new Error("cancel response lost"));
+    let statusA: JobDetail["status"] = "running";
+    vi.mocked(fetchJob, { partial: true }).mockImplementation(
+      async (jobId) => ({
+        job_id: jobId,
+        status: jobId === "A" ? statusA : "running",
+      }),
+    );
+    const { result, rerender } = renderSelection(onTerminal, 60_000);
+    await waitFor(() => expect(result.current.job?.status).toBe("running"));
+
+    const cancellation = result.current.cancel();
+    rerender({ jobId: "B" });
+    await waitFor(() => expect(result.current.job?.job_id).toBe("B"));
+    await act(async () => {
+      statusA = "cancelled";
+      rejectCancel();
+      await cancellation;
+    });
+
+    rerender({ jobId: "A" });
+    await waitFor(() => expect(result.current.job?.status).toBe("cancelled"));
     expect(onTerminal).toHaveBeenCalledTimes(1);
   });
 
