@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
+A config-consistency release: every successful config write answers with what was stored (P-0124), and the Tune tab's Re-tune setting reaches the Tune job (P-0122). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.21.1,<0.22.0`.
+
+### Upgrade notes
+
+- **API clients that read `config` from a config write get the stored view (P-0124, #799).** The status codes and the types are unchanged, but the top-level `tuning` block of the answer can differ from the body you sent. A client that compared the answer with its request, or reused it as an echo, should treat it as the next `GET /api/workspace/config`. Details are under Changed.
+- **`tuning.re_tune` is no longer dropped (P-0122, #734).** A Tune whose config was written through `PUT /config` or the body of `POST /tune`, as the web UI does, now runs the rounds `re_tune` asks for, so it can take longer than on 0.9.0. A value the worker refuses (for example a threshold of 0) fails the job with a message that names the field; #804 tracks refusing it at launch.
+
 ### Changed
 
 - **The 2xx answer of the config writes is the stored view (P-0124, #799).** `PUT /api/workspace/config`, `PATCH /api/workspace/config` and `POST /api/workspace/config/upload` now answer `config` with what the next `GET /api/workspace/config` returns, not the request body (PUT), the raw stored config (PATCH) or the file that was read (upload). The difference is in the top-level `tuning` block only: the PUT answer carries the `tuning` the Tune overrides project (no `model_params`, `training`, other optuna params, a metric-derived `direction` or an empty block), and a PUT without a `tuning` key answers the stored overrides' `tuning`. `validation_errors` is still the result for the submitted input. The status codes, the OpenAPI types and the storage format (`STUDIO_FORMAT_VERSION` 2) do not change. In the web UI, every `PUT /config` write caches this answer, and the writers that record undo history (form edits, preset load, undo and redo) record the answer, not the body they sent. Apply to Fit, CV sync and target selection add no history entry, and a config import still re-fetches `GET /config`. Loading a preset or undoing to an entry without `tuning` now switches Tune settings, Re-tune included, off.
@@ -16,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Undo, redo and preset load are now disabled from the moment a target is picked until its write has committed or failed. Before, the target-select replace could overwrite a preset or Undo that had already reported success (#783, case 1).
 - A refused config import is no longer cleared by an older debounced or in-flight validation, which used to re-enable Fit about 1.8 s later (#783, case 4).
 - The Tune tab's Re-tune setting now reaches the Tune job (P-0122, #734). `PUT /config` and the body of `POST /fit` / `/tune` dropped `tuning.re_tune`, so a Tune started from the Tune tab always ran one round and the switch showed OFF after a reload. `GET /config` now shows the stored `re_tune`; a write without a `tuning` key keeps it, and a `tuning` block replaces it (removed when it is not an object). Apply to Fit keeps Re-tune on.
+- Picking an `anyOf` variant that is told apart by a constant field and has no default no longer falls back to the first variant on the next render (#760, #800). A variant whose value an earlier variant also matches still snaps back; #821 tracks it.
+- The progress bars of the job detail, the workspace results and the Re-tune boundary panel have accessible names, and the Failed badge meets the contrast requirement in both themes (#754, #810).
+
+### Internal
+
+- Dependabot minor and patch updates merge by themselves again: the workflow runs on `pull_request`, because GitHub blocks `pull_request_target` by default in public repositories (#822). The `@vitejs/plugin-react` and `@types/node` majors are held (#796).
+- The job-lifecycle regression tests wait on explicit gates, fail loudly on leaked child processes and prove the interleavings they name (#797, #814). The tests take the temporary root from the environment (#812).
+- Dependency updates of the frontend: the production minor/patch group (#794, #808, #824), the storybook group (#792, #807, #815) and `@types/react` (#805).
 
 ## [0.9.0] - 2026-11-27
 
