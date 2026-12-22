@@ -278,6 +278,18 @@ class BackendUiSchemaProvider(Protocol):
 
 
 @runtime_checkable
+class BackendMemoryGuard(Protocol):
+    """学習をメモリの予算で止める任意 capability（P-0118）。BackendAdapter には含めない。"""
+
+    @property
+    def memory_budget_bytes(self) -> int | None: ...  # None = 検査しない（off）
+    def set_memory_budget(self, budget_bytes: int | None) -> None: ...
+    def estimate_fit_memory(
+        self, config: dict[str, Any], dataframe: pd.DataFrame
+    ) -> FitMemoryEstimate: ...  # estimate_bytes / path / remedy
+
+
+@runtime_checkable
 class BackendAdapter(
     BackendCore,
     BackendEvaluator,
@@ -294,6 +306,16 @@ class BackendAdapter(
 
 - `CancelledError`: 長時間実行のキャンセル要求シグナル。`services.training` および `services._training_core` が identity 互換のまま re-export する。
 - `CheckpointIncompatibleError`: `verify_checkpoint_compatibility` が互換性違反を検出した際に raise。旧 `backends.lizyml.PickleIncompatibleError` を置き換え、API / service 層は `backends.lizyml` を直接 import しない。
+
+- `TrainingMemoryRefusedError`: 学習を、メモリの予算のために始める前に止めた（P-0118、`BackendRefusalError` の子で code は `TRAINING_MEMORY_REFUSED`）。`reason` は `over_budget`・`estimate_failed`・`device_not_cpu` など。
+
+**学習のメモリの予算（P-0118）。** 予算は環境変数 `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`（§11.7）で決まり、server が起動時に 1 度だけ読んで adapter に渡す。subprocess の子は、親の bytes を起動の引数（`memory_budget_bytes`、null は `off`）で受け取る。key が無ければ子は動かない。capability は `memory_guard_of(backend)` で探し、持たない backend は検査なしで動く。
+
+- `POST /fit` は job を作る前に見積もり、予算を超えるか見積もれなければ 422 で拒否する（早い知らせ）。
+- adapter の `fit` は、学習の直前に、学習する model と params で同じ見積もりを確かめる（保証。自動 Fit も通る）。
+- adapter の `tune` は、`Model.tune` を呼ぶたびに `memory_budget_bytes = floor(予算 × n ÷ (n + 1))`（`n` は外側の fold の数）を渡し、超える試行だけを学習の前に止める。全 round が終わった study の restore では渡さない。
+- 見積もりに失敗したとき、予算なしで続ける経路はない。GPU に届きうる Tune は、`off` でない限り最初の試行の前に失敗する。
+- 判定は、通過も含めて server の log に `event='training_memory.decision'` で残す。判定点は `point=fit_request`・`worker_fit`・`tune_round`・`trial`。使った予算は `event='training_memory.budget'` に、server と子のそれぞれで残す。子の行は `event='training_memory.child'` として親が中継する。
 
 #### 3.3.3 Adapter 登録
 
@@ -452,7 +474,8 @@ class DataRef:
   - 同じ場所の同じ警告は Python の `default` の動作で 2 回目が抑止されうるが、学習 job は 1 つの `JobStore` で同時に 1 つしか走らない（active slot）ので、別の job の警告の陰に隠れることはない。
   - 文面だけを保存する。`warnings.warn` の file と行は保存しない。文面の中の絶対パス（POSIX、Windows のドライブと UNC、`file://` URI）は `<path>` に置き換える。置き換えは取り込みの入口で 1 回だけ行うので、`execution.log`・`meta.json`・API・WebSocket は同じ文面になる。
   - 同じ文面は 1 回だけ保存し、最大 50 件、1 件 2000 文字までとする。上限に達したことは job のログに 1 回書く。新しい文面を保存するたびに `meta.json` を書き直す。
-  - `execution.log` には、出るたびにすべて残す。Tune の 2 つ目以降の該当 trial の記録（lizyml の `lizyml.core.resource_warning` logger の INFO、`event='tune.trial.memory_warning'`）は、ログだけに残し、警告には加えない（最初の trial の `UserWarning` が既に入っている）。ほかの INFO は取り込まない。
+  - `execution.log` には、出るたびにすべて残す。Tune の 2 つ目以降の該当 trial の記録（lizyml の `lizyml.core.resource_warning` logger の INFO、`event='tune.trial.memory_warning'`）は、ログだけに残し、警告には加えない（最初の trial の `UserWarning` が既に入っている）。メモリの予算で止めた試行の記録（`lizyml.core.tune_budget` logger の INFO、`event='tune.trial.memory_refused'`、P-0118）もログに残し、その試行の `trial.failed` もログだけに残す。ほかの INFO は取り込まない。
+  - メモリの予算で止めた試行は、Tune の 1 回の実行（完了・失敗・一時停止・キャンセルまで。unpause の後は新しい実行）ごとに、理由別の件数を 1 件の警告にまとめる（`Memory budget, report N: ...`、P-0118）。保存の上限に達していても、この 1 件は保存する。
   - 追加のみの項目である。この項目を持たない `meta.json` は `[]` として読む。リストでない値や文字列でない要素は、ログに書いて `[]` として読む。`format_version` は変えない。
 
 **format_version と legacy 保護（P-0103 / v3-25 / R-4.1）:** ディスク上の `meta.json` 等は `storage/versions.py` 経由で読み書きし、`STUDIO_FORMAT_VERSION`（現行 `2` — P-0099 v3-20a で `1`→`2`）の値を `format_version` キーに記録する。
@@ -2518,7 +2541,7 @@ Workspace の揮発状態を管理する。
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行 |
+| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118） |
 | POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行 |
 
 レスポンス（共通）: `{ "job_id": "job_042" }`
@@ -3013,6 +3036,7 @@ lizystudio_active_jobs 0.0
 | `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |
 | `BACKEND_ERROR` | バックエンドライブラリの内部エラー | 500 |
 | `BACKEND_INPUT_REJECTED` | バックエンドが利用者のデータを拒否した（P-0117 D2）。例: export-code が書けない列名、保存できないカテゴリ値。`details` は `backend_code`（lizyml の code）、`reason`、`recovery_hint`、`context`（許可した key だけ） | 400 |
+| `TRAINING_MEMORY_REFUSED` | 学習を、メモリの予算のために始める前に止めた（P-0118）。見積もりが予算を超えた、見積もれなかった、または GPU に届きうる Tune だった。job の error と WebSocket の `error.code` だけに出る（`POST /fit` は 422 `VALIDATION_ERROR` で答える） | — |
 | `MODEL_ARTIFACT_INVALID` | 保存されたモデルをバックエンドが読めない（P-0117 D2）。例: 未知の `category_identity_version`、壊れた `identity_columns`、unpickle できない `analysis_context.pkl`（P-0121）。`details` は `BACKEND_INPUT_REJECTED` と同じ形。message は固定の文言で、ローカルのパスを含まない | 409 |
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
@@ -3428,6 +3452,13 @@ Phase B では `{jobs_dir}/{job_id}/model.pkl` に cloudpickle で Tune Job の�
 - **API 経路**: pickle ファイルは HTTP リクエスト経由でアップロード/参照されない。`POST /api/jobs/{id}/retune` と `POST /api/jobs/{id}/resume` は `job_id` をパスから受け取り、`validate_path_within` で `jobs_dir` 内に解決されることを保証してから、その配下の `model.pkl` を `cloudpickle.load()` する。
 - **DoS 観点**: lineage tree / cascade delete の幅は無制限だが、子作成は per-parent 排他ロックで直列化されるため self-DoS のみが現実的なリスク。BLUEPRINT §11.5 と同じく、ローカル前提に基づき rate limiting は導入しない。
 - **エラー情報**: `PARENT_LOCKED` / `PARENT_HAS_ACTIVE_CHILDREN` のレスポンスには他 child の `job_id` を含めるが、シングルユーザー前提のもと意図的な情報露出として扱う。
+
+### 11.7 学習のメモリの予算（P-0118）
+
+- `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`: 0.1 以上 1,000,000 以下の数（GiB）、または `off`。未設定なら 4。bytes は `floor(値 × 2^30)`。
+- ほかの値（空文字、`OFF`、0、負、`nan`、`inf`、範囲の外など）では server を起動しない。
+- `off` は検査をすべて切る。GPU で学習する場合と、メモリの多い環境のための明示の出口である。
+- データ自体、isotonic の較正、process の基礎のメモリは見積もりに入らない。予算内の job が OOM にならない保証ではない。
 
 ---
 

@@ -8,13 +8,15 @@ runtime-checkable alias that inherits from all of them, so existing
 
 from __future__ import annotations
 
-from typing import Any, Literal, Protocol, runtime_checkable
+import inspect
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import pandas as pd
 
 from lizystudio.backends.types import (
     BackendInfo,
     ConfigSchema,
+    FitMemoryEstimate,
     FitSummary,
     IncompatibleMetric,
     PlotData,
@@ -428,6 +430,54 @@ class BackendUiSchemaProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class BackendMemoryGuard(Protocol):
+    """Optional capability: hold training to a memory budget (P-0118).
+
+    Not part of :class:`BackendAdapter`: a backend without it trains with no
+    memory check, as before. Callers find it with :func:`memory_guard_of`.
+
+    A backend that has it must keep to the budget it was given in its own
+    ``fit`` and ``tune``: refuse, before training, a Fit whose estimate is over
+    the budget or that it cannot estimate, by raising
+    :class:`~lizystudio.backends.exceptions.TrainingMemoryRefusedError`, and
+    train no tuning trial over it.
+    """
+
+    @property
+    def memory_budget_bytes(self) -> int | None:
+        """The budget in bytes; ``None`` when nothing is checked."""
+        ...
+
+    def set_memory_budget(self, budget_bytes: int | None) -> None:
+        """Take the budget. Called once per process, before any training."""
+        ...
+
+    def estimate_fit_memory(
+        self, config: dict[str, Any], dataframe: pd.DataFrame
+    ) -> FitMemoryEstimate:
+        """Estimate a Fit of *config* on *dataframe* without training it."""
+        ...
+
+
+def memory_guard_of(backend: Any) -> BackendMemoryGuard | None:
+    """*backend* as a :class:`BackendMemoryGuard`, or ``None`` without it.
+
+    The members are looked up statically, as ``isinstance`` does from Python
+    3.12 on; on 3.11 it would also accept an object that answers any name.
+    """
+    names = ("memory_budget_bytes", "set_memory_budget", "estimate_fit_memory")
+    if any(inspect.getattr_static(backend, name, None) is None for name in names):
+        return None
+    return cast("BackendMemoryGuard", backend)
+
+
+def memory_budget_of(backend: Any) -> int | None:
+    """The budget *backend* applies; ``None`` when it checks nothing."""
+    guard = memory_guard_of(backend)
+    return None if guard is None else guard.memory_budget_bytes
+
+
 # --------------------------------------------------------------------------- #
 #  Aggregate contract (backwards-compat alias)
 # --------------------------------------------------------------------------- #
@@ -459,7 +509,10 @@ __all__ = [
     "BackendCodeExporter",
     "BackendCore",
     "BackendEvaluator",
+    "BackendMemoryGuard",
     "BackendPlotter",
     "BackendUiSchemaProvider",
     "ProgressCallback",
+    "memory_budget_of",
+    "memory_guard_of",
 ]

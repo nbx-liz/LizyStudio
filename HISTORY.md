@@ -6084,3 +6084,4 @@ nbx-liz/LizyML#475（`memory_role` に `min_data_in_bin_ratio` を足す）。�
 - 2026-12-22 **Accepted**（owner、[#729 comment 7936610515](https://github.com/nbx-liz/LizyStudio/issues/729#issuecomment-7936610515)）。Codex critique: 2 round（`ls-p0118-critique-0-24-20261222T033820Z-01ac57d9`）、どちらも CHANGES_REQUESTED。採択した版は 2 round 目の指摘を反映したもので、再 critique はしていない。
   - **Tune は job ごと拒否せず、予算を超える試行だけを止める。** 全試行が重すぎる場合に job が始まってから失敗すること、試行の上限が自動 Fit のために予算より低くなることを受け入れる。
   - これは 2026-11-20 の決定のうち、Tune の job ごとの拒否、retune / resume / unpause の開始前の見積もり、unpause での記録済みの範囲の確認を置き換える。
+- **Implementation（2026-12-22）:** branch `feat/729-training-memory-guard` で実装した。worker が学習を止めた job の code は `TRAINING_MEMORY_REFUSED`。止めた試行は、件数の警告 1 件にまとめ、試行ごとの `trial.failed` は job の log だけに残す。GPU に届きうる Tune を拒否したとき、study と試行は書かれないが、lizyml が空の `optuna.db` を先に作る（測定 6 の「書き込みの前」は study と試行についていう）。受け入れ条件 8 のうち V と W の記録は、まだ取っていない。上の決定は変えない。

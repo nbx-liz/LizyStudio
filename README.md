@@ -104,6 +104,18 @@ export LIZYSTUDIO_WS_ALLOWED_ORIGINS="https://studio.example.com"
 Both default to `http://localhost:5173` / the dev localhost set when the
 variables are unset.
 
+### Training memory budget
+
+A Fit that LizyML estimates to need more than 4 GiB is refused before it
+starts, and a Tune skips the trials that would. Change the budget with an
+environment variable (GiB, 0.1 to 1,000,000), or turn the check off:
+
+```bash
+export LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB=16   # or: off
+```
+
+GPU training cannot be checked: a Tune that can use a GPU needs `off`.
+
 ### Typical workflow
 
 1. **Load data** — upload a CSV/Parquet or select a local file

@@ -77,11 +77,21 @@ body is validated first; when it has a blocking entry the answer is `422`
 and nothing is saved. When it passes, it **is saved** to the workspace
 (P-0086, with its `tuning` block moved to the Tune overrides) before the
 later gates run, and a later refusal does not undo that save:
-`400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT`, and on `POST /tune` the `422`
+`400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT`, on `POST /fit` the `422` of the
+training memory budget (P-0118), and on `POST /tune` the `422`
 of the materialized Tune config and of the search-space run gate (an
 inverted Range or a log Range with `low <= 0`). The search-space gate runs
 only at Tune time, so the same config is saved without complaint by
 `PUT /config`.
+
+**Training memory budget on `POST /fit` (P-0118).** A Fit whose estimated
+memory is over `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` (GiB, default 4, `off`
+for no check) answers `422 VALIDATION_ERROR` with one entry, and no job is
+created. Its `path` is the setting to change first: `model.params.max_depth`
+(the number of leaves is derived from it), `model.params.num_leaves` (set
+explicitly) or `model.params.n_estimators` (default leaves). A Fit that cannot
+be estimated is refused the same way, with an empty `path` and the reason in
+`message`. `PUT /config` does not estimate.
 
 A `422` on these four routes can also be the legacy envelope under
 `application/json`: a request body that cannot be parsed (FastAPI request
@@ -163,8 +173,8 @@ still answers `422` with the legacy envelope below, on every path.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086) |
-| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit` |
+| POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086). `422` when its estimated memory is over the budget, or cannot be estimated (P-0118) |
+| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118) |
 
 ### Jobs
 
@@ -246,6 +256,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `PATH_NOT_FOUND` | Path does not exist | 400 |
 | `BACKEND_ERROR` | ML backend library error | 500 |
 | `BACKEND_INPUT_REJECTED` | The backend refused the user's data, e.g. a column name an export-code project cannot hold or a category value or feature name a saved model cannot hold (P-0117 D2, #829). `details`: `backend_code` (lizyml's code), `reason`, `recovery_hint`, `context` (an allowlisted subset). Also the WebSocket `error.code` of a Fit or Tune job that fails this way | 400 |
+| `TRAINING_MEMORY_REFUSED` | A training was stopped before it started: its estimated memory is over the budget, it cannot be estimated, or a Tune can reach a GPU, where the budget cannot be checked (P-0118). Only on a job: its `error` and the WebSocket `error.code`. `POST /fit` answers `422 VALIDATION_ERROR` instead. A Tune whose every trial was stopped fails with `TUNING_FAILED` | — |
 | `MODEL_ARTIFACT_INVALID` | The backend cannot read a stored model, in a shape lizyml names: an unknown `category_identity_version`, a corrupted `identity_columns`, a pickle whose checksum differs from the recorded one, a `format_version` it does not read (P-0117 D2), or an `analysis_context.pkl` that cannot be unpickled (`reason` `unreadable_analysis_context`, P-0121). Any other load failure (an I/O failure, a missing or unparsable file) keeps its earlier answer: 500 `BACKEND_ERROR` on the routes that go through `backend_error_from`, and 500 `EXPORT_ERROR` on `POST /api/jobs/{job_id}/export` (model or report). `details` as for `BACKEND_INPUT_REJECTED`; the message is fixed text and holds no local path | 409 |
 | `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); the output-path check runs before that catch and is not covered. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |
 | `INTERNAL_ERROR` | Unexpected server error | 500 |

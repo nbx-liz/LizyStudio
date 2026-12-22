@@ -33,11 +33,13 @@ from lizystudio.api.errors import (
     studio_error_handler,
     validation_error_handler,
 )
+from lizystudio.backends.memory_budget import BUDGET_ENV, parse_memory_budget
 from lizystudio.backends.registry import get_adapter
 from lizystudio.metrics import MetricsRegistry
 from lizystudio.services._job_sinks import emit_effects
 from lizystudio.services._job_warnings import install_job_warning_hooks
 from lizystudio.services.jobs import JobStore
+from lizystudio.services.memory_guard import apply_memory_budget
 from lizystudio.services.workspace import WorkspaceState
 from lizystudio.ws.progress import ProgressBroadcaster, websocket_progress
 
@@ -155,7 +157,11 @@ def create_app() -> FastAPI:
 
     - ``LIZYSTUDIO_BACKEND`` — adapter name (default: ``"lizyml"``)
     - ``LIZYSTUDIO_JOBS_DIR`` — job storage directory (default: ``.lizystudio/jobs``)
+    - ``LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`` — training memory budget
+      (P-0118; default: 4, ``off`` for no check). Read here once; a value it
+      cannot take raises, and the server does not start.
     """
+    memory_budget_bytes = parse_memory_budget(os.environ.get(BUDGET_ENV))
     backend_name = os.environ.get("LIZYSTUDIO_BACKEND", "lizyml")
     jobs_dir = Path(os.environ.get("LIZYSTUDIO_JOBS_DIR", ".lizystudio/jobs"))
 
@@ -172,6 +178,7 @@ def create_app() -> FastAPI:
         # single-threaded; a job's capture only registers its thread.
         install_job_warning_hooks()
         adapter = get_adapter(backend_name)
+        apply_memory_budget(adapter, memory_budget_bytes, process="server")
         # Eagerly import the ML backend to avoid import-lock deadlocks
         # when concurrent API requests trigger lazy imports in threads.
         _warmup_adapter(adapter)
