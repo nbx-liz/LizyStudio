@@ -105,16 +105,23 @@ def test_the_summary_is_stored_past_the_cap(store: JobStore, job: Job) -> None:
     assert "60 of the 61 Tune trials" in job.warnings[-1]
 
 
-@pytest.mark.parametrize("ending", [PausedError, KeyboardInterrupt, ValueError])
+@pytest.mark.parametrize(
+    ("ending", "found"),
+    [
+        (PausedError, "1 of the 1 Tune trials"),
+        (KeyboardInterrupt, "before the run was interrupted: 1 (over the budget: 1)"),
+        (ValueError, "1 of the 1 Tune trials"),
+    ],
+)
 def test_a_run_that_ends_early_still_reports_and_keeps_its_error(
-    ending: type[BaseException], store: JobStore, job: Job
+    ending: type[BaseException], found: str, store: JobStore, job: Job
 ) -> None:
     collector = _collector(store, job)
     with pytest.raises(ending), tune_section(collector, _progress, budget=10):
         collector.record_log(_refusal())
         raise ending
     # The trial was stopped, though its progress frame never came.
-    assert "1 of the 1 Tune trials" in job.warnings[0]
+    assert found in job.warnings[0]
 
 
 @pytest.mark.parametrize("refusal_first", [False, True])
