@@ -106,6 +106,8 @@ export function useJobProgress({
     [jobId, onTerminal],
   );
   const releaseUnconfirmedCancel = useCallback(() => {
+    // The end may have been seen while the cancel was in flight.
+    if (terminalReportedRef.current === jobId) return;
     releasedCancelRef.current = jobId;
     onTerminal?.();
   }, [jobId, onTerminal]);

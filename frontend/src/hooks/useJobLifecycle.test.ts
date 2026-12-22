@@ -348,6 +348,54 @@ describe("useJobLifecycle", () => {
       },
     );
 
+    // Every order of the cancel response, the refetch and the WebSocket.
+    const orders = ["accepted", "lost"].flatMap((response) =>
+      ["running", "cancelled", "error"].flatMap((refetch) =>
+        ["before response", "during refetch", "after cancel", "never"].map(
+          (socket) => ({ response, refetch, socket }),
+        ),
+      ),
+    );
+    it.each(orders)(
+      "fires once for a cancelled job: response $response, refetch $refetch, WebSocket $socket",
+      async ({ response, refetch, socket }) => {
+        const { result, onTerminal } = await mountRunning();
+        const sendCancelled = () =>
+          socketMock.mock.calls[0][1].onError({
+            type: "error",
+            code: "JOB_CANCELLED",
+            message: "Job cancelled",
+          });
+        let onRefetch = socket === "during refetch" ? sendCancelled : undefined;
+        cancelMock.mockImplementationOnce(async () => {
+          if (socket === "before response") sendCancelled();
+          if (response === "lost") throw new Error("network error");
+        });
+        fetchMock.mockImplementation(async () => {
+          await Promise.resolve();
+          const send = onRefetch;
+          onRefetch = undefined;
+          send?.();
+          if (refetch === "error") throw new Error("network error");
+          return { job_id: "j1", status: refetch };
+        });
+
+        await act(async () => {
+          await result.current.cancel();
+        });
+        if (socket === "after cancel") act(sendCancelled);
+        fetchMock.mockResolvedValue({ job_id: "j1", status: "cancelled" });
+        await act(async () => {
+          await result.current.refetchJob();
+        });
+        await waitFor(() =>
+          expect(result.current.job?.status).toBe("cancelled"),
+        );
+
+        expect(onTerminal).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it("still reports the real end after a rejected cancel", async () => {
       const { result, onTerminal } = await mountRunning();
       cancelMock.mockRejectedValueOnce(new Error("500"));
