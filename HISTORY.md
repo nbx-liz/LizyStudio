@@ -6172,3 +6172,74 @@ job は、自分の `data_ref` が指すデータだけで学習する。違う�
 - 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
 - 2026-12-23 owner の判断（[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）: 保存済みの job で、bit が同じ別の数値を見分けられないことも受け入れる。基準 4 はこの限界つきで読む。動作は変えない。
 - **Implementation（2026-12-22）:** branch `fix/625-relaunch-data-identity` で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。
+
+### P-0126: server が終わったら、学習の子 process も終わらせる（Change Gate: 子 process の所有、Issue #621）
+
+- 2026-12-22 起票、同日 **Accepted**。
+- **Related:** P-0119（子は status を書かず、run generation つきの `outcome.json` だけを書く）、P-0099 v3-22a（起動時の後始末）
+
+Gate-category: concurrency-ownership
+
+#### Motivation
+
+#621 の 3 つの症状を、develop `8a978eb` で確かめた（subprocess mode、本物の server、CPU 1 thread の長い Fit）。
+
+| 症状 | 今 |
+|---|---|
+| server を止めても子が学習を続ける | **残っている。** 再起動のあとも、学習が終わるまで 30〜34 秒動いていた。SIGTERM でも SIGKILL でも同じ |
+| 再起動で `failed` にした job を、子が `completed` に書き戻す | P-0119 で直った。再起動後に子が終わっても `failed` のままだった |
+| 子がファイルを書く | **残っている。** 子が終わったあと、`failed` の job の directory に `model` と `outcome.json` があった |
+
+残った子は、次の job と CPU とメモリを取り合う。P-0118 の予算は 1 つの job のもので、残った子の分は数えない。
+
+#### Purpose
+
+学習の子 process は、それを起動した server より長く生きない。
+
+#### 設計
+
+1. **親:** `_supervise_child` は、子の標準入力を pipe にする（`stdin=subprocess.PIPE`）。書く側は supervisor だけが持ち、何も書かない。閉じるのは、子の終了を確かめたあとだけにする。supervisor の途中で例外が起きた場合は、閉じる前に子を止める（kill して待つ）。それでも終了を確かめられなければ、閉じて子を終わらせる。
+2. **子:** 軽い入口の module を足し、`python -m` の対象をそれに変える。起動の引数に `--exit-with-parent` があれば、pandas などの import より前に 2 つのことをする。まず、標準入力がすでに EOF かを待たずに確かめ、EOF ならすぐ終わる。次に、標準入力を読む daemon thread を始める。そのあとで今の `subprocess_runner` を呼ぶ。
+3. **EOF になったら、すぐ `os._exit` で終わる。** 先に log を書かない。log の lock や file I/O で止まると、終われなくなるためである。子の側には終了の理由は残らない。次の起動の後始末は、行を `failed` にしたことだけを log に書く。
+4. **なぜ効くか:** server の process がどう終わっても（正常終了、SIGTERM、SIGKILL、crash、`--reload`）、OS が pipe の書く側を閉じ、子の `read` が EOF になる。書く側を持つのは、子を起動した server の process だけである（`--reload` では、入れ替わる側の process）。Python の `Popen` は、exec のあとの子に書く側を渡さない。fork から exec までの間だけ、別の子が写しを持つ。
+5. **job の状態は変えない。** 次の起動の後始末は今と同じで、走っていた行は `failed`、終わっていない行に cancel の印があれば `cancelled` になる。いちばん新しい paused の行は残り、終わった行は変わらない。子が終わる直前に `outcome.json` を書いていても、後始末は使わない。
+6. **一時停止と cancel の手順は変えない。**
+
+試作の測定（Linux、`lightgbm.train` を呼ぶ子を 2 つ同時に、10 ms ごとに確認）: 親が終わってから両方の子が消えるまで、SIGTERM で約 0.01 秒、SIGKILL で約 0.03 秒だった。Studio の本物の runner では、まだ測っていない。
+
+#### 覆えない範囲
+
+- thread mode の学習は server の process の中で動くので、今も server とともに終わる。
+- 子が GIL を放さない処理の中にいる間は、その処理が終わるまで待つ。
+- interpreter の起動から最初の確認までは、子が残る。その後の EOF は、見張りの thread が動いた時点で効く。どちらの間も EOF は失われない。
+- 子が作った孫の process（`n_jobs` など）は、対象にしない。
+- 強制終了と同じく、書きかけのファイル（進捗、log、plot、`model` の directory、一時ファイル）が残りうる。`outcome.json`、checkpoint、その sidecar は一時ファイルからの置き換えなので、1 つずつは壊れない。ただし checkpoint と sidecar が別の回の保存になることと、retune の複写が途中で終わることはある。
+- `/resume` で続けられるのは、続きの状態を持ち、版の合う checkpoint がすでに保存されていた場合だけである（今と同じ）。
+- Windows では測っていない。CI にも Windows はない。
+
+#### Alternatives
+
+- **server の終了処理で子を止める（Issue の案）:** SIGKILL と crash では動かない。子の一覧も新しく要る。
+- **`prctl(PR_SET_PDEATHSIG)`:** Linux だけで使える。親の process ではなく、子を起動した thread の終わりで発火する。
+- **子が親の pid を定期的に見る:** 効くが、間隔の分だけ遅れ、Windows では親が消えても pid が変わらない。
+- **boot nonce で書き込みを拒む（Issue の案）:** status の書き戻しは P-0119 の run generation で防いだ。子が続くことは防げない。
+
+#### Compatibility
+
+- API、共通型、保存の形式、`BackendAdapter`: 変更なし。
+- 動作の変化: server を止めると、学習中の job は必ず止まる。今までも結果は捨てられていた（再起動後は `failed`）。
+
+#### Acceptance Criteria
+
+1. [ ] **server の終了:** subprocess mode を強制した本物の server で、子が学習中の決まった点で止まっていることを確かめてから、server だけに SIGTERM、SIGKILL を送る。同じ子が、server の終了から 5 秒以内に消える。Fit、Tune、retune、resume、unpause で確かめる。見張りを無効にすると、この test は失敗する。
+2. [ ] **起動中の終了:** 同じ子を、重い import の前と途中の決まった点で止め、server を終わらせる。止めを外すと、子は 5 秒以内に、学習を始めずに消える。
+3. [ ] **再起動のあと:** 走っていた job は `failed` になる。server が落ちた時点で `running` で cancel の印があったことを確かめた job は `cancelled` になる。paused の job は残る。元の子が server の終了から 5 秒以内に消え、後始末の書き込みのあと、job の directory の中身（`model.pkl` と `optuna.db` を含む）が変わらない。
+4. [ ] **server が動いている間:** Fit、Tune、retune は `completed` になる。pause で子が消え、unpause は同じ job と study を新しい子で続ける。cancel は `cancelled` になり、子が残らない。成功、失敗、cancel、supervisor の例外のどれでも、子が残らず、pipe の fd も残らない。成功と pause では、子の exit code が 0 である（親が早く閉じて子を終わらせていない）。
+5. [ ] **子どうし:** 1 つの process から、本番の起動の経路で 2 つの子を同時に動かす。どちらの子も、自分と相手のどちらの pipe の書く側も持っていない（Linux の `/proc/<pid>/fd` で確かめる）。
+6. [ ] **印の有無:** 書く側がすでに閉じた pipe を標準入力にして入口を起動する。`--exit-with-parent` がなければ学習を終えて outcome を書き、あれば学習を始める前に終わる。
+7. [ ] **続行:** 続きを持つ checkpoint が保存されたあと、Tune の子が動いている間（自動 Fit の途中など）に server を終わらせる。再起動後の `/resume` の job が `completed` になり、前の試行を残したまま試行が増える。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
