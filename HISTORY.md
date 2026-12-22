@@ -5925,3 +5925,162 @@ guard を変えないので、skip / select などの条件は足さない。`Fi
   - **1 つの PR:** 本案と #734 の最小の変更（`e527b65` / `0470900`、preset の読み込みと undo / redo の `tuning: null`）は 1 つの PR で入れ、squash merge する。release の tag は、develop から main への release merge からだけ切る。縮めた P-0122 の Decision を、本案の Decision と同じ時に記録する。
   - **#783 が先:** #783（`c6320a1`）を先に merge する。本案の実装はその上に rebase する（同じ遅れて走る検証、`handleImport`、funnel の hold を触るため）。#783 は PR #801 で develop `ec71b15` に merge 済み。
 - **Implementation（2026-11-29）:** PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0122 と 1 つの PR として実装した。develop `ba2cf1d`（#783 の `ec71b15` を含む）の上で行った。上の決定は変えない。
+
+
+### P-0118: 学習のメモリの見積もりが予算を超える Fit と、Tune の試行を、学習の前に止める（Change Gate: 任意の capability Protocol・API が受け付ける設定、Issue #729）
+
+- **Date:** 2026-12-22 起票、同日採択。2026-11-20 の草案（未採択、2 回の critique のあと上流待ち）を、lizyml 0.24 の公開 API を前提に書き直した。
+- **Issue:** #729
+- **Related:** `backends/base.py`、`backends/lizyml/lifecycle_mixin.py`（`fit` / `tune`）、`services/training.py`、`services/training_retune.py`、`api/workspace.py`（`/fit`）、P-0117 D4、P-0121、nbx-liz/LizyML#423（H-0150）
+
+Gate-category: state-machine
+
+状態の種類と、遷移を行う primitive（P-0119）は変えない。変わるのは遷移の条件である。予算を超える Fit は `pending` の行を作る前に拒否され、予算を超える自動 Fit は `running` の job を `failed` にする（P-0117 D3 と同じ分類）。unpause、retune、resume の受け付けの条件は変えない。
+
+#### Motivation
+
+LightGBM のメモリは、設定された葉の数、round 数、class 数、同時に保持する booster の数に比例して増える。`auto_num_leaves` が true（Studio の既定）のとき、葉の数は `max_depth` から導かれ、最大 131072 になる。
+
+lizyml 0.24 の `Model.estimate_memory()` による、既定の Fit の設定の見積もり（二値分類、300 行、5 列）:
+
+| Max Depth | 葉の数 | 見積もり |
+|---|---|---|
+| 13 | 8192 | 5.68 GiB |
+| 16 | 65536 | 45.42 GiB |
+| 17、30、-1 | 131072 | 90.84 GiB |
+
+いま Studio は、これらをどれも受け付ける。#729 では、深さ 17 以上の Fit が 11.8 GB に達して SIGKILL された。thread mode では server の process ごと落ちうる。
+
+#### Purpose
+
+予算を超える学習を、LightGBM がメモリを確保する前に、原因の項目を名指しした理由つきで止める。根本の原因（LightGBM が設定された葉の数だけ確保すること）は Studio では直せないので、これは結果を止める対策である。
+
+#### 決まっていること（owner、2026-11-20）
+
+- 基準は葉の数ではなく、lizyml の見積もりが予算を超えるかどうかとする。
+- 予算の既定は 4 GiB で、環境変数で変えられる。
+- lizyml の見積もりの入力を Studio で組み立て直さない。公開 API を呼ぶ。
+- 見積もりは任意の capability Protocol とし、`BackendCore` には足さない。
+
+#### 測って分かったこと（lizyml 0.24.0、Studio の既定の設定）
+
+| task | class | 行 × 列 | Fit | Tune の探索範囲の最大 | Tune の見積もりの時間 |
+|---|---|---|---|---|---|
+| binary | 2 | 2,000 × 20 | 0.03 GiB | 0.46 GiB | 0.03 秒 |
+| binary | 2 | 100,000 × 200 | 0.07 GiB | 1.16 GiB | 10.7 秒 |
+| regression | — | 2,000 × 20 | 0.03 GiB | 0.46 GiB | 0.03 秒 |
+| multiclass | 4 | 2,000 × 20 | 0.09 GiB | 1.60 GiB | 0.04 秒 |
+| multiclass | 10 | 2,000 × 20 | 0.22 GiB | 3.89 GiB | 0.04 秒 |
+| multiclass | 30 | 3,000 × 20 | 0.65 GiB | 11.52 GiB | 0.05 秒 |
+
+1. **既定の Tune の見積もりは、上の 6 行すべてで `incomplete` だった。** 未解決の次元はどれも `min_data_in_bin_ratio` だけである。lizyml の `memory_role` がこの名前を知らないためで、似た `min_data_in_leaf_ratio` は登録されている。漏れかどうかは上流に確かめる。`incomplete` を拒否すると、既定の Tune をすべて拒否する。
+2. **30 class の既定の Tune には、11.52 GiB の候補点がある。** 予算を超える候補が 1 つでもあれば拒否する方針なら、この Tune は始められない。sampler がその点を選ぶことは示さない。
+3. **`Model.tune(memory_budget_bytes=)` は、予算を超える試行だけを学習の前に止める。** lizyml を直接呼んだ確認では、4 fold、深さ 3〜9 で、深さ 6 の Fit の見積もりを予算とみなし、その 4/5 を `memory_budget_bytes` に渡した。6 試行のうち、深さ 8 の試行だけが FAIL になった。`lightgbm.train` に渡った葉の数は 8、16、32 だけだった。全試行が超えると `TUNING_FAILED` になり、context の `memory_refused_this_call` に件数が入る。
+4. **自動 Fit は試行より booster が 1 つ多い**（5 fold なら 6 と 5）。試行が予算内でも、その best params の自動 Fit は予算を超えうる。
+5. **fold の数は公開 API から取れる。** `Model.estimate_memory().n_boosters` は外側の fold の数 + 1 である（4 fold で 5、`group_kfold` の 3 fold で 4、checkpoint と同じ形で保存して読み直した model でも 5）。同じ設定の Tune の見積もりは、4 fold で 4、3 fold で 3 だった。
+6. **GPU に届きうる round は、予算つきでは書き込みの前に拒否される**（reason は `memory_budget_device_not_cpu`）。`device_type: cpu` を明示した場合は動く。
+
+#### 設計
+
+##### 1. 予算
+
+- 環境変数 `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`。0.1 以上 1,000,000 以下の数、または `off` を受け付ける。未設定なら 4 とする。bytes は `floor(値 × 2^30)` で、この範囲なら lizyml の上限（2^63 - 1）を超えず、fold の数で絞っても 1 byte 以上になる。
+- ほかの値では server を起動しない。値は起動時に 1 度だけ読む。subprocess の子は、親が決めた bytes を起動の引数で受け取り、環境変数を読み直さない。
+- `off` は検査をすべて切る。GPU で学習する人と、メモリの多い環境のための明示の出口である。
+- 任意の capability Protocol `BackendMemoryGuard` を足す。adapter に予算を渡す入口と、`estimate_fit_memory(config, dataframe)` を持つ。持たない backend は今までどおり動く。
+- `BackendAdapter.tune` と `fit` の signature は変えない。adapter が渡された予算を使う。
+
+##### 2. Fit: job を作る前に拒否する
+
+- `POST /fit` は、既存の検証のあと、`create_and_reserve` の前に見積もる。予算を超えたら（等しい場合は通す）422 `VALIDATION_ERROR` で、`path` は次に直す候補を指す。
+  - `cause == "derived"`: `model.params.max_depth`（message は Max Depth を名指しする）
+  - `cause == "explicit"`: `model.params.num_leaves`
+  - `cause == "default"`: `model.params.n_estimators`
+- message は見積もりと予算を GiB で述べ、環境変数の名前を示す。
+- **この確認は早く知らせるためのもので、保証は設計 4 が持つ。** 見積もりの途中で config やデータが変わった場合、reset された場合の扱いは今の検証と同じで、新しい排他は足さない。すり抜けた Fit は、学習の直前に設計 4 が止める。
+- `body.config` は、今と同じく検証を通った時点で workspace に入る。予算で拒否されても残る。利用者はその設定を直して再実行できる。
+- `PUT /config` では見積もらない。編集の途中の設定を保存できるようにするためである（P-0108 の探索範囲の検査と同じ）。
+- 見積もりが例外になった場合も、理由つきの error で拒否し、job は作らない。
+
+##### 3. Tune: 予算を超える試行だけを止める
+
+- adapter の `tune` は、lizyml の `Model.tune` を呼ぶたびに `memory_budget_bytes = floor(予算 × n ÷ (n + 1))` を渡す。`n` は `Model.estimate_memory().n_boosters - 1` とする（Studio で config から数えない）。この見積もりが失敗したら、予算なしで続けず、job を理由つきで `failed` にする。
+- 見積もりは「histogram の分 H + booster の数 × 木の分 T」である。試行の `H + nT` が絞った値以下なら、同じデータと設定の Fit の `H + (n + 1)T` は予算以下になる。試行の booster の数が `n` であることは lizyml の約束で（`estimate_tune_memory` の docstring と、測定 5）、contract test で守る。崩れても、設計 4 が予算を超える Fit を止める。代わりに、試行の上限は予算より低くなる（5 fold なら 4 GiB の 5/6 で 3.33 GiB）。
+- 経路ごとの扱い:
+
+| 経路 | lizyml の呼び出し | 予算 |
+|---|---|---|
+| `/tune` の 1 round 目と 2 round 目以降 | `Model.tune`（2 round 目以降は `resume=True`） | 毎回渡す |
+| retune、resume（子の job） | checkpoint を読み、`resume=True` で 1 round | 渡す |
+| unpause（study がまだない、途中の round、残りの round） | `resume=True`。`optuna.db` がなければ 1 round 目から | 毎回渡す |
+| unpause（全 round が終わっている） | `restore_tuning`。試行は走らない | 試行がないので渡さない。自動 Fit は設計 4 が確かめる |
+
+- 途中で広がった範囲と、study に記録された範囲の試行も、同じ仕組みで止まる。開始前に新しい見積もりはしない。今ある開始前の検査（checkpoint の版、unpause の系譜、`require_relaunchable_config`）と、途中の round に記録された試行数と拡張の設定は変えない。
+- **飛ばした試行の知らせ:** lizyml は止めた試行を INFO の event（`event='tune.trial.memory_refused'`、理由は `over_budget` / `assessment_failed` / `device_not_cpu`）で出す。P-0117 D4 の収集に、この event を logger 名と template の完全一致で足す。Tune の区間が終わるとき（完了、失敗、一時停止のどれでも）、その区間の件数を理由ごとに job の警告 1 件にまとめる。unpause の後は新しい区間として数え直す。普通の FAIL と、前の区間の試行は数えない。thread と subprocess の両方で、この logger の INFO を有効にする。
+- **完了した試行がない round:** adapter は `TUNING_FAILED` の context の `memory_refused_this_call` が 1 以上なら、「N 試行のうち M 件をメモリの予算のために止めた」と、予算、下げるべき項目（Max Depth、Num Leaves、n_estimators）を message に入れる。ほかの理由の FAIL が混ざる場合は、最初の試行の error も今と同じく残す。
+
+##### 4. 学習の直前の確認
+
+adapter の `fit` は、学習に使う model と `params` で同じ見積もりを確かめる。超えていれば、また見積もり自体が失敗すれば、学習の前に理由つきの例外を上げる。実際に学習するデータを読み込んだあとの確認なので、子の process が読み直したデータでも効く。job は既存の経路で `failed` になり、slot は解放される。自動 Fit は元の config に best params を重ねて model を作り直すので（`_training_core.py` の `_prepare_autofit_config`）、設計 3 だけでは保証できない。違う予算で走った study を restore した場合も、ここで止まる。
+
+このとき Tune の結果は job に残らない。今の自動 Fit の失敗と同じである。checkpoint は残る。
+
+##### 5. GPU と、覆えない範囲
+
+- **GPU:** 見積もりは CPU のものである。GPU に届きうる Tune の round は、試行を走らせる場合、予算を切らない限り最初の試行の前に `failed` になる。message は、GPU では予算を確かめられないことと、`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB=off` で検査を切れることを示す。予算なしの自動の再実行はしない。CPU と GPU を混ぜた探索範囲で、CPU の重い試行を通してしまうためである。GPU の Fit には CPU の見積もりをそのまま当てる。Studio の画面に `device_type` の項目はなく、`model.params` などに直接書いた場合だけが該当する。
+- **見積もりに入らない分:** データ自体、isotonic の較正、process の基礎のメモリ。予算内の job が OOM にならない保証ではない。
+
+#### Alternatives
+
+- **探索範囲の最大で Tune の job ごと拒否する（退けた）:** 開始前に分かる。しかし、予算を超える候補が 1 つでもあれば拒否するので、30 class の既定の Tune を始められない。`incomplete` の扱いを別に決める必要があり、2 round 目以降は round ごとに見積もり直さないと覆えない。
+- **葉の数の上限:** 深さ 13 は 16384 葉の上限の内側だが、6.1 GB を使った。owner が退けた。
+- **画面だけで Max Depth を制限する:** API を直接呼ぶ利用者と、保存済みの設定を止めない。
+- **空きメモリから予算を自動で決める:** 同じ job が時によって通ったり拒否されたりする。
+
+#### Compatibility
+
+- **API:** 応答の形は変わらない。見積もりが予算を超える Fit は 422 になる（意図した変化）。
+- **Tune:** 予算を超える試行は FAIL になる。FAIL の試行は今もありうる状態である。`device_type` に GPU を書いた Tune は、`off` を指定しない限り失敗するようになる。
+- **Protocol:** 任意の capability の追加だけで、既存の backend は変更なしで動く。
+- **保存形式:** 変更なし。予算は study にも job にも保存しない。
+
+Firing rate: unmeasurable before implementation (182 of the 189 local stored jobs no longer have their data file, and the estimate needs the data for feature bins and class counts, so no replay covers the population; measurable when the server log records every decision at the four points below, passes included)
+
+発火を数える判定点は 4 つで、分母はそれぞれの判定の回数である: (a) `/fit` の要求、(b) worker の Fit（自動 Fit を含む）、(c) Tune の round の受け付け、(d) 試行。どれも「予算超え」と「確かめられない」を分けて数える。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 1. backend が capability を持つ（`LIZYSTUDIO_BACKEND` で選ぶ） | yes | not measured: the capability is new; the one shipped backend (lizyml) will declare it | V, W: deferred: no backend declares it before this change; acceptance item 8 | 学習の開始。`safe`: 読み込めない backend では server が起動しない。capability のない backend には、今も検査がなく、失う保護はない |
+| 2. 予算が有効（`off` でない正しい値） | yes | not measured: the variable does not exist before this change, so every machine takes the default | V, W: deferred: the variable is new; acceptance item 8 | 学習の開始。`safe`: 読めない値、形式の誤り、範囲の外では server が起動しない。未設定は誤りではなく、既定の 4 GiB で検査する |
+| 3. (a)(b) Fit の見積もりが取れる | no | measured separately: 6/6 of the stored Fit jobs whose data still exists, by the public estimate on 0.24.0 | — | — |
+| 4. (a)(b) Fit の見積もりが予算を超える | no | measured separately: 0/6 of the same jobs (largest 0.022 GiB) | — | — |
+| 5. (c) round が試行を走らせる | no | not measured: the replay did not read round plans | — | — |
+| 6. (c) round が CPU だけに届く | no | not measured: the replay did not judge the device | — | — |
+| 7. (d) 試行の見積もりが取れ、絞った予算を超える | no | not measured: the one stored Tune job with data gives an `incomplete` candidate maximum (0.384 GiB), which bounds nothing | — | — |
+
+データや study が読めない、壊れている場合は、今と同じく job が始まる前か学習の前に失敗する。見積もれない場合と、GPU に届きうる round は、学習を通さずに拒否する。手元の job は小さなデータの E2E が中心である。発火しうる入力があることは、上の 2 つの表の値で示した。
+
+#### Acceptance Criteria
+
+1. [ ] **Fit の拒否:** `auto_num_leaves` on で、深さ `-1`、13、16、17、30 はすべて 422 になる。`path` は `model.params.max_depth`、message は Max Depth、見積もり、予算、環境変数の名前を含む。job の行は作られず、slot は取られず、`lightgbm.train` は呼ばれない。`auto_num_leaves` off で葉の数が既定なら、同じ深さを受け付ける。予算を `off` にすると、拒否した設定をそのまま受け付ける。大きな `num_leaves` を明示すると `model.params.num_leaves`、既定の葉の数で round 数だけが大きいと `model.params.n_estimators` を指す。
+2. [ ] **境界:** 予算と等しい見積もりは受け付け、1 byte 超えると拒否する。Fit と試行の両方で確かめる。
+3. [ ] **見積もれない場合:** `/fit` では理由つきで拒否し、job を作らない。worker の Fit と、Tune の fold の数を取る見積もりでは、job が理由つきで `failed` になり、slot が解放される。どれも学習は 0 回である。
+4. [ ] **すり抜けた Fit:** `/fit` の確認の後にデータを重いものに差し替えても、worker が学習の前に止める。同じ設定の `PUT /config` は保存でき、見積もりは呼ばれない。
+5. [ ] **Tune:** 試行の点を固定し、重い試行だけが学習されず、軽い試行は学習される。job は完了し、警告が止めた件数と一致する。理由の違う 2 件、2 つの round、一時停止と unpause をまたぐ場合を含め、普通の FAIL と前の区間の試行は数えない。thread と subprocess の両方で確かめる。
+6. [ ] **完了した試行がない場合:** 全試行を止めたときは、学習は 0 回で、job は `TUNING_FAILED` で `failed` になり、message の件数が実際の FAIL の数と一致する。ほかの理由の FAIL が混ざるときは、件数を分けて述べる。
+7. [ ] **経路ごとの予算:** 設計 3 の表の各行で、`Model.tune` の呼び出しの回数が今と同じで、渡る値が `floor(予算 × n ÷ (n + 1))` と一致する。`n_splits` を持つ分割と、持たない `blocked_group_kfold` の両方で確かめる。restore では `Model.tune` が呼ばれない。
+8. [ ] **予算の設定:** 未設定、正しい値、`off`、境界の値を、bytes で確かめる。文字、0、負、小さすぎる値、大きすぎる値、`nan`、`inf` では起動しない。子の process が同じ bytes を使う。V と W のそれぞれで、起動した server と子の両方が使った値を 1 度記録する。
+9. [ ] **自動 Fit と worker 側の Fit:** 最後の config が予算を超える場合、学習の前に `failed` になり、slot が解放される。`/tune`、retune の子、試行を走らせる unpause、restore した unpause（違う予算で走った study）、直接の Fit を、thread と subprocess のそれぞれで確かめる。
+10. [ ] **既定の設定:** binary、regression、4 class、30 class の既定の Tune が、予算つきの worker で少なくとも 1 試行を学習する。要求の中で探索範囲の見積もりは呼ばれない。retune、resume、unpause の今の検査は変わらない。
+11. [ ] **capability のない backend** は、今までどおり Fit と Tune を実行できる。
+12. [ ] **device:** GPU を固定した Tune と、CPU と GPU を混ぜた Tune は、GPU では予算を確かめられないことと `off` を述べて失敗する。試行は 0 件、予算なしの呼び出しは 0 回である。`device_type: cpu` では重い試行だけが止まる。`off` では予算を渡さない。
+
+#### 上流への依頼
+
+nbx-liz/LizyML#475（`memory_role` に `min_data_in_bin_ratio` を足す）。この Proposal は、その修正を待たない。
+
+#### Decision
+
+- 2026-12-22 **Accepted**（owner、[#729 comment 7936610515](https://github.com/nbx-liz/LizyStudio/issues/729#issuecomment-7936610515)）。Codex critique: 2 round（`ls-p0118-critique-0-24-20261222T033820Z-01ac57d9`）、どちらも CHANGES_REQUESTED。採択した版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+  - **Tune は job ごと拒否せず、予算を超える試行だけを止める。** 全試行が重すぎる場合に job が始まってから失敗すること、試行の上限が自動 Fit のために予算より低くなることを受け入れる。
+  - これは 2026-11-20 の決定のうち、Tune の job ごとの拒否、retune / resume / unpause の開始前の見積もり、unpause での記録済みの範囲の確認を置き換える。
