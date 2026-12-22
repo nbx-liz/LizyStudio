@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { cancelJob } from "@/api/jobs";
 import { queryKeys } from "@/api/queryKeys";
 import { useJob } from "./useJob";
-import { useJobProgress } from "./useJobProgress";
+import { isTerminalStatus, useJobProgress } from "./useJobProgress";
 
 export interface UseJobLifecycleParams {
   jobId: string | null;
@@ -33,13 +33,14 @@ export function useJobLifecycle({
 }: UseJobLifecycleParams) {
   const queryClient = useQueryClient();
   const { data: job, refetch: refetchJob } = useJob(jobId);
-  const { progress, foldLog, liveWarnings, clearProgress } = useJobProgress({
-    jobId,
-    job,
-    onTerminal,
-    trackFoldLog,
-    onWsError,
-  });
+  const { progress, foldLog, liveWarnings, clearProgress, reportTerminal } =
+    useJobProgress({
+      jobId,
+      job,
+      onTerminal,
+      trackFoldLog,
+      onWsError,
+    });
 
   // Issue #238: ``useQueryClient`` returns the same underlying client
   // across renders but the hook's return value itself is not reference-
@@ -56,23 +57,35 @@ export function useJobLifecycle({
   // Issue #238: deps list only stable references. ``queryClientRef``
   // is a ref (stable by definition); ``clearProgress`` is memoised in
   // useJobProgress; ``refetchJob`` is stable via useQuery.
+  //
+  // Issue #616: a cancel that ends the job goes through ``reportTerminal``,
+  // so the status change seen by useJobProgress does not report it again.
+  // After a rejected cancel the job may still be running: the parent is
+  // released through the raw ``onTerminal``, and the job's own end is
+  // still reported later.
   const cancel = useCallback(async () => {
     if (!jobId) return;
+    let accepted = false;
     try {
       await cancelJob(jobId);
+      accepted = true;
       toast.info("Job cancelled");
     } catch {
       toast.error("Failed to cancel job");
     } finally {
       clearProgress();
-      await refetchJob();
+      const { data: latest } = await refetchJob();
       queryClientRef.current.invalidateQueries({
         queryKey: queryKeys.job(jobId),
       });
       queryClientRef.current.invalidateQueries({ queryKey: queryKeys.jobs() });
-      onTerminal?.();
+      if (accepted || isTerminalStatus(latest?.status)) {
+        reportTerminal();
+      } else {
+        onTerminal?.();
+      }
     }
-  }, [jobId, refetchJob, onTerminal, clearProgress]);
+  }, [jobId, refetchJob, onTerminal, clearProgress, reportTerminal]);
 
   return {
     job,
