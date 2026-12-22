@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { ApiError } from "@/api/client";
 import { isWorkspaceLocked } from "@/api/errors";
+import type { ConfigUpdateResponse } from "@/api/types";
 import { updateConfig } from "@/api/workspace";
 
 /**
@@ -83,7 +90,12 @@ export type WriteOp =
     };
 
 export type WriteResult =
-  | { ok: true; saved: ConfigSnapshot }
+  /**
+   * P-0124: `saved` is the PUT's 2xx answer, whose `config` is the stored
+   * view. Read it with `answeredConfig` / `readWriteAnswer`
+   * (`configWriteAnswer.ts`), which refuse a malformed answer.
+   */
+  | { ok: true; saved: ConfigUpdateResponse }
   | {
       ok: false;
       error: "aborted" | "rejected" | "locked" | "network";
@@ -107,6 +119,11 @@ function setNestedImmutable(
   if (Array.isArray(base)) {
     const result = [...base];
     const index = Number(head);
+    // Mirror setNestedValue: a non-integer index is ignored, not
+    // written as a `NaN` property.
+    if (head.trim() === "" || !Number.isInteger(index) || index < 0) {
+      return base;
+    }
     result[index] =
       rest.length === 0
         ? value
@@ -275,7 +292,7 @@ interface UseConfigWriteFunnelOptions {
    * server-side saved snapshot. Optional so unit tests can observe
    * terminal state without coupling to TanStack Query.
    */
-  onWriteCommitted?: (saved: ConfigSnapshot) => void;
+  onWriteCommitted?: (saved: ConfigUpdateResponse) => void;
   /**
    * Network call. Defaulted to `updateConfig` from `@/api/workspace`,
    * but injectable so unit tests can stub it without `vi.mock`.
@@ -299,6 +316,28 @@ export interface ConfigWriteFunnel {
    * funnel always provides it.
    */
   subscribe?: (listener: () => void) => () => void;
+  /**
+   * Issue #783: mark a write as imminent before it is queued. A target
+   * change fetches columns and defaults before it enqueues its replace;
+   * the funnel is idle then, yet a preset load or undo started in that
+   * window is overwritten by the replace. While any hold is open
+   * `isHeld()` is true and `subscribe` listeners run on the change. The
+   * returned release is idempotent. A hold is not a flush: `isFlushing()`
+   * is unchanged. Optional so hand-written test stubs need not implement
+   * it; the real funnel always provides it.
+   */
+  holdPending?: () => () => void;
+  /** True while at least one `holdPending` hold is open. */
+  isHeld?: () => boolean;
+  /**
+   * Issue #783: the funnel instance's lifetime. The signal is the same
+   * object across renders (unlike the funnel object itself, which is
+   * rebuilt whenever its callbacks change) and aborts when the owner of the
+   * funnel (the Workspace) unmounts. A writer whose work spans several
+   * awaits, such as a target pick, ties itself to this instead of to the
+   * lifetime of its own panel, which a mobile tab switch unmounts.
+   */
+  lifetime?: () => AbortSignal;
 }
 
 export function useConfigWriteFunnel(
@@ -341,7 +380,7 @@ export function useConfigWriteFunnel(
     const body = materializeOp(entry.op, getCachedConfig());
     let result: WriteResult;
     try {
-      const saved = (await putConfig(body)) as ConfigSnapshot;
+      const saved = (await putConfig(body)) as ConfigUpdateResponse;
       onWriteCommitted?.(saved);
       result = { ok: true, saved };
     } catch (err) {
@@ -376,8 +415,16 @@ export function useConfigWriteFunnel(
     notifyPending();
   }, [flushOne, notifyPending]);
 
+  // Issue #783: set by the unmount cleanup. A write enqueued after the
+  // funnel was torn down (a pick that outlived its Workspace) is refused
+  // without a network call, so it cannot land on a re-entered Workspace.
+  const disposedRef = useRef(false);
+
   const enqueueWrite = useCallback(
     (op: WriteOp): Promise<WriteResult> => {
+      if (disposedRef.current) {
+        return Promise.resolve({ ok: false, error: "aborted" });
+      }
       // Same-reason coalescing collapses into the queue's tail entry
       // when its reason matches `op.reason`. Cross-reason ops are
       // appended so target-select / cv-change / config-form-edit
@@ -422,6 +469,20 @@ export function useConfigWriteFunnel(
     [],
   );
 
+  const holdsRef = useRef(0);
+  const isHeld = useCallback(() => holdsRef.current > 0, []);
+  const holdPending = useCallback(() => {
+    holdsRef.current += 1;
+    notifyPending();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      holdsRef.current -= 1;
+      notifyPending();
+    };
+  }, [notifyPending]);
+
   const subscribe = useCallback((listener: () => void) => {
     listenersRef.current.add(listener);
     return () => {
@@ -441,6 +502,29 @@ export function useConfigWriteFunnel(
     };
   }, []);
 
+  // Issue #783: the instance lifetime. Created lazily; StrictMode's
+  // mount / cleanup / mount replays the effect, so a controller aborted by
+  // the simulated unmount is replaced on the next mount.
+  const lifetimeRef = useRef<AbortController | null>(null);
+  const lifetime = useCallback((): AbortSignal => {
+    if (lifetimeRef.current === null) {
+      lifetimeRef.current = new AbortController();
+    }
+    return lifetimeRef.current.signal;
+  }, []);
+  // A layout effect, so a StrictMode remount resets the flag before any
+  // passive effect of a descendant replays and enqueues a write.
+  useLayoutEffect(() => {
+    disposedRef.current = false;
+    if (lifetimeRef.current?.signal.aborted) {
+      lifetimeRef.current = new AbortController();
+    }
+    return () => {
+      disposedRef.current = true;
+      lifetimeRef.current?.abort();
+    };
+  }, []);
+
   // P-0092 Q-1 Phase 5: stabilise the public API object reference
   // so consumers that pull the funnel via context can put it in
   // useEffect dependencies (e.g. `useConfigSync`) without firing
@@ -453,7 +537,10 @@ export function useConfigWriteFunnel(
       enqueueWrite,
       isFlushing,
       subscribe,
+      holdPending,
+      isHeld,
+      lifetime,
     }),
-    [enqueueWrite, isFlushing, subscribe],
+    [enqueueWrite, isFlushing, subscribe, holdPending, isHeld, lifetime],
   );
 }

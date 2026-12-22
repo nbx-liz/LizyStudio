@@ -20,6 +20,7 @@ import {
   validationProblem,
   workspaceLockedProblem,
 } from "@/test/problemDetails";
+import { renderWithRealFunnel } from "@/test/realFunnelHarness";
 import { useModelPanelData } from "./useModelPanelData";
 
 // All API calls are mocked — we only need to prove the hook wires them
@@ -38,9 +39,13 @@ vi.mock("@/api/workspace", () => ({
   // PUT /config returns { config, validation_errors } per
   // ConfigUpdateResponse on a 200, and throws a 422 ApiError when it
   // refuses the body (P-0110). Default mock simulates a successful save.
-  updateConfig: vi
-    .fn()
-    .mockResolvedValue({ config: {}, validation_errors: [] }),
+  // P-0124: `config` is the stored view, which the hook caches; the
+  // default stands for a server whose view equals the body. Tests of the
+  // answer-is-the-view rule stub an answer that differs from the body.
+  updateConfig: vi.fn(async (body: Record<string, unknown>) => ({
+    config: body,
+    validation_errors: [],
+  })),
   uploadConfig: vi.fn().mockResolvedValue({ validation_errors: [] }),
   validateConfig: vi.fn().mockResolvedValue({ errors: [] }),
 }));
@@ -52,6 +57,11 @@ import {
   uploadConfig,
   validateConfig,
 } from "@/api/workspace";
+
+// P-0124: a successful PUT whose stored view equals the body.
+async function echoAnswer(body: Record<string, unknown>) {
+  return { config: body, validation_errors: [] };
+}
 
 function makeWrapper() {
   const queryClient = new QueryClient({
@@ -500,11 +510,11 @@ describe("useModelPanelData", () => {
 
     it("does not push rejected config onto history (undo would otherwise re-apply it)", async () => {
       vi.mocked(updateConfig)
-        .mockResolvedValueOnce({ config: {}, validation_errors: [] })
+        .mockImplementationOnce(echoAnswer)
         .mockRejectedValueOnce(
           validationProblem([{ path: "data", message: "Field required" }]),
         )
-        .mockResolvedValueOnce({ config: {}, validation_errors: [] });
+        .mockImplementationOnce(echoAnswer);
 
       const { wrapper } = makeWrapper();
       const { result } = renderHook(
@@ -768,6 +778,185 @@ describe("useModelPanelData", () => {
   });
 
   // -------------------------------------------------------------------------
+  // Issue #783 case 4: a refused import must not be overwritten by an older
+  // debounced / in-flight validation of a previous edit.
+  // -------------------------------------------------------------------------
+  describe("a refused import outranks an older validation (Issue #783)", () => {
+    const REFUSAL = [{ path: "calibration.method", message: "bad method" }];
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("cancels the pending debounced validation", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(uploadConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(
+        () => useModelPanelData({ hasData: true, running: false }),
+        { wrapper },
+      );
+      await waitFor(() => expect(result.current.config).toBeDefined());
+
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "LGBM" } });
+      });
+      await act(async () => {
+        await result.current.handleImport(new File(["x"], "c.yaml"));
+      });
+      expect(result.current.errors).toEqual([asServedEntry(REFUSAL[0])]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      // The older edit's validation never ran and the refusal still stands.
+      expect(validateConfig).toHaveBeenCalledTimes(0);
+      expect(result.current.errors).toEqual([asServedEntry(REFUSAL[0])]);
+      expect(result.current.fitEnabled).toBe(false);
+    });
+
+    it("ignores a validation that was already in flight when the refusal landed", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let respond: (r: { valid: boolean; errors: [] }) => void = () => {};
+      vi.mocked(validateConfig).mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+      vi.mocked(uploadConfig).mockRejectedValueOnce(validationProblem(REFUSAL));
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(
+        () => useModelPanelData({ hasData: true, running: false }),
+        { wrapper },
+      );
+      await waitFor(() => expect(result.current.config).toBeDefined());
+
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "LGBM" } });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await result.current.handleImport(new File(["x"], "c.yaml"));
+      });
+      expect(result.current.errors).toEqual([asServedEntry(REFUSAL[0])]);
+
+      await act(async () => {
+        respond({ valid: true, errors: [] });
+        await Promise.resolve();
+      });
+      expect(result.current.errors).toEqual([asServedEntry(REFUSAL[0])]);
+      expect(result.current.fitEnabled).toBe(false);
+    });
+
+    it("still applies a validation that no refusal outranked", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(validateConfig).mockResolvedValueOnce({
+        errors: [{ path: "model", message: "late", severity: "error" }],
+      } as never);
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(
+        () => useModelPanelData({ hasData: true, running: false }),
+        { wrapper },
+      );
+      await waitFor(() => expect(result.current.config).toBeDefined());
+      await act(async () => {
+        await result.current.handleConfigChange({ model: { name: "LGBM" } });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(validateConfig).toHaveBeenCalledTimes(1);
+      expect(result.current.errors).toHaveLength(1);
+    });
+  });
+
+  // Issue #783 case 1: a target change that has not queued its write yet
+  // holds the funnel; undo / redo / preset load stay refused until it ends.
+  it("undo, redo and preset load are refused while a target change holds the funnel (Issue #783)", async () => {
+    const { toast } = await import("sonner");
+    const successSpy = vi.spyOn(toast, "success");
+    const infoSpy = vi.spyOn(toast, "info");
+    localStorage.setItem(
+      "lizystudio-config-presets",
+      JSON.stringify([
+        {
+          name: "p1",
+          config: { model: { name: "P" } },
+          createdAt: "2026-01-01",
+        },
+      ]),
+    );
+    const { funnel, enqueueWrite, setHeld } = createControllableFunnel();
+    const { wrapper } = makeWrapper();
+    const { result } = renderHook(
+      () =>
+        useModelPanelData({
+          hasData: true,
+          running: false,
+          writeFunnel: funnel,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.config).toBeDefined());
+    await act(async () => {
+      await result.current.handleConfigChange({ model: { name: "A" } });
+    });
+    await act(async () => {
+      await result.current.handleConfigChange({ model: { name: "B" } });
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(2);
+    successSpy.mockClear();
+    infoSpy.mockClear();
+
+    setHeld(true);
+    expect(result.current.writePending).toBe(true);
+    await act(async () => {
+      await result.current.handleUndo();
+      await result.current.handleRedo();
+      await result.current.handleLoadPreset("p1");
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(2);
+    expect(result.current.history.peekUndo()).toEqual({ model: { name: "A" } });
+    expect(successSpy).toHaveBeenCalledTimes(0);
+    expect(infoSpy).toHaveBeenCalledTimes(0);
+
+    setHeld(false);
+    expect(result.current.writePending).toBe(false);
+    await act(async () => {
+      await result.current.handleUndo();
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(3);
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    // The redo stack now holds B. Redo under a hold must leave it alone.
+    expect(result.current.history.peekRedo()).toEqual({ model: { name: "B" } });
+    setHeld(true);
+    await act(async () => {
+      await result.current.handleRedo();
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(3);
+    expect(result.current.history.peekRedo()).toEqual({ model: { name: "B" } });
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+
+    setHeld(false);
+    await act(async () => {
+      await result.current.handleRedo();
+    });
+    expect(enqueueWrite).toHaveBeenCalledTimes(4);
+    expect(result.current.history.peekRedo()).toBeNull();
+    expect(infoSpy).toHaveBeenCalledTimes(2);
+    expect(infoSpy).toHaveBeenLastCalledWith("Config redone");
+
+    localStorage.removeItem("lizystudio-config-presets");
+    successSpy.mockRestore();
+    infoSpy.mockRestore();
+  });
+
+  // -------------------------------------------------------------------------
   // Owner ruling (PR #781 round 2): undo, redo and preset load are disabled
   // while a config write is queued or in flight, and their handlers return
   // early if called then, so no other write can interleave between their
@@ -840,8 +1029,11 @@ describe("useModelPanelData", () => {
         await result.current.handleRedo();
       });
       expect(enqueueWrite).toHaveBeenCalledTimes(4);
+      // P-0124: the A entry is the undo's answered view, which the echo
+      // stub returns with the `tuning: null` the undo sent (P-0122).
       expect(result.current.history.peekUndo()).toEqual({
         model: { name: "A" },
+        tuning: null,
       });
       expect(infoSpy).toHaveBeenCalledTimes(1);
       expect(infoSpy).toHaveBeenCalledWith("Config redone");
@@ -861,8 +1053,8 @@ describe("useModelPanelData", () => {
   describe("undo / redo refused by the backend (P-0110)", () => {
     async function renderWithTwoEdits() {
       vi.mocked(updateConfig)
-        .mockResolvedValueOnce({ config: {}, validation_errors: [] })
-        .mockResolvedValueOnce({ config: {}, validation_errors: [] });
+        .mockImplementationOnce(echoAnswer)
+        .mockImplementationOnce(echoAnswer);
       const { wrapper, queryClient } = makeWrapper();
       const { result } = renderHook(
         () => useModelPanelData({ hasData: true, running: false }),
@@ -889,8 +1081,10 @@ describe("useModelPanelData", () => {
       });
 
       expect(updateConfig).toHaveBeenCalledTimes(3);
+      // P-0122: an entry without `tuning` is sent with `tuning: null`.
       expect(vi.mocked(updateConfig).mock.calls[2][0]).toEqual({
         model: { name: "A" },
+        tuning: null,
       });
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(errorSpy).toHaveBeenCalledWith(
@@ -930,10 +1124,7 @@ describe("useModelPanelData", () => {
         const { result } = await renderWithTwoEdits();
         if (handler === "handleRedo") {
           // Move to A first so B is the redo target.
-          vi.mocked(updateConfig).mockResolvedValueOnce({
-            config: {},
-            validation_errors: [],
-          });
+          vi.mocked(updateConfig).mockImplementationOnce(echoAnswer);
           await act(async () => {
             await result.current.handleUndo();
           });
@@ -948,10 +1139,7 @@ describe("useModelPanelData", () => {
         expect(result.current.fitEnabled).toBe(false);
 
         vi.mocked(validateConfig).mockClear();
-        vi.mocked(updateConfig).mockResolvedValueOnce({
-          config: {},
-          validation_errors: [],
-        });
+        vi.mocked(updateConfig).mockImplementationOnce(echoAnswer);
         await act(async () => {
           await result.current[handler]();
         });
@@ -969,10 +1157,7 @@ describe("useModelPanelData", () => {
       await passValidationDebounce();
       vi.mocked(validateConfig).mockClear();
 
-      vi.mocked(updateConfig).mockResolvedValueOnce({
-        config: {},
-        validation_errors: [],
-      });
+      vi.mocked(updateConfig).mockImplementationOnce(echoAnswer);
       await act(async () => {
         await result.current.handleUndo();
       });
@@ -991,10 +1176,7 @@ describe("useModelPanelData", () => {
     it("a refused redo keeps the cursor and the cache on the current snapshot", async () => {
       const { toast } = await import("sonner");
       const { result, queryClient } = await renderWithTwoEdits();
-      vi.mocked(updateConfig).mockResolvedValueOnce({
-        config: {},
-        validation_errors: [],
-      });
+      vi.mocked(updateConfig).mockImplementationOnce(echoAnswer);
       await act(async () => {
         await result.current.handleUndo();
       });
@@ -1010,8 +1192,10 @@ describe("useModelPanelData", () => {
       });
 
       expect(updateConfig).toHaveBeenCalledTimes(4);
+      // P-0122: an entry without `tuning` is sent with `tuning: null`.
       expect(vi.mocked(updateConfig).mock.calls[3][0]).toEqual({
         model: { name: "B" },
+        tuning: null,
       });
       expect(errorSpy).toHaveBeenCalledTimes(0);
       expect(infoSpy).toHaveBeenCalledTimes(1);
@@ -1024,8 +1208,11 @@ describe("useModelPanelData", () => {
         model: { name: "B" },
       });
       expect(result.current.history.peekUndo()).toBeNull();
+      // P-0124: the cache holds the undo's answered view (the echo stub
+      // answers the body it was sent, `tuning: null` included).
       expect(queryClient.getQueryData(queryKeys.config())).toEqual({
         model: { name: "A" },
+        tuning: null,
       });
       errorSpy.mockRestore();
     });
@@ -1079,32 +1266,32 @@ describe("useModelPanelData", () => {
       };
     }
 
+    // P-0124: the cache on the funnel path is written by the production
+    // `onWriteCommitted` only, so this test mounts the real funnel with it
+    // (the stub funnel below never calls `onWriteCommitted`).
     it("handleConfigChange routes through funnel with reason=config-form-edit", async () => {
-      const { funnel, calls } = createStubFunnel(() => ({
-        ok: true,
-        saved: { config: {}, validation_errors: [] },
+      const putConfig = vi.fn(async (body: Record<string, unknown>) => ({
+        config: body,
+        validation_errors: [],
       }));
-
-      const { wrapper, queryClient } = makeWrapper();
-      const { result } = renderHook(
-        () =>
-          useModelPanelData({
-            hasData: true,
-            running: false,
-            // biome-ignore lint/suspicious/noExplicitAny: stub funnel for test
-            writeFunnel: funnel as any,
-          }),
-        { wrapper },
-      );
-      await waitFor(() => expect(result.current.config).toBeDefined());
+      const { result, queryClient, enqueue } =
+        await renderWithRealFunnel(putConfig);
 
       await act(async () => {
-        await result.current.handleConfigChange({ model: { name: "LGBM" } });
+        await result.current.panel.handleConfigChange({
+          model: { name: "LGBM" },
+        });
       });
 
-      expect(calls).toEqual([
-        { reason: "config-form-edit", config: { model: { name: "LGBM" } } },
-      ]);
+      // The op handed to the funnel at enqueue time.
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue.mock.calls[0][0]).toEqual({
+        kind: "replace",
+        config: { model: { name: "LGBM" } },
+        reason: "config-form-edit",
+      });
+      expect(putConfig).toHaveBeenCalledTimes(1);
+      expect(putConfig.mock.calls[0][0]).toEqual({ model: { name: "LGBM" } });
       // Direct updateConfig must NOT have been called when the funnel is wired.
       expect(updateConfig).not.toHaveBeenCalled();
       expect(queryClient.getQueryData(queryKeys.config())).toEqual({
@@ -1183,9 +1370,9 @@ describe("useModelPanelData", () => {
     });
 
     it("handleUndo routes through funnel with reason=undo on success", async () => {
-      const { funnel, calls } = createStubFunnel(() => ({
+      const { funnel, calls } = createStubFunnel((op) => ({
         ok: true,
-        saved: { config: {}, validation_errors: [] },
+        saved: { config: op.config, validation_errors: [] },
       }));
 
       const { wrapper } = makeWrapper();
@@ -1221,13 +1408,14 @@ describe("useModelPanelData", () => {
       // the right reason AND the right body (the prior history entry).
       const undoCall = calls.find((c) => c.reason === "undo");
       expect(undoCall).toBeDefined();
-      expect(undoCall?.config).toEqual({ model: { name: "A" } });
+      // P-0122: the entry has no `tuning`, so it is sent as `tuning: null`.
+      expect(undoCall?.config).toEqual({ model: { name: "A" }, tuning: null });
     });
 
     it("handleRedo routes through funnel with reason=redo", async () => {
-      const { funnel, calls } = createStubFunnel(() => ({
+      const { funnel, calls } = createStubFunnel((op) => ({
         ok: true,
-        saved: { config: {}, validation_errors: [] },
+        saved: { config: op.config, validation_errors: [] },
       }));
 
       const { wrapper } = makeWrapper();
@@ -1260,7 +1448,7 @@ describe("useModelPanelData", () => {
       // enqueued with the right reason and the right history body.
       const redoCall = calls.find((c) => c.reason === "redo");
       expect(redoCall).toBeDefined();
-      expect(redoCall?.config).toEqual({ model: { name: "B" } });
+      expect(redoCall?.config).toEqual({ model: { name: "B" }, tuning: null });
     });
 
     it("handleUndo surfaces 'Undo failed' toast when funnel returns ok=false", async () => {

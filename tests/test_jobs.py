@@ -251,9 +251,9 @@ def test_get_jobs_dir_with_model_path(
         data_ref=sample_data_ref,
         job_type="tune",
     )
-    job.model_path = "/tmp/jobs/job_abc123/model"
+    job.model_path = "/tmp/jobs/job_abc123/model"  # tmp-literal: never opened
     result = _get_jobs_dir(job)
-    assert result == Path("/tmp/jobs")
+    assert result == Path("/tmp/jobs")  # tmp-literal: never opened
 
 
 def test_get_jobs_dir_without_model_path(

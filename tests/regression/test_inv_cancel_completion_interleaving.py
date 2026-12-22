@@ -104,7 +104,7 @@ def test_inv5_cancel_request_between_cb_calls_lands_on_cancelled(
                 # CancelledError.
                 job_store.request_cancel(job.job_id)
         # If the loop exits without raising, the cancel was lost — bug.
-        return _stub_fit_summary(), None, "/tmp/model"
+        return _stub_fit_summary(), None, "/tmp/model"  # tmp-literal: never opened
 
     result = _run_job_core(
         job=job,
@@ -170,7 +170,7 @@ def test_inv5_cancel_completion_race_count_balanced_under_concurrency(
                 cb(current=i, total=4, message=f"step {i}")
                 if will_cancel and i == 1:
                     store.request_cancel(job.job_id)
-            return _stub_fit_summary(), None, "/tmp/model"
+            return _stub_fit_summary(), None, "/tmp/model"  # tmp-literal: never opened
 
         result = _run_job_core(
             job=job,
@@ -239,7 +239,7 @@ def test_inv5_cancel_after_terminal_does_not_overwrite_completed(
     job = _claim_job(job_store)
 
     def execute_fn(_cb: Any) -> tuple[FitSummary, None, str]:
-        return _stub_fit_summary(), None, "/tmp/model"
+        return _stub_fit_summary(), None, "/tmp/model"  # tmp-literal: never opened
 
     result = _run_job_core(
         job=job,

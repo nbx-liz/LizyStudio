@@ -16,17 +16,25 @@ import type {
  * sent while it should have been a no-op.
  */
 export function createControllableFunnel(
-  respond: (op: WriteOp) => WriteResult | Promise<WriteResult> = () => ({
+  // P-0124: writers read the answered view from `saved.config`. The default
+  // stands for a server whose view equals the replace body. This fake never
+  // calls `onWriteCommitted`, so tests of the cache use the real funnel.
+  respond: (op: WriteOp) => WriteResult | Promise<WriteResult> = (op) => ({
     ok: true,
-    saved: { config: {}, validation_errors: [] },
+    saved: {
+      config: op.kind === "replace" ? op.config : {},
+      validation_errors: [],
+    },
   }),
 ) {
   let busy = false;
+  let held = false;
   const listeners = new Set<() => void>();
   const enqueueWrite = vi.fn(async (op: WriteOp) => respond(op));
   const funnel: ConfigWriteFunnel = {
     enqueueWrite,
     isFlushing: () => busy,
+    isHeld: () => held,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -40,5 +48,13 @@ export function createControllableFunnel(
       for (const listener of listeners) listener();
     });
   };
-  return { funnel, enqueueWrite, setBusy };
+  // Issue #783: stands for "a target change is in progress before its write
+  // is queued", the funnel's own `holdPending` window.
+  const setHeld = (next: boolean) => {
+    act(() => {
+      held = next;
+      for (const listener of listeners) listener();
+    });
+  };
+  return { funnel, enqueueWrite, setBusy, setHeld };
 }

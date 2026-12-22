@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
@@ -103,7 +104,7 @@ test.describe("Security fixes — error sanitization", () => {
   test("Backend error does not leak internal paths", async ({ request }) => {
     // Trigger a backend error by loading non-existent data
     const res = await request.post(`${API}/workspace/data/path`, {
-      data: { path: "/tmp/nonexistent_file_12345.csv" },
+      data: { path: e2eTmpPath("nonexistent_file_12345.csv") },
     });
     expect(res.status()).toBe(400);
     const body = await res.json();

@@ -352,10 +352,9 @@ def test_inference_plot_backend_error(
 
 
 def test_inference_run_success(
-    client: TestClient, sample_data_ref: DataRef, tmp_path: object
+    client: TestClient, sample_data_ref: DataRef, tmp_path: Path
 ) -> None:
     """POST /api/inference/run succeeds when backend and data are mocked."""
-    from pathlib import Path
     from unittest.mock import MagicMock
 
     import pandas as pd
@@ -363,7 +362,7 @@ def test_inference_run_success(
     job_id, _ = _create_inference_setup(client, sample_data_ref)
 
     # Write a real CSV file so the path is valid
-    data_csv = Path("/tmp") / "lizystudio_test_infer_data.csv"
+    data_csv = tmp_path / "lizystudio_test_infer_data.csv"
     pd.DataFrame({"feature1": [1, 2, 3], "feature2": [4, 5, 6]}).to_csv(
         data_csv, index=False
     )
@@ -402,7 +401,7 @@ def test_inference_run_success(
 
 
 def test_inference_run_job_not_completed(
-    client: TestClient, sample_data_ref: DataRef
+    client: TestClient, sample_data_ref: DataRef, tmp_path: Path
 ) -> None:
     """POST /api/inference/run returns 400 when job is still pending."""
     app = client.app  # type: ignore[union-attr]
@@ -419,7 +418,7 @@ def test_inference_run_job_not_completed(
         "/api/inference/run",
         json={
             "job_id": job.job_id,
-            "data": {"source_type": "path", "path": "/tmp/data.csv"},
+            "data": {"source_type": "path", "path": str(tmp_path / "data.csv")},
             "return_shap": False,
             "evaluate": False,
         },
@@ -531,13 +530,13 @@ def test_inference_comparison_not_found(
 # --- Run with nonexistent job_id ---
 
 
-def test_inference_run_job_not_found(client: TestClient) -> None:
+def test_inference_run_job_not_found(client: TestClient, tmp_path: Path) -> None:
     """POST /api/inference/run returns 404 when the job does not exist."""
     res = client.post(
         "/api/inference/run",
         json={
             "job_id": "nonexistent_job",
-            "data": {"source_type": "path", "path": "/tmp/data.csv"},
+            "data": {"source_type": "path", "path": str(tmp_path / "data.csv")},
             "return_shap": False,
             "evaluate": False,
         },
@@ -549,17 +548,16 @@ def test_inference_run_job_not_found(client: TestClient) -> None:
 
 
 def test_inference_run_backend_error(
-    client: TestClient, sample_data_ref: DataRef, tmp_path: object
+    client: TestClient, sample_data_ref: DataRef, tmp_path: Path
 ) -> None:
     """POST /api/inference/run returns 500 BackendError when backend raises."""
-    from pathlib import Path
     from unittest.mock import MagicMock
 
     import pandas as pd
 
     job_id, _ = _create_inference_setup(client, sample_data_ref)
 
-    data_csv = Path("/tmp") / "lizystudio_test_be_err.csv"
+    data_csv = tmp_path / "lizystudio_test_be_err.csv"
     pd.DataFrame({"x": [1, 2]}).to_csv(data_csv, index=False)
 
     mock_backend = MagicMock()
