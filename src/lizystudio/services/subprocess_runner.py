@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lizystudio.backends.memory_budget import log_line, log_sink
+from lizystudio.services import _child_entry
 from lizystudio.services._job_lifecycle_types import Outcome, RunToken
 from lizystudio.services._job_outcome_file import read_outcome, remove_outcome
 from lizystudio.services._job_sinks import ChildOutcomeSink, emit_effects
@@ -286,6 +287,9 @@ def _supervise_child(
     stdout (``stderr=subprocess.STDOUT``) preserves the chronological
     order of trace output and avoids the OS pipe-buffer deadlock that
     motivated #150 (no pipe in this path — writes go straight to file).
+
+    P-0126: the child's stdin is a pipe nobody writes to. This process alone
+    holds its write end, so the child reads EOF, and exits, when it ends.
     """
     log_path = job_store.path_for(job.job_id, "log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -296,34 +300,29 @@ def _supervise_child(
             [
                 sys.executable,
                 "-m",
-                "lizystudio.services.subprocess_runner",
+                _child_entry.MODULE,
+                _child_entry.EXIT_WITH_PARENT,
                 args_path,
                 progress_path,
             ],
+            stdin=subprocess.PIPE,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
         )
-
-        # H-0062 Bugfix 2026-04-14 (5): pass job_store so _poll_progress
-        # can honour cancel requests and terminate a hung subprocess.
-        _poll_progress(
-            proc, progress_path, job.job_id, broadcaster, job_store=job_store
-        )
-        # proc.wait() with a generous timeout: after cancel we want to
-        # give the child a chance to flush the final "error" message
-        # before killing it. If it doesn't exit within _WAIT_TIMEOUT the
-        # escalation path below takes over.
         try:
-            proc.wait(timeout=_WAIT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            _logger.warning(
-                "Subprocess %s did not exit within %ss; killing",
-                job.job_id,
-                _WAIT_TIMEOUT,
+            # H-0062 Bugfix 2026-04-14 (5): pass job_store so _poll_progress
+            # can honour cancel requests and terminate a hung subprocess.
+            _poll_progress(
+                proc, progress_path, job.job_id, broadcaster, job_store=job_store
             )
-            proc.kill()
+            # proc.wait() with a generous timeout: after cancel we want to
+            # give the child a chance to flush the final "error" message
+            # before killing it. If it doesn't exit within _WAIT_TIMEOUT
+            # _end_child takes over.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=_WAIT_TIMEOUT)
+        finally:
+            _end_child(proc, job.job_id)
     finally:
         # Close the parent's fd before reading the file back so any
         # last buffered writes are flushed to disk. The child's own fd
@@ -343,6 +342,26 @@ def _supervise_child(
         Path(args_path).unlink(missing_ok=True)
         Path(progress_path).unlink(missing_ok=True)
     return proc.returncode if proc is not None else None
+
+
+def _end_child(proc: subprocess.Popen[bytes], job_id: str) -> None:
+    """Make sure the child has ended, then close the pipe it watches (P-0126).
+
+    Closing the pipe ends a running child, so it comes after a confirmed exit;
+    for a child whose exit even a kill did not confirm, it is the last resort.
+    """
+    try:
+        if proc.poll() is None:
+            _logger.warning("Subprocess %s has not exited; killing", job_id)
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_WAIT_TIMEOUT)
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        if proc.returncode is None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_WAIT_TIMEOUT)
 
 
 def _reconcile_subprocess_result(

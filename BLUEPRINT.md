@@ -405,6 +405,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-6**: subprocess crash recovery — 子 process が SIGKILL で死ぬと、親の reconcile が run token の commit として `failed`（CANCEL があれば `cancelled`）を書き、slot を release する（P-0119。専用 watchdog は audit の結果不要と判明）。
 - **INV-7**: WebSocket 切断は active slot を release **しない**。進行中 job は subscriber 数に依らず terminal まで走り、restart 越しに paused slot を復元する。
 - **INV-8**（subprocess 子の SIGTERM）: SIGTERM handler は single-shot。1 回目の SIGTERM は main thread に `KeyboardInterrupt` を入れ、2 回目は `SIG_DFL` に戻して SIGTERM を送り直し、process を終わらせる（no-op ではない）。親の `proc.kill()` は後ろ盾として残る（`subprocess_runner._install_sigterm_handler`、`tests/regression/test_reg_0153_sigterm_runs_finally.py`）。
+- **INV-9**（subprocess 子の寿命、P-0126）: 学習の子 process は、それを起動した server より長く生きない。親（`_supervise_child`）は子の標準入力を pipe にし、書く側を 1 人で持ち、何も書かない。server がどう終わっても（SIGTERM、SIGKILL、crash、`--reload`）OS がそれを閉じる。子の入口（`services/_child_entry.py`、`--exit-with-parent`）は、pandas などの import の前に見張りを始め、EOF になったら log も書かずに `os._exit(1)` で終わる。親が pipe を閉じるのは、子の終了を確かめたあとだけである。途中で例外が起きれば、先に kill して待ち、それでも終了を確かめられないときだけ、閉じて子を終わらせる。job の status は変えず、行は次の起動の `recover` が決める（INV-restart-1）。対象外: 子が作った孫の process、Windows（未測定）、子が GIL を放さない処理の中にいる間（`tests/integration/test_p0126_*.py`）。
 
 **Job lifecycle の不変条件（P-0119、Issue #613 / #697）:** job の status、cancel / pause flag、active slot、job ごとの run token（親の memory にある世代番号）、lifecycle の reset 世代は、親 process の 1 つの lock（`JobLifecycle.lock`）の下でだけ動く。
 
@@ -3357,6 +3358,7 @@ LizyStudio/
 │   │   ├── training.py        # Fit/Tune スレッドオーケストレーション
 │   │   ├── training_retune.py # Re-tune / Resume 実行 (H-0062)
 │   │   ├── subprocess_runner.py # Fit/Tune サブプロセス実行 (H-0036)
+│   │   ├── _child_entry.py    # 子 process の入口と、server の終了の見張り (P-0126)
 │   │   ├── openmp_detect.py   # OpenMP ランタイム検出 (H-0036)
 │   │   ├── inference.py       # 推論実行 + 永続化
 │   │   └── export.py          # Model/Report/Code Export
