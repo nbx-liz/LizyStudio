@@ -8,6 +8,7 @@ import {
   waitForConfigSettle,
 } from "./helpers/config-reflection";
 import { isMobileProject } from "./helpers/mobile";
+import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
 /**
@@ -43,7 +44,7 @@ import { seedUiWorkspace } from "./helpers/workspace-ui";
  * holding the Folds input on initial mobile mount; covered by B-8.
  */
 
-const CSV_PATH = "/tmp/e2e_presets.csv";
+const CSV_PATH = e2eTmpPath("e2e_presets.csv");
 const PRESET_NAME = "b6-roundtrip-preset";
 
 test.describe("Workspace preset Save → Load reflection (B-6)", () => {

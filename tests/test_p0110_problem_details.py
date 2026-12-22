@@ -16,6 +16,7 @@ Pins the contract that replaced the silent ``200 OK`` +
 from __future__ import annotations
 
 import csv
+import tempfile
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -367,7 +368,9 @@ def _client_with_static(
         (static_dir / "index.html").write_text("<html></html>")
     monkeypatch.setattr(server_module, "STATIC_DIR", static_dir)
     monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(tmp_path / "jobs"))
-    monkeypatch.setattr(sec, "ALLOWED_FILES_ROOT", Path("/tmp").resolve())
+    monkeypatch.setattr(
+        sec, "ALLOWED_FILES_ROOT", Path(tempfile.gettempdir()).resolve()
+    )
     return TestClient(server_module.create_app())
 
 

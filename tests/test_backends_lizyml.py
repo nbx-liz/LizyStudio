@@ -1115,10 +1115,12 @@ def test_export_code_calls_model_export_code() -> None:
 
     adapter = LizyMLAdapter()
     mock_model = MagicMock()
-    mock_model.export_code.return_value = Path("/tmp/exported_code")
-    result = adapter.export_code(mock_model, "/tmp/output")
-    mock_model.export_code.assert_called_once_with("/tmp/output")
-    assert result == "/tmp/exported_code"
+    exported = "/tmp/exported_code"  # tmp-literal: never opened
+    output = "/tmp/output"  # tmp-literal: never opened
+    mock_model.export_code.return_value = Path(exported)
+    result = adapter.export_code(mock_model, output)
+    mock_model.export_code.assert_called_once_with(output)
+    assert result == exported
 
 
 def test_export_code_returns_str() -> None:
@@ -1701,10 +1703,12 @@ def test_export_model_calls_model_export() -> None:
     """export_model() delegates to model.export() and returns str path."""
     adapter = LizyMLAdapter()
     mock_model = MagicMock()
-    mock_model.export.return_value = Path("/tmp/exported_model")
-    result = adapter.export_model(mock_model, "/tmp/output")
-    mock_model.export.assert_called_once_with("/tmp/output")
-    assert result == "/tmp/exported_model"
+    exported = "/tmp/exported_model"  # tmp-literal: never opened
+    output = "/tmp/output"  # tmp-literal: never opened
+    mock_model.export.return_value = Path(exported)
+    result = adapter.export_model(mock_model, output)
+    mock_model.export.assert_called_once_with(output)
+    assert result == exported
     assert isinstance(result, str)
 
 
@@ -1717,8 +1721,9 @@ def test_load_model_calls_lizyml_model_load() -> None:
     mock_loaded = MagicMock()
     with patch("lizyml.Model") as mock_model_cls:
         mock_model_cls.load.return_value = mock_loaded
-        result = adapter.load_model("/tmp/saved_model")
-        mock_model_cls.load.assert_called_once_with("/tmp/saved_model")
+        model_path = "/tmp/saved_model"  # tmp-literal: never opened
+        result = adapter.load_model(model_path)
+        mock_model_cls.load.assert_called_once_with(model_path)
         assert result is mock_loaded
 
 

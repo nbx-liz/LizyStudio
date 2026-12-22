@@ -27,10 +27,8 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture()
 def binary_csv(tmp_path: Path) -> Iterator[Path]:
-    # /tmp prefix is required because the ``client`` fixture restricts
-    # file access to LIZYSTUDIO_FILES_ROOT=/tmp. Use tmp_path.name as a
-    # per-test-unique suffix so parallel runs cannot collide.
-    path = Path("/tmp") / f"{tmp_path.name}_reg_0258_binary.csv"
+    # Keep the CSV in pytest's per-test directory under the files root.
+    path = tmp_path / "reg_0258_binary.csv"
     rows = ["id,age,income,gender,target"]
     for i in range(100):
         rows.append(
@@ -44,7 +42,7 @@ def binary_csv(tmp_path: Path) -> Iterator[Path]:
 
 @pytest.fixture()
 def regression_csv(tmp_path: Path) -> Iterator[Path]:
-    path = Path("/tmp") / f"{tmp_path.name}_reg_0258_regression.csv"
+    path = tmp_path / "reg_0258_regression.csv"
     rows = ["id,age,income,gender,target"]
     for i in range(100):
         rows.append(

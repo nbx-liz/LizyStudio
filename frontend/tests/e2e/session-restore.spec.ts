@@ -19,11 +19,13 @@ import {
 } from "./helpers/api";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
-// Per-spec random suffix avoids /tmp filename collisions across
+// Per-spec random suffix avoids temp filename collisions across
 // parallel Playwright workers / repeated runs.
 const RUN_TAG = randomBytes(4).toString("hex");
-const tmp = (label: string) => `/tmp/e2e_restore_${RUN_TAG}_${label}.csv`;
+const tmp = (label: string) =>
+  e2eTmpPath(`e2e_restore_${RUN_TAG}_${label}.csv`);
 
 test.describe("Session Restore", () => {
   test.beforeEach(async ({ request }) => {

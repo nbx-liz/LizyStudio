@@ -17,7 +17,7 @@ to the same API to keep both code paths consistent.
 - Traversal rejection: ``../`` attempts still raise ``ValueError``
   (unchanged contract).
 - Boundary preservation: a path that is prefix-similar but NOT
-  under the root (e.g. ``/tmp/root2`` against root ``/tmp/root``)
+  under the root (e.g. sibling ``root2`` against root ``root``)
   is rejected.
 - Root itself is accepted (edge case of ``is_relative_to`` matching
   the root directory).
@@ -52,7 +52,7 @@ def test_nested_path_is_accepted(tmp_path: Path) -> None:
 def test_prefix_similar_sibling_is_rejected(tmp_path: Path) -> None:
     """INV: prefix-similarity is NOT containment.
 
-    ``/tmp/root`` must not accept ``/tmp/root2/foo`` even though the
+    A root named ``root`` must reject ``root2/foo`` even though the
     string starts with the same characters. This guards against the
     legacy ``startswith`` bug where ``root`` + ``2`` trivially passed.
     """

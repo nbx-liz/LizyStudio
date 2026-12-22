@@ -2,12 +2,13 @@ import { expect, test } from "@playwright/test";
 import * as fs from "node:fs";
 import { deleteAllJobs } from "../helpers/api";
 import { dismissOnboarding } from "../helpers/onboarding";
+import { e2eTmpPath } from "../helpers/temp-root";
 import { waitForStableUI } from "../helpers/visual";
 
 const API = "http://localhost:8501/api";
 
 function createTestCsv(rows = 100): string {
-  const csvPath = "/tmp/e2e_visual_jobs_data.csv";
+  const csvPath = e2eTmpPath("e2e_visual_jobs_data.csv");
   const lines = ["id,age,gender,target"];
   for (let i = 0; i < rows; i++) {
     lines.push(`${i},${20 + (i % 50)},${i % 2 === 0 ? "M" : "F"},${i % 2}`);
@@ -36,7 +37,7 @@ async function waitForJobDone(
 test.describe("Jobs visual regression @visual", () => {
   test.setTimeout(120_000);
 
-  // Nightly reuses /tmp/e2e_jobs across runs. Without a full wipe the
+  // Nightly reuses the E2E jobs directory across runs. Without a full wipe the
   // Jobs-list screenshot reflects every job that a previous session
   // left behind, so diffs fire for reasons unrelated to the PR under
   // test. Run once per describe so the per-test ``workspace/reset``

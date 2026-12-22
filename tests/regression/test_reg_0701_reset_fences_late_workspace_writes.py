@@ -31,7 +31,7 @@ from tests.lifecycle_seed import reserve_for_launch, seed_job
 
 _REF = DataRef(
     source_type="path",
-    path="/tmp/x.csv",
+    path="/tmp/x.csv",  # tmp-literal: never opened
     filename="x.csv",
     fingerprint="f",
     shape=(1, 1),

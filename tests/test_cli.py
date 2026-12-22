@@ -68,8 +68,9 @@ class TestCli:
     def test_jobs_dir_env_var(self) -> None:
         """--jobs-dir sets LIZYSTUDIO_JOBS_DIR env var."""
         with patch("uvicorn.run"):
-            main(["--jobs-dir", "/tmp/test_jobs"])
-            assert os.environ["LIZYSTUDIO_JOBS_DIR"] == "/tmp/test_jobs"
+            jobs_dir = "/tmp/test_jobs"  # tmp-literal: never opened
+            main(["--jobs-dir", jobs_dir])
+            assert os.environ["LIZYSTUDIO_JOBS_DIR"] == jobs_dir
 
     def test_invalid_args_exits(self) -> None:
         """Unknown arguments cause SystemExit."""

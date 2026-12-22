@@ -20,9 +20,10 @@ import { randomBytes } from "node:crypto";
 import { API, createTestCsv, setupAndFit, waitForJobDone } from "./helpers/api";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { e2eTmpPath } from "./helpers/temp-root";
 
 const RUN_TAG = randomBytes(4).toString("hex");
-const tmp = (label: string) => `/tmp/e2e_reload_${RUN_TAG}_${label}.csv`;
+const tmp = (label: string) => e2eTmpPath(`e2e_reload_${RUN_TAG}_${label}.csv`);
 
 test.describe("Reload restoration", () => {
   test.beforeEach(async ({ request }) => {
