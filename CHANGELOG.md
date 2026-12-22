@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The data fingerprint covers the column names as well as the rows, and starts with `n1:` (P-0125, #625). Saved jobs keep theirs and can still be compared, but for them data that differs only in its column names is not noticed.
+- The data fingerprint covers the column names as well as the rows, and starts with `n1:` (P-0125, #625). Saved jobs keep theirs and can still be compared, but for them data that differs only in its column names, or in numbers that have the same bits (`1.0` and `4607182418800017408`), is not noticed.
 - An unreadable `analysis_context.pkl` is recognised by the file name and reason lizyml 0.24 reports, not by the wording of its message. The answer is unchanged: 409 `MODEL_ARTIFACT_INVALID` with reason `unreadable_analysis_context` (P-0121, #829).
 - A Fit or Tune refused because of such a column name fails with `BACKEND_INPUT_REJECTED` and advice to rename the column (#829).
 

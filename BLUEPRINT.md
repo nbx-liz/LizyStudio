@@ -426,7 +426,7 @@ paused  → failed       (複数 paused の recover)
 - **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
 - **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
 
-`n1:` のない fingerprint を持つ job は、列名だけの違いを見分けられない。
+`n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
 #### 3.4.3 DataRef（データ参照）
 

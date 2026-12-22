@@ -260,6 +260,9 @@ def test_an_old_ref_is_compared_by_the_formula_that_made_it() -> None:
     assert not matches_data_ref(different(_frame(), "rows", "n"), ref)
     # The accepted gap: the old formula never saw the names.
     assert matches_data_ref(different(_frame(), "names", "n"), ref)
+    # Accepted too: nor how the bits of a number are read.
+    floats, integers = _HASHED_ALIKE["csv_float_int"]
+    assert matches_data_ref(integers, _old_ref(floats))
 
 
 @pytest.mark.parametrize("shape", [(4, 4), (3, 5), (4, 3)])

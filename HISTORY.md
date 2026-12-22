@@ -6128,6 +6128,7 @@ job は、自分の `data_ref` が指すデータだけで学習する。違う�
 #### 覆えない範囲
 
 - `n1:` のない job と、それを親にした子では、列名だけが違うデータを見分けられない。再現した unpause（study の途中で止めた job）では lizyml が拒否し、今と同じく job が `failed` になった。study が始まる前に止めた job の unpause、retune、resume では、学習が進む。
+- 同じく `n1:` のない job とその子では、値が違っても bit が同じ数値や日時の列（例: `0.0, 1.0` と `0, 4607182418800017408`）を見分けられない。記録に行の hash と `shape` しかないためである（owner、2026-12-23、[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）。
 - unpause の検査を通ったあと、読み込み直さずにファイルが上書きされていた場合、subprocess mode では job は worker の確認で `failed` になる。学習はしない。
 - 値が同じで dtype だけが違うデータは、見分けないことがある（文字列と category で同じ値になった）。
 - 過去の checkpoint が、記録と違うデータで作られていた場合は分からない。
@@ -6169,4 +6170,5 @@ job は、自分の `data_ref` が指すデータだけで学習する。違う�
 - 方針（始める前に拒否する）: 2026-12-22、owner（[#625 comment 7936610876](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936610876)）。
 - Codex critique: 2 round（`ls-p0125-critique-20261222T041355Z-c15de013`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
+- 2026-12-23 owner の判断（[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）: 保存済みの job で、bit が同じ別の数値を見分けられないことも受け入れる。基準 4 はこの限界つきで読む。動作は変えない。
 - **Implementation（2026-12-22）:** branch `fix/625-relaunch-data-identity` で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。
