@@ -412,7 +412,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-2**: 終端は 1 度だけ書かれ、書き換えられない。終端の通知と metric は、その書き込みに従って 1 度だけ出る。起動時の `recover` が書いた終端も同じで、`recover` はその effects を返し、server の lifespan が broadcaster を作った直後に 1 度だけ出す（metric を 1 回数え、frame は P-0093 の replay cache に入るので、再接続した client に届く）。1 行の書き込みが失敗しても、その行だけを ERROR でログに残して非終端のまま残し（次の起動で再試行）、ほかの行の effects は返して出す。起動は止めない。`force_release` は `cancelled` の書き込みが公開されてから token を失効させ slot を解放する。書き込みが失敗すれば何も失効させず、run 自身の後の commit が終端を書ける。違反: 終端のあとに別の status が書かれる。あるいは、書かれなかった終端の通知、または 2 度目の通知が出る。
 - **INV-LC-3**: 親の slot を持てるのは次の 3 つだけである（thread / subprocess の両方）: `create_and_reserve` から受付までの `pending` の予約（同じ request の中）、受付を通った live な run、`paused` の job。違反: live な run の slot が空になる、または別の job が slot を持つ。例外は Q1 の force-release の後の thread だけである。
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
-- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、古い世代の outcome である。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
+- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`WorkspaceState` の lock とは交わらない（どちらかを持ったまま他方を取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
@@ -421,7 +421,7 @@ paused  → failed       (複数 paused の recover)
 
 **API の挙動（P-0119）:** 2 本目の並行 unpause は join を待たずに 400 `JOB_NOT_PAUSED`。reset より古い unpause、受付後の join の失敗は 409 `JOB_CONFLICT`（join の失敗後、job は `paused` に戻る）。retune / resume の受付で slot が他の job に取られていれば 409 `JOB_CONFLICT`（子は `failed` に settle）。token の無い `pending` への cancel は 200 で `cancelled`。準備中の job は `running` なので Pause を受け付け（最初の callback で止まる）、Delete は 400 `JOB_RUNNING` で拒否される。応答の形は変わらない。
 
-**データの照合（P-0125）:** job は、自分の `data_ref` が指すデータだけで学習する。照合は `services/data.py` の `matches_data_ref`（`shape` と fingerprint。path とファイル名は見ない。比べられないものは不一致）が 1 か所で行い、次の 2 つの時点で呼ぶ。
+**データの照合（P-0125）:** job は、自分の `data_ref` が指すデータだけで学習する。照合は `services/data.py` の `matches_data_ref`（`shape` と fingerprint。path とファイル名は見ない。比べられないもの、hash できない値を含むものは不一致）が 1 か所で行い、次の 2 つの時点で呼ぶ。
 
 - **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
 - **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
@@ -437,7 +437,7 @@ class DataRef:
     source_type: Literal["path", "upload"]
     path: str                          # ローカルパス or アップロード先の一時パス
     filename: str                      # 元のファイル名
-    fingerprint: str                   # データの hash。`n1:` + 16 桁は列名の並びと行（値と index）から、`n1:` なしは行だけから作る（P-0125）
+    fingerprint: str                   # データの hash。`n1:` + 16 桁は列名の並びと行（値とその種類、index）から、`n1:` なしは行だけから作る（P-0125）
     shape: tuple[int, int]             # (行数, 列数)
 ```
 

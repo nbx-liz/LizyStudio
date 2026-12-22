@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 from collections.abc import Iterator
@@ -53,6 +54,11 @@ def different(frame: pd.DataFrame, kind: Kind, column: str = "x0") -> pd.DataFra
     return pd.concat([frame, frame.iloc[:50]], ignore_index=True)
 
 
+def same_bits(frame: pd.DataFrame, column: str = "x0") -> pd.DataFrame:
+    """*frame* with a float column replaced by the integers of its bits."""
+    return frame.assign(**{column: frame[column].to_numpy().view("i8")})
+
+
 def write_data(path: Path, frame: pd.DataFrame) -> Path:
     """Write *frame* as the suffix of *path* says."""
     if path.suffix == ".csv":
@@ -96,16 +102,22 @@ class RelaunchEnv:
     """A jobs directory, a data file and the recorded training of one test."""
 
     def __init__(
-        self, tmp_path: Path, patch: pytest.MonkeyPatch, suffix: str = ".parquet"
+        self,
+        tmp_path: Path,
+        patch: pytest.MonkeyPatch,
+        suffix: str = ".parquet",
+        frame: pd.DataFrame | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.patch = patch
         self.jobs_dir = tmp_path / "jobs"
-        self.frame = binary_frame()
+        self.frame = binary_frame() if frame is None else frame
         self.data = write_data(tmp_path / f"train{suffix}", self.frame)
         self.trained = tmp_path / "trained.txt"
         self.tuned = tmp_path / "tuned.txt"
+        self.checked = tmp_path / "checked.txt"
         patch.setenv(spy.SPY_FILE, str(self.trained))
+        patch.setenv(spy.CHECK_FILE, str(self.checked))
         patch.setenv("PYTHONPATH", spy.child_environment(tmp_path))
         patch.setenv("LIZYSTUDIO_JOBS_DIR", str(self.jobs_dir))
         patch.setattr(
@@ -147,6 +159,7 @@ class RelaunchEnv:
         )
         self.patch.setenv(spy.TUNE_FILE, str(self.tuned))
         self.trained.unlink(missing_ok=True)
+        self.checked.unlink(missing_ok=True)
         with TestClient(create_app()) as client:
             yield client
 
@@ -159,6 +172,17 @@ class RelaunchEnv:
     def tunings(self) -> int:
         """``Model.tune`` calls in the server and in its children."""
         return len(self.tuned.read_text().split()) if self.tuned.exists() else 0
+
+    def steps_of_the_trainer(self, mode: Mode) -> list[str]:
+        """What the one worker that trained did, in order: ``accepted`` or
+        ``refused`` for a comparison, ``trained`` for a training call.
+
+        The API compares too, on a request thread; those are left out.
+        """
+        lines = [line.split() for line in self.checked.read_text().splitlines()]
+        [worker] = {(pid, thread) for pid, thread, what in lines if what == "trained"}
+        assert (int(worker[0]) == os.getpid()) == (mode == "thread")
+        return [what for pid, thread, what in lines if (pid, thread) == worker]
 
 
 def store_of(client: TestClient) -> JobStore:

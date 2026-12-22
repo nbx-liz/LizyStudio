@@ -5,11 +5,15 @@ Acceptance criterion 6, and the function half of criterion 4.
 
 from __future__ import annotations
 
+import io
 import json
 from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -50,7 +54,7 @@ def _old_ref(frame: pd.DataFrame) -> DataRef:
 
 def test_the_fingerprint_of_a_fixed_frame_is_pinned() -> None:
     """A change of this value refuses every job recorded with the old one."""
-    assert _fingerprint(_frame()) == "n1:056c16a9d6c6f627"
+    assert _fingerprint(_frame()) == "n1:c125f498384d43d8"
 
 
 @pytest.mark.parametrize(
@@ -105,6 +109,137 @@ def test_the_row_index_is_part_of_the_fingerprint() -> None:
     assert _fingerprint(_frame().set_axis([5, 6, 7])) != _fingerprint(_frame())
 
 
+def _column(values: Any, dtype: Any) -> pd.DataFrame:
+    return pd.DataFrame({"f": pd.Series(values, dtype=dtype)})
+
+
+def _raw(values: list[int], dtype: str) -> pd.DataFrame:
+    return pd.DataFrame({"f": np.array(values, dtype=dtype)})
+
+
+def _csv(text: str) -> pd.DataFrame:
+    return pd.read_csv(io.StringIO(text))
+
+
+#: Unequal columns whose bits pandas reads as the same unsigned integers, or
+#: whose objects it hashes as the same text.
+_HASHED_ALIKE = {
+    "csv_float_int": (
+        _csv("f\n0.0\n1.0\n"),
+        _csv("f\n0\n4607182418800017408\n"),
+    ),
+    "int8_int16": (_raw([-1], "i1"), _raw([255], "i2")),
+    "int64_uint64": (_raw([-1], "i8"), _raw([2**64 - 1], "u8")),
+    "float32_int32": (_raw([1], "f4"), _raw([1065353216], "i4")),
+    "float32_float64": (_raw([1], "f4"), _raw([1], "f8") * 1065353216 * 2**-1074),
+    "datetime_units": (_raw([5], "M8[s]"), _raw([5], "M8[ns]")),
+    "datetime_int": (_raw([5], "M8[ns]"), _raw([5], "i8")),
+    "timedelta_units": (_raw([5], "m8[s]"), _raw([5], "m8[ns]")),
+    "timedelta_datetime": (_raw([5], "m8[ns]"), _raw([5], "M8[ns]")),
+    "zone_naive": (
+        _raw([5], "M8[ns]").apply(lambda column: column.dt.tz_localize("UTC")),
+        _raw([5], "M8[ns]"),
+    ),
+    "nullable": (_column([-1, None], "Int8"), _column([255, None], "Int16")),
+    "nullable_unsigned": (_column([-1], "Int64"), _column([2**64 - 1], "UInt64")),
+    "arrow": (_column([-1], "int8[pyarrow]"), _column([255], "int16[pyarrow]")),
+    "periods": (
+        _column(pd.PeriodIndex.from_ordinals([5], freq="D"), None),
+        _column(pd.PeriodIndex.from_ordinals([5], freq="M"), None),
+    ),
+    "categories": (
+        _raw([-1], "i1").astype("category"),
+        _raw([255], "i2").astype("category"),
+    ),
+    "bytes_text": (_column([b"a"], object), _column(["a"], object)),
+    "decimal_text": (_column([Decimal("1.5")], object), _column(["1.5"], object)),
+    "date_text": (_column([date(2026, 1, 2)], object), _column(["2026-01-02"], object)),
+}
+
+
+@pytest.mark.parametrize("where", ["column", "index", "index_level"])
+@pytest.mark.parametrize("name", _HASHED_ALIKE)
+def test_unequal_values_that_pandas_hashes_alike_do_not_match(
+    name: str, where: str
+) -> None:
+    left, right = _HASHED_ALIKE[name]
+    if where != "column":
+        keys = ["f"] if where == "index" else ["f", "k"]
+        left = left.assign(k=1, y=0).set_index(keys)
+        right = right.assign(k=1, y=0).set_index(keys)
+    assert left.shape == right.shape
+    assert matches_data_ref(left.copy(), _ref(left))
+    assert not matches_data_ref(right, _ref(left))
+    assert not matches_data_ref(left, _ref(right))
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (_raw([-1, 2], "i1"), _raw([-1, 2], "i8")),
+        (_raw([1, 2], "u2"), _raw([1, 2], "u8")),
+        (_raw([1, 2], "f4") / 2, _raw([1, 2], "f8") / 2),
+        (_column([1, 2], "Int8"), _raw([1, 2], "i8")),
+        (_column([1, None], "Int8"), _column([1, None], "Int64")),
+        (_column(["a", None], object), _column(["a", None], "str")),
+        (_column(["b", None, "a"], "str"), _column(["b", None, "a"], "category")),
+        (
+            _column(["a", None], object),
+            _column(["a", None], object).astype("category"),
+        ),
+        (_raw([3, 1, 3], "i8"), _raw([3, 1, 3], "i8").astype("category")),
+        (
+            _column([None, None], "str"),
+            _column([None, None], "str").astype("category"),
+        ),
+    ],
+)
+def test_equal_values_of_another_width_or_container_match(
+    left: pd.DataFrame, right: pd.DataFrame
+) -> None:
+    assert matches_data_ref(right, _ref(left))
+    assert matches_data_ref(left, _ref(right))
+
+
+def test_columns_that_share_a_name_are_each_compared() -> None:
+    frame = pd.DataFrame([[1, 0.5], [2, 1.5]], columns=["a", "a"])
+    other = pd.DataFrame([[1, 0.5], [2, 2.5]], columns=["a", "a"])
+    assert matches_data_ref(frame.copy(), _ref(frame))
+    assert not matches_data_ref(other, _ref(frame))
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pd.DataFrame(),
+        pd.DataFrame(index=[1, 2]),
+        pd.DataFrame({"a": []}),
+        _column([None, None], object),
+        _column([True, None], "boolean"),
+        _column([1.5, None], "Float32"),
+        _column([1, "a", None, 2.5], object),
+        _column([(1, 2), (3, 4)], object),
+        _raw([1, 2], "c8"),
+        _raw([1, 2], "f2"),
+        _column(pd.interval_range(0, 2), None),
+        _column([0, 0, 1], pd.SparseDtype("int64", 0)),
+        _column(pd.to_datetime(["2026-01-01", None]).tz_localize("Asia/Tokyo"), None),
+        _column(pd.to_datetime(["2026-01-01", None]), "timestamp[us][pyarrow]"),
+        _column([1, None], "int64[pyarrow]"),
+        _column([1.5, None], "double[pyarrow]"),
+        _column([True, None], "bool[pyarrow]"),
+        _column(["a", None], "string[pyarrow]"),
+        _column([1.5, 2.5, 1.5], "category"),
+    ],
+)
+def test_any_frame_has_a_stable_fingerprint_and_is_left_as_it_was(
+    frame: pd.DataFrame,
+) -> None:
+    before = frame.copy(deep=True)
+    assert matches_data_ref(before, _ref(frame))
+    pd.testing.assert_frame_equal(frame, before)
+
+
 # --- The comparison -----------------------------------------------------------
 
 
@@ -136,6 +271,23 @@ def test_the_shape_is_compared_beside_the_fingerprint(shape: tuple[int, int]) ->
 def test_a_fingerprint_that_cannot_match_refuses(fingerprint: str) -> None:
     ref = replace(_ref(_frame()), fingerprint=fingerprint)
     assert not matches_data_ref(_frame(), ref)
+
+
+@pytest.mark.parametrize("old", [True, False])
+@pytest.mark.parametrize(
+    "value", [{"a": 1}, [1, 2], np.array([1, 2]), {"a": [{"b": np.array([1])}]}]
+)
+def test_values_with_no_hash_do_not_match_and_are_logged(
+    value: Any, old: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    frame = _frame().assign(f=[value] * 3)
+    ref = _old_ref(_frame()) if old else _ref(_frame())
+    with caplog.at_level("WARNING", logger="lizystudio.services.data"):
+        assert not matches_data_ref(frame, ref)
+    [record] = caplog.records
+    assert "unhashable type" in record.getMessage()
+    with pytest.raises(TypeError, match="unhashable type"):
+        _ref(frame)  # a load of such a file answers as it did
 
 
 def test_missing_data_or_a_missing_ref_refuses() -> None:

@@ -26,6 +26,11 @@ from tests.p0125_support import (
 
 pytestmark = pytest.mark.integration
 
+_LAUNCHES = {
+    "fit": {"config": fit_config(depth=3)},
+    "tune": {"config": tune_config(n_trials=2, space=LIGHT_SPACE)},
+}
+
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("suffix", [".csv", ".parquet"])
@@ -64,15 +69,15 @@ def test_fit_tune_and_a_chain_of_retunes_run_on_one_load(
 ) -> None:
     """Training leaves the loaded frame as it was, so each check still passes."""
     env = RelaunchEnv(tmp_path, monkeypatch, suffix)
-    fit = {"config": fit_config(depth=3)}
-    tune = {"config": tune_config(n_trials=2, space=LIGHT_SPACE)}
 
     with env.app(mode) as client:
         load(client, env.data)
-        done = finish(client, client.post("/api/workspace/fit", json=fit))
+        done = finish(client, client.post("/api/workspace/fit", json=_LAUNCHES["fit"]))
         assert done["status"] == "completed", done["error"]
         assert env.trainings > 0
-        done = finish(client, client.post("/api/workspace/tune", json=tune))
+        done = finish(
+            client, client.post("/api/workspace/tune", json=_LAUNCHES["tune"])
+        )
         assert done["status"] == "completed", done["error"]
         for _ in range(2):
             url = f"/api/jobs/{done['job_id']}/retune"
@@ -82,3 +87,24 @@ def test_fit_tune_and_a_chain_of_retunes_run_on_one_load(
 
     assert len(refs) == 1
     assert refs.pop().startswith("n1:")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("route", ["fit", "tune", *ROUTES])
+def test_the_worker_compares_and_accepts_the_data_before_it_trains(
+    route: str, mode: Mode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comparison is the real one, in the process and thread that train."""
+    env = RelaunchEnv(tmp_path, monkeypatch)
+    url, body = f"/api/workspace/{route}", _LAUNCHES.get(route)
+    if route in ROUTES:
+        url, body = f"/api/jobs/{env.parent(route).job_id}/{route}", body_of(route)
+
+    with env.app(mode) as client:
+        load(client, env.data)
+        done = finish(client, client.post(url, json=body))
+
+    assert done["status"] == "completed", done["error"]
+    assert env.trainings > 0
+    steps = env.steps_of_the_trainer(mode)
+    assert steps == ["accepted", *["trained"] * env.trainings]

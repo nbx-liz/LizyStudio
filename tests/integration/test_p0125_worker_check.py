@@ -14,12 +14,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.api import jobs as jobs_api
-from lizystudio.services.data import make_data_ref
+from lizystudio.services.data import load_dataframe, make_data_ref
 from lizystudio.services.jobs import JobStore
 from tests.p0118_support import (
     MODES,
     Broadcaster,
     Mode,
+    binary_frame,
     fit_config,
     new_job,
     run_job,
@@ -35,6 +36,7 @@ from tests.p0125_support import (
     files_of,
     finish,
     load,
+    same_bits,
     store_of,
     write_data,
 )
@@ -53,12 +55,15 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RelaunchEnv:
 
 
 def _assert_nothing_trained(
-    env: RelaunchEnv, client: TestClient, done: dict[str, Any]
+    env: RelaunchEnv,
+    client: TestClient,
+    done: dict[str, Any],
+    filename: str = "train.parquet",
 ) -> None:
     assert (env.trainings, env.tunings) == (0, 0)
     assert done["status"] == "failed"
     assert done["error"].startswith("DATA_MISMATCH: "), done["error"]
-    assert "'train.parquet' (300 rows, 4 columns)" in done["error"]
+    assert f"'{filename}' (300 rows, 4 columns)" in done["error"]
     assert "\n" not in done["error"]
     store = store_of(client)
     assert store.active_job_id is None
@@ -164,6 +169,44 @@ def test_a_relaunched_child_that_reads_an_overwritten_file_trains_nothing(
             _assert_nothing_trained(env, client, done)
         else:
             _assert_child_never_started(env, client, parent.job_id, done)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_fit_given_the_bits_of_its_floats_as_integers_trains_nothing(
+    mode: Mode, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = binary_frame().assign(x0=[0.0, 1.0] * 150)
+    env = RelaunchEnv(tmp_path, monkeypatch, ".csv", frame)
+    with env.app(mode) as client:
+        load(client, env.data)
+        write_data(env.data, same_bits(frame))
+        workspace: Any = client.app.state.workspace  # type: ignore[attr-defined]
+        workspace.dataframe = load_dataframe(str(env.data))
+        res = client.post("/api/workspace/fit", json={"config": _JOBS["fit"]})
+        _assert_nothing_trained(env, client, finish(client, res), "train.csv")
+
+
+@pytest.mark.parametrize("value", [{"a": 1}, [1, 2], {"a": [{"b": 1}]}])
+def test_a_child_that_reads_values_with_no_hash_reports_the_mismatch(
+    value: Any, env: RelaunchEnv
+) -> None:
+    """Such a frame has no fingerprint, so it is not the recorded data."""
+    store = JobStore(env.jobs_dir)
+    job = new_job(store, _JOBS["fit"], env.data)
+    write_data(env.data, env.frame.assign(x0=[value] * len(env.frame)))
+    broadcaster = Broadcaster()
+
+    done = run_job(
+        store, job, env.data, mode="subprocess", budget=None, broadcaster=broadcaster
+    )
+
+    assert done.status == "failed"
+    assert done.error is not None and done.error.startswith("DATA_MISMATCH: ")
+    assert "'train.parquet' (300 rows, 4 columns)" in done.error
+    [error] = broadcaster.of("error")
+    assert (error["code"], error["message"]) == ("DATA_MISMATCH", done.error)
+    assert (env.trainings, env.tunings) == (0, 0)
+    assert store.active_job_id is None
 
 
 # --- Both modes: what the browser is told -------------------------------------

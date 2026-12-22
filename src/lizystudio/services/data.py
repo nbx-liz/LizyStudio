@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 
 from lizystudio.api.errors import DataMismatchError, FileInvalidError
@@ -19,6 +21,8 @@ from lizystudio.backends.types import (
     SplitPreview,
 )
 from lizystudio.security import get_max_df_memory
+
+_logger = logging.getLogger(__name__)
 
 # PR-B3 / R-5.2: above this on-disk size, route CSV reads through a
 # chunked iterator that monitors deep memory usage between chunks. The
@@ -34,6 +38,16 @@ _CSV_CHUNK_ROWS = 100_000
 # P-0125: marks a fingerprint made from the column names and the values. One
 # without it was made from the values alone, by an earlier Studio.
 _NAMED_PREFIX = "n1:"
+# The widest dtype of each kind of number, by ``dtype.kind``.
+_WIDEST = {
+    "b": "bool",
+    "i": "int64",
+    "u": "uint64",
+    "f": "float64",
+    "c": "complex128",
+}
+# What pandas gives a missing string or category.
+_MISSING_HASH = np.uint64(2**64 - 1)
 
 
 def _load_csv_chunked(p: Path) -> pd.DataFrame:
@@ -92,18 +106,13 @@ def load_dataframe(path: str) -> pd.DataFrame:
     return pd.read_csv(p)
 
 
-def _row_hashes(df: pd.DataFrame) -> bytes:
-    """One hash per row, of its values and its index label."""
-    hashes: bytes = pd.util.hash_pandas_object(df).values.tobytes()  # type: ignore[union-attr]
-    return hashes
-
-
 def _values_fingerprint(df: pd.DataFrame) -> str:
     """The fingerprint before P-0125, still needed for the jobs that hold it.
 
-    It does not see the column names.
+    It does not see the column names, nor how the bits of a number are read.
     """
-    return hashlib.sha256(_row_hashes(df)).hexdigest()[:16]
+    rows: bytes = pd.util.hash_pandas_object(df).values.tobytes()  # type: ignore[union-attr]
+    return hashlib.sha256(rows).hexdigest()[:16]
 
 
 def _named_fingerprint(df: pd.DataFrame) -> str:
@@ -111,11 +120,51 @@ def _named_fingerprint(df: pd.DataFrame) -> str:
 
     The names are a JSON array, so ``["a,b", "c"]`` and ``["a", "b,c"]``
     differ. ``repr`` stands in for a label JSON has no form for, because every
-    data load makes a fingerprint and no label may fail it. The dtypes are not
-    part of it.
+    data load makes a fingerprint and no label may fail it. The rows are the
+    columns and then the index levels, each as its kind and one hash per value.
     """
-    names = json.dumps(df.columns.tolist(), default=repr).encode()
-    return _NAMED_PREFIX + hashlib.sha256(names + _row_hashes(df)).hexdigest()[:16]
+    columns: list[Any] = [column for _, column in df.items()]
+    levels = [df.index.get_level_values(i) for i in range(df.index.nlevels)]
+    digest = hashlib.sha256(json.dumps(df.columns.tolist(), default=repr).encode())
+    for values in (*columns, *levels):
+        kind, hashes = _kind_and_hashes(values)
+        digest.update(json.dumps(kind).encode())
+        digest.update(hashes.tobytes())
+    return _NAMED_PREFIX + digest.hexdigest()[:16]
+
+
+def _kind_and_hashes(values: pd.Series | pd.Index) -> tuple[str, np.ndarray]:
+    """How *values* are to be read, and one hash per value.
+
+    pandas hashes the bits of a number or a date, and the text of most other
+    objects, so ``1.0`` and ``4607182418800017408`` get one hash. The kind
+    tells such values apart. Numbers are widened first, so their width is not
+    part of it, and a category counts as its value.
+    """
+    dtype: Any = values.dtype
+    if isinstance(dtype, pd.CategoricalDtype):
+        kind, hashes = _kind_and_hashes(dtype.categories)
+        codes = pd.Categorical(values).codes  # -1, the missing one, reads the last
+        return kind, np.append(hashes, _MISSING_HASH)[codes]
+    if dtype.kind in _WIDEST:
+        return dtype.kind, _number_hashes(values, _WIDEST[dtype.kind])
+    if isinstance(dtype, pd.StringDtype):
+        kind = "string"
+    elif dtype == "object":
+        kind = pd.api.types.infer_dtype(values, skipna=True)
+    else:
+        kind = str(dtype)  # a date's unit and zone, a period's frequency
+    raw = values.to_numpy() if isinstance(dtype, np.dtype) else values.array
+    return kind, pd.util.hash_array(raw)
+
+
+def _number_hashes(values: pd.Series | pd.Index, widest: str) -> np.ndarray:
+    if isinstance(values.dtype, np.dtype):
+        return pd.util.hash_array(values.to_numpy(dtype=widest))
+    zero = np.zeros((), widest).item()
+    hashes = pd.util.hash_array(values.to_numpy(dtype=widest, na_value=zero))
+    hashes[np.asarray(values.isna())] = _MISSING_HASH
+    return hashes
 
 
 def matches_data_ref(dataframe: pd.DataFrame | None, ref: DataRef | None) -> bool:
@@ -124,13 +173,18 @@ def matches_data_ref(dataframe: pd.DataFrame | None, ref: DataRef | None) -> boo
     The shape and the fingerprint decide, not the path or the file name, so a
     copy or a new upload of the same file matches. The fingerprint is computed
     again by the formula that made the one in *ref*. Whatever cannot be
-    compared does not match.
+    compared does not match: values with no hash (dicts, lists, arrays) never
+    got a fingerprint, so they are not the recorded data.
     """
     if dataframe is None or ref is None or dataframe.shape != tuple(ref.shape):
         return False
     named = ref.fingerprint.startswith(_NAMED_PREFIX)
     fingerprint = _named_fingerprint if named else _values_fingerprint
-    return fingerprint(dataframe) == ref.fingerprint
+    try:
+        return fingerprint(dataframe) == ref.fingerprint
+    except TypeError as exc:
+        _logger.warning("event='data.no_fingerprint' error=%s", exc)
+        return False
 
 
 def require_job_data(
