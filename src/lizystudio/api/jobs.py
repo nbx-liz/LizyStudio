@@ -303,12 +303,22 @@ def pause_job(
     job answers 400 ``JOB_NOT_RUNNING`` (P-0119). The paused job keeps
     the slot so the user's subsequent /unpause click resumes the same
     job in place (P-0099 v3-20c invariant).
+
+    A Re-tune or Resume child answers 400 ``JOB_NOT_PAUSEABLE`` (P-0128):
+    it keeps no study an unpause could continue.
     """
     job = _get_job_or_404(job_id, job_store)
     if job.job_type != "tune":
         raise StudioError(
             "JOB_NOT_PAUSEABLE",
             f"Pause is only available on tune jobs (job_type: {job.job_type})",
+            400,
+        )
+    if job.parent_job_id is not None:
+        raise StudioError(
+            "JOB_NOT_PAUSEABLE",
+            "A Re-tune or Resume job cannot be paused: it could not be continued. "
+            "Let it finish, or cancel it.",
             400,
         )
     try:
@@ -398,6 +408,15 @@ def _require_unpausable(
         raise StudioError(
             "JOB_NOT_PAUSED",
             f"Unpause requires a paused job (status: {job.status})",
+            400,
+        )
+    # P-0128: paused before such a pause was refused. It has no study of its
+    # own, so a relaunch would run the config's Tune anew and drop the trials.
+    if job.parent_job_id is not None:
+        raise StudioError(
+            "JOB_NOT_PAUSEABLE",
+            "This paused Re-tune or Resume job cannot be continued. Cancel it, "
+            "and start again from its original job.",
             400,
         )
     dataframe = ws.dataframe

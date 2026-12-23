@@ -285,6 +285,65 @@ describe("JobDetailPanel", () => {
     expect(screen.queryByText("Export")).not.toBeInTheDocument();
   });
 
+  it("does not offer Pause on a running Re-tune child", async () => {
+    // P-0128: the child keeps no study, so the API refuses its pause.
+    mockFetchJob.mockResolvedValue(
+      makeJob({
+        status: "running",
+        job_type: "tune",
+        completed_at: null,
+        parent_job_id: "parent-job",
+      }),
+    );
+
+    renderWithProviders(
+      <JobDetailPanel
+        jobId="test-job-1"
+        jobNumber={1}
+        onJobDeleted={vi.fn()}
+        onJobChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("Running");
+    expect(
+      screen.queryByRole("button", { name: /Pause tuning at next trial/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Cancel$/ })).toBeVisible();
+  });
+
+  it("offers only Cancel on a Re-tune child paused by an earlier version", async () => {
+    mockFetchJob.mockResolvedValue(
+      makeJob({
+        status: "paused",
+        job_type: "tune",
+        completed_at: null,
+        parent_job_id: "parent-job",
+      }),
+    );
+
+    renderWithProviders(
+      <JobDetailPanel
+        jobId="test-job-1"
+        jobNumber={1}
+        onJobDeleted={vi.fn()}
+        onJobChanged={vi.fn()}
+      />,
+    );
+
+    const notice = await screen.findByTestId("paused-notice");
+    expect(notice).toHaveTextContent(/cannot be continued/);
+    expect(notice).not.toHaveTextContent(/Click Resume/);
+    expect(
+      screen.queryByRole("button", { name: /Resume paused tuning/i }),
+    ).not.toBeInTheDocument();
+    // It has no study of its own to discard.
+    await userEvent.click(screen.getByRole("button", { name: /^Cancel$/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/Its original job is kept/);
+    expect(dialog).not.toHaveTextContent(/Optuna study/);
+  });
+
   it("does NOT show Pause on a running fit job", async () => {
     // P-0099 v3-20f: pause is tune-only. Fit jobs train a single model
     // with the user's chosen params and have no usable resume target.

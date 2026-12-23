@@ -641,6 +641,9 @@ export interface paths {
          *     job answers 400 ``JOB_NOT_RUNNING`` (P-0119). The paused job keeps
          *     the slot so the user's subsequent /unpause click resumes the same
          *     job in place (P-0099 v3-20c invariant).
+         *
+         *     A Re-tune or Resume child answers 400 ``JOB_NOT_PAUSEABLE`` (P-0128):
+         *     it keeps no study an unpause could continue.
          */
         post: operations["pause_job_api_jobs__job_id__pause_post"];
         delete?: never;

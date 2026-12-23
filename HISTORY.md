@@ -6343,3 +6343,105 @@ worker が動いている間、`current_job_id` はその job を指し、`?job_
 - Codex critique: 2 round（`ls-p0127-critique-20261223T042615Z-6db3554a`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#617 comment 7980032039](https://github.com/nbx-liz/LizyStudio/issues/617#issuecomment-7980032039)）。
 - **Implementation（2026-12-23）:** `start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。
+
+### P-0128: Tune の一時停止を、実行中の round の次の試行の終わりで効かせる（Change Gate: 状態遷移、Issue #719）
+
+- 2026-12-23 起票（accepted）。owner の決定（同日）: 子 job は一時停止を受け付けない。重複した試行（B）は LizyML に Issue を出し、#719 は待たない。
+- **Related:** P-0099（`paused`、INV-4）、P-0116 D3 / D4（unpause と study の round）、P-0118（メモリの予算で止めた試行の件数）、P-0119（遷移 primitive）、H-0062（Re-tune / Resume の子 job）
+
+Gate-category: state-machine
+
+#### Motivation
+
+画面と BLUEPRINT は「次の trial の終わりで止まる」としているが、実際は実行中の round の残りをすべて走らせてから `paused` になる。
+
+- 進捗の callback は `PausedError`（`Exception`）を投げる。lizyml 0.24 は callback の `Exception` を警告にして続ける（`tuning/tuner.py` の `_progress_cb`）。
+- cancel が効くのは、`_bridge` が `CancelledError` を `KeyboardInterrupt`（`BaseException`）に変えているからである。`PausedError` は変えていない。
+
+develop `574de1d` と同じ code、lizyml 0.24.0、fixture の Tune で測った結果（試作は source を変えず、test の中で adapter を包んだもの）:
+
+| 場面 | 今 | 試作 |
+|---|---|---|
+| 8 試行、1 試行目の直後に一時停止 | 8 試行すべて実行。round は `completed` | 2 試行で停止。round は `open` |
+| その再開 | 0 試行（結果の復元だけ） | 残り 6 試行。合計 8 |
+| 3 round の Tune を round 2 で一時停止 | 未測定 | round 2 の途中で停止し、再開で round 2 の残りと round 3 を実行。合計 9 |
+| 最後の試行で一時停止を検出 | 未測定 | `paused`、round は `open`。再開は 0 試行で完了 |
+| timeout 6 秒、2 試行の後に一時停止 | 未測定 | 残り時間を引き継いで完了 |
+
+どの停止でも `RUNNING` のまま残った試行はない。lizyml の callback は、試行の結果を保存したあとで呼ばれるためである。
+
+調査で、別の不具合を 2 つ見つけた。
+
+- **A. Re-tune / Resume の子 job は、再開すると作業を失う（今もある）。** 子 job は Optuna の保存先（`optuna.db`）を持たない。親 5 試行 + Re-tune 6 試行を一時停止して再開すると、11 試行の study は使われず、job の設定の 5 試行を新しく走らせて `completed` になる。エラーも警告も出ない。
+- **B. 早い段階で一時停止して再開すると、同じ試行がやり直される（lizyml 側）。** lizyml は再開のたびに sampler を同じ seed で作り直す。sampler は、有効な試行が一定の数に達するまで乱数で値を選ぶので、その間は同じ値がもう一度出る。
+
+| 一時停止の位置（20 試行） | 重複した試行 |
+|---|---|
+| 4 試行の後 | 4 |
+| 4 試行と 8 試行の後（2 回） | 6 |
+| 13 試行の後 | 0 |
+| なし | 0 |
+
+B は、round の間で止まる今の経路でも起きる（3 round × 3 試行、round 1 で一時停止: 3 試行が重複）。1 つの round の Tune では、この変更で初めて起きるようになる。
+
+#### Purpose
+
+round の実行中に Tune を一時停止すると、次に終わる試行で止まり、再開は次の試行番号から続く。再開できない job は、一時停止を受け付けない。
+
+#### 設計
+
+1. **round の中の停止（adapter）:** `_bridge` は `PausedError` を、adapter の中だけで使う `BaseException` の subclass に変えて lizyml の外へ出す。`tune` は、round の呼び出し（最初の round と、続く round の loop）を囲んでそれを受け、`PausedError` に戻す。
+   - Service 層、subprocess の子、遷移 primitive は、今と同じ `PausedError` を受け取る。変更はない。
+   - `KeyboardInterrupt` は使わない。cancel、SIGTERM と区別できなくなるため。
+   - `_run_tune_round` の `finally`（予算の log）は、cancel と同じく通る。その log の書き込みが失敗すると、一時停止ではなくその例外で終わる（cancel にも今ある縁）。
+2. **cancel との順序:** 変えない。両方が要求されていれば cancel が勝つ。
+3. **メモリの予算の件数（P-0118）:** `tune_section` は変えない。一時停止は進捗の callback の中で検出され、件数はその前に足される。抜けたあとに書かれない lizyml の失敗の log は、件数に影響しない。件数も分母も正確なので、中断の文にはしない。
+4. **Re-tune / Resume の子 job（A）:** `parent_job_id` を持つ job（子を作る 2 つの経路の両方が付ける）の `POST /pause` を、flag を書く前に 400 `JOB_NOT_PAUSEABLE` で拒否する。画面は Pause を出さない。
+   - 更新の前から `paused` の子 job は、`POST /unpause` を、ほかの検査の前に同じ code で拒否し、`paused` のまま残す。画面は Resume を出さず、「続きから再開できない。Cancel で終える」と案内する。cancel で slot が空く。
+5. **進捗の番号:** 試行の表の `number` は、lizyml の通し番号（`cumulative_trials - 1`）にする。最初の Tune は 0 から、再開後は保存ずみの試行の次から、Re-tune の子は親の試行の次から続く。文言に出す round の中の番号は変えない。
+
+#### 覆えない範囲
+
+- **試行の途中では止まらない。** 1 試行が長いと、その終わりまで待つ。要求の直後に終わった試行の次の 1 件が走ることもある（測定では、1 試行目の後の要求で 2 試行目まで走った）。
+- **round の外の一時停止は今と同じ。** 最初の試行の前、round の間、最後の round の後、auto-fit の前後の callback でも止まる。Tune が終わったあとに止まった job は、再開で結果を復元し、auto-fit をやり直す。最後の callback のあとの要求は、受け付けても `completed` で終わることがある。
+- **B（重複した試行）:** Studio では直せない。seed は学習にも使われるので、再開のときだけ変えると結果が変わる。LizyML に Issue を出し、直るまでは CHANGELOG に書く。重複の数は、上の表の測定の範囲だけを言う。sampler が乱数で選ぶ期間は、失敗した試行があると延びうる。
+- **再開後の途中経過の表とグラフ** は、再開後の試行だけを出す。完了後の結果には全試行が出る。
+- **子 job の一時停止と再開** は、使えないままになる。支えるには、親の study を子の保存先へ写す設計が要る。
+- **最初の試行の前に 2 回続けて一時停止した job（今もある）:** 1 回目の再開が空の `optuna.db` を作り、2 回目の再開は `model_meta.json` がないため 400 `PICKLE_INCOMPATIBLE` になる（実測）。試行は 1 つも終わっていないので、失う作業はない。別の Issue にする。
+- **checkpoint の保存に失敗した job:** 試行ごとの保存は、失敗しても警告だけで続く。すべて失敗したまま途中で止まると `model_meta.json` がなく、再開は 400 `PICKLE_INCOMPATIBLE` になる。今は round の後にもう一度保存するが、途中で止まるとそこを通らない。
+- **更新の途中の子 job:** 古い server が受け付けた一時停止は、その server の間は効く。`paused` が保存されていれば設計 4 のとおり残る。`running` のまま server が止まれば、今と同じく `failed`（CANCEL があれば `cancelled`）になる。
+
+#### Alternatives
+
+- **lizyml に協調的な停止を足してもらう:** 正式な方法だが、release を待つ間、不具合が残る。cancel がすでに `BaseException` に頼っているので、Studio だけで直せる。lizyml の `Tuner` の round を実行する関数の docstring は、`BaseException` をそのまま通すと書いている（公開 API の約束ではないので、AC 1 の実 lizyml の test で守る）。
+- **`PausedError` 自体を `BaseException` にする:** 変更は小さいが、広い `except Exception` を持つほかの場所の動作まで変わる。
+- **子 job も保存先を持たせて再開できるようにする:** 利用者には最もよいが、checkpoint と保存の設計が変わる。別の Issue にする。
+- **B が直るまで #719 を待つ:** 今は、一時停止で節約できる試行が 0 である。重複があっても、残りの試行を後に回せる利点のほうが大きい。
+
+#### Compatibility
+
+- `BackendAdapter`、共通型、保存の形式: 変更なし。
+- API: 子 job の `POST /pause` と `POST /unpause` が、200 から 400 `JOB_NOT_PAUSEABLE` に変わる。code は既存のもの。
+- 更新の前に一時停止した親の Tune は、今と同じ検査（同じデータ、続けられる study、読める `model_meta.json` と同じ lizyml の major.minor）を通れば再開できる。
+
+#### Acceptance Criteria
+
+test は実 lizyml で走らせる。一時停止の要求は、狙った試行が保存されたあと、次の試行の callback が flag を見る前に出す（barrier で止める）。試行の数と状態は、画面の frame ではなく `optuna.db` と lineage から読む。
+
+1. [ ] **次の試行で止まる:** 8 試行の Tune で、1 試行目の後に要求する。`paused` が保存されたとき、試行はちょうど 2 つ、`RUNNING` は 0、round は `open`、`progress_callback raised an exception` の警告はない。thread と subprocess の両方で確かめる。今の code では落ちる。
+2. [ ] **同じ study の続きを走る:** 試行数が 3 / 5 / 5 の 3 round の Tune を、round 2 の 1 試行目の後の要求で止める。再開し、同じ job を `POST /pause` でもう一度、round 3 の途中で止め、また再開する。止まるたびに、`open` の round の番号と、その round で終わった試行のちょうどの数を確かめる（round の終わりや次の round の始めで止まれば落ちる）。止まるたびと完了後に、前の試行が番号も値もそのまま残り、番号が連続することも確かめる。1 回は、server を起動し直し、同じデータを読み込んでから再開する。
+3. [ ] **timeout:** 試行の長さを決めて測る。再開後は残り時間だけを使い、timeout を最初から取り直すと試行数が増えて落ちる。時間を使い切り、試行の枠が残った round は、再開で試行を足さずに閉じる。
+4. [ ] **最後の試行で検出した一時停止:** `paused` のとき round は `open` で、予算は使い切っている。再開は試行を足さずに同じ round を閉じ、job は `completed` になる。今の code では、round がすでに閉じているので落ちる。
+5. [ ] **すべて失敗した試行:** 失敗だけの試行がある `open` の round で止める。再開は同じ round の残りの数だけ走り、`TUNING_FAILED` になる。成功した round 1 の後の round 2 で、予算を使い切って止めた場合も確かめる。再開は試行を 1 つも足さず、同じ round 2 が `failed` として閉じ、job は `failed`、frame の code は `TUNING_FAILED` になる。
+6. [ ] **cancel は変わらない:** 試行の callback の中で確かめる。(a) cancel だけ。(b) callback の前に pause、次に cancel（逆の順では pause が拒否される）。(a) と (b) では、親が子へ送る SIGTERM を止めておき、worker 自身の結果が `cancelled` であることと、止まった試行の数を確かめる（親の保存は CANCEL があれば何でも `cancelled` にするので、job の status だけでは足りない）。(c) worker の結果が `paused` になったのを見てから、親が保存する前に cancel する。どれも `cancelled` で終わり、(b) と (c) では `paused` の status も frame も出ない。(d) CANCEL を立てずに、試行の実行中の子へ SIGTERM を送ると `cancelled` になる。
+7. [ ] **件数:** 2 つの場合を確かめる。一時停止を検出する試行が、メモリの予算で止められた場合と、前に止められた試行があり、検出する試行は `COMPLETE` の場合である（前者だけでは、callback での数え漏れが見えない）。親に保存された警告は、理由別の件数と分母が実際の数と一致する。再開後の警告は 0 から数え、前の警告も残る。thread と subprocess の両方で確かめる。
+8. [ ] **子 job:** Re-tune と Resume の子で、`POST /pause` は 400 `JOB_NOT_PAUSEABLE`、PAUSE file は作られず、job は走り続ける。すでに `paused` の子は、server を起動し直し、データを読み込む前に確かめる。`POST /unpause` は同じ code で（検査の後に拒否すると `WORKSPACE_NO_DATA` になって落ちる）、job は `paused` のまま、cancel で slot が空く。画面は、動いている子に Pause を、`paused` の子に Resume を出さず、案内の文を変える。親の Tune の画面は変わらない。
+9. [ ] **進捗の番号:** 最初の Tune は 0 から、再開後は保存ずみの試行の次から、Re-tune の子は親の試行の次から続く。
+10. [ ] **E2E:** `tune-resume.spec.ts` は、最初の試行の進捗が出てから一時停止する（今は `running` の直後なので、1 試行も走らずに止まることがある）。AC 1 と同じく、保存された試行の数、`open` の round、`RUNNING` が 0 であることを study から読み、再開後に続きから増えて合計が `n_trials` になることを確かめる。
+11. [ ] **今の動作を前提にした test:** round が閉じてから止まることに頼る test（`test_unpause_study_continuation.py`、`pause_after_round_one` を使う P-0118 と P-0125 の test）は、確かめる内容を変えない。閉じた round が要るものは、`Model.tune` が返ったあとに要求する形に直す。`test_p0126_supervisor.py` は、最初の学習中に一時停止して 2 試行の保存を期待しているので、1 試行に直す。同じ前提の test がほかにないかも全 suite で確かめる。
+12. [ ] **古い説明:** `test_unpause_study_continuation.py` の #719 の注記、`_bridge` を写した `test_reg_0065`、BLUEPRINT の pause / unpause と `JOB_NOT_PAUSEABLE` の行、CHANGELOG を合わせる。B の LizyML の Issue 番号を書く。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0128-critique-20261223T104730Z-d6d5f1d2`）、どちらも CHANGES_REQUESTED。重い指摘は 2 round とも Acceptance Criteria と test についてで、設計の誤りの指摘はない。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#719 comment 7990091522](https://github.com/nbx-liz/LizyStudio/issues/719#issuecomment-7990091522)）。あわせて起票した Issue: 重複した試行 = nbx-liz/LizyML#482、子 job の一時停止 = #848、最初の試行の前の 2 回の一時停止 = #849。

@@ -160,6 +160,14 @@ export function JobDetailPanel({
   // workspace's training slot and can be resumed in place via
   // POST /api/jobs/{id}/unpause OR cancelled outright.
   const isPaused = job.status === "paused";
+  // P-0128: a Re-tune / Resume child can neither be paused nor continued.
+  const isChildJob = job.parent_job_id != null;
+  let cancelQuestion = "Are you sure you want to cancel this running job?";
+  if (isPaused) {
+    cancelQuestion = isChildJob
+      ? "Are you sure you want to cancel this paused job? Its original job is kept."
+      : "Are you sure you want to cancel this paused job? The saved Optuna study will be discarded.";
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -203,8 +211,18 @@ export function JobDetailPanel({
             className="text-sm text-muted-foreground"
             data-testid="paused-notice"
           >
-            This tune is paused. Click <strong>Resume</strong> to continue from
-            the next trial, or <strong>Cancel</strong> to discard.
+            {isChildJob ? (
+              <>
+                This Re-tune or Resume job is paused and cannot be continued.
+                Click <strong>Cancel</strong> to end it, then start again from
+                its original job.
+              </>
+            ) : (
+              <>
+                This tune is paused. Click <strong>Resume</strong> to continue
+                from the next trial, or <strong>Cancel</strong> to discard.
+              </>
+            )}
           </p>
         )}
 
@@ -313,8 +331,9 @@ export function JobDetailPanel({
         )}
         {/* P-0099 v3-20f: Pause for running tune jobs. Pause is a
          tune-only action — fit jobs are short-running by design and
-         have no useful resume target. */}
-        {isRunning && job.job_type === "tune" && (
+         have no useful resume target. A Re-tune / Resume child has no
+         study to continue, so the API refuses its pause (P-0128). */}
+        {isRunning && job.job_type === "tune" && !isChildJob && (
           <PauseActionButton jobId={job.job_id} />
         )}
         {/* P-0099 v3-20f: Resume + Cancel for paused tune jobs. The
@@ -323,7 +342,7 @@ export function JobDetailPanel({
          /resume child-job lineage on failed parents. */}
         {isPaused && job.job_type === "tune" && (
           <>
-            <UnpauseActionButton jobId={job.job_id} />
+            {!isChildJob && <UnpauseActionButton jobId={job.job_id} />}
             <Button
               variant="outline"
               size="sm"
@@ -370,11 +389,7 @@ export function JobDetailPanel({
           <DialogHeader>
             <DialogTitle>Cancel job?</DialogTitle>
           </DialogHeader>
-          <p className="text-sm">
-            {isPaused
-              ? "Are you sure you want to cancel this paused job? The saved Optuna study will be discarded."
-              : "Are you sure you want to cancel this running job?"}
-          </p>
+          <p className="text-sm">{cancelQuestion}</p>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setCancelConfirm(false)}>
               No
