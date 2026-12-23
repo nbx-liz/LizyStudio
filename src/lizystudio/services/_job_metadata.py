@@ -21,7 +21,6 @@ flags, or lineage — those concerns live in their own collaborators that
 from __future__ import annotations
 
 import builtins
-import json
 import logging
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -138,6 +137,35 @@ def _read_warnings(meta: dict[str, Any], job_id: str) -> list[str]:
     return []
 
 
+JobStatus = Literal["pending", "running", "completed", "failed", "cancelled", "paused"]
+
+
+# The type of every value in ``meta.json`` except ``data_ref`` and ``warnings``,
+# which have their own readers.
+_TEXT_FIELDS = ("status", "backend_name", "job_type", "created_at")
+_OPTIONAL_TEXT_FIELDS = ("completed_at", "model_path", "error", "parent_job_id")
+
+
+def _check_row(meta: dict[str, Any], job_id: str) -> None:
+    """Raise ``ValueError`` when a value of *job_id*'s row has a wrong type, or
+    the row names another job (P-0129).
+
+    The lifecycle compares, sorts and writes by these values, so a wrong one
+    must fail here, where the readers expect a damaged row.
+    """
+    wrong = [k for k in _TEXT_FIELDS if not isinstance(meta[k], str)]
+    wrong += [
+        k for k in _OPTIONAL_TEXT_FIELDS if not isinstance(meta.get(k), str | None)
+    ]
+    if not isinstance(meta["config"], dict):
+        wrong.append("config")
+    if meta["job_id"] != job_id:
+        wrong.append("job_id")
+    if wrong:
+        msg = f"Damaged metadata of job {job_id}: {', '.join(wrong)}"
+        raise ValueError(msg)
+
+
 @dataclass
 class Job:
     """Persistent job metadata."""
@@ -150,14 +178,7 @@ class Job:
     # ``tests/regression/test_inv_state_machine.py``; runtime assertion
     # of illegal transitions lives in the P-0119 lifecycle primitive's one
     # status writer (``JobLifecycle._write_status_locked``).
-    status: Literal[
-        "pending",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "paused",
-    ]
+    status: JobStatus
     backend_name: str
     config: dict[str, Any]
     data_ref: DataRef
@@ -259,7 +280,8 @@ class JobMetadataStore:
         Entries that disappear or become unreadable between ``iterdir``
         and :meth:`load_job` (concurrent delete, partial write, corrupted
         meta.json) are skipped with a warning rather than crashing the
-        whole listing.
+        whole listing, which the startup recovery reads too. A damaged row
+        can fail in any way, so every error counts.
         """
         jobs: builtins.list[Job] = []
         if not self.jobs_dir.exists():
@@ -269,7 +291,7 @@ class JobMetadataStore:
                 continue
             try:
                 job = self.load_job(d.name)
-            except (FileNotFoundError, OSError, json.JSONDecodeError, KeyError):
+            except Exception:  # noqa: BLE001
                 _logger.warning(
                     "Skipping unreadable job directory %s", d.name, exc_info=True
                 )
@@ -369,10 +391,12 @@ class JobMetadataStore:
         """Deserialise a job (meta + fit/tune result sidecars) from disk.
 
         Raises the underlying ``OSError`` / ``json.JSONDecodeError`` /
-        ``KeyError`` if ``meta.json`` is missing or corrupt — callers
-        that want a ``None`` fallback should go through :meth:`get`.
+        ``KeyError`` / ``ValueError`` if ``meta.json`` is missing or
+        corrupt — callers that want a ``None`` fallback for a missing one
+        should go through :meth:`get`.
         """
         meta = read_job_json(self.path_for(job_id, "meta"))
+        _check_row(meta, job_id)
 
         fit_result = None
         fit_path = self.path_for(job_id, "fit_result")

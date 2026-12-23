@@ -80,7 +80,8 @@ class JobControlFlags:
 
     def mark_cancel_in_memory(self, job_id: str) -> None:
         """Set only the in-memory cancel flag (the delete path, whose job
-        directory is about to be removed; its worker still sees the flag)."""
+        directory is about to be removed, and a force-released run; its
+        worker still sees the flag)."""
         with self._cancel_lock:
             self._cancel_requested.add(job_id)
 

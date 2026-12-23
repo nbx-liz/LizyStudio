@@ -13,12 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pausing a Tune stops it at the next trial that ends (P-0128, #719). Until now the rest of the running round ran first, so a Tune of one round ran every trial before it was paused. Resume runs the trials that are left. A trial that is running is not cut short.
   - After an early pause, the first resumed trials can repeat trials that already ran, because lizyml starts its random phase again (nbx-liz/LizyML#482). In a Tune of 20 trials paused after 4, 4 trials were repeated; paused after 13, none.
 - The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
-- A config import and a data load no longer change the workspace under a job, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
+- A config import no longer changes the workspace under a pending, running or paused job, nor does a data load under a pending or running one, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
 - `/fit` and `/tune` start a job only with the config, the Tune settings and the data they validated. When one of them changes while the job is starting, the answer is `409 JOB_CONFLICT` and no job is created; of two launches at once, the one that saved its config last can start (P-0129).
 - The Workspace page locks its inputs whenever a job holds the workspace, however the page was opened (P-0129, #843). After a browser reload, on the way back from the Jobs page, or with another job's results open, the inputs used to look editable during a training while nothing was saved. The page unlocks by itself when the job ends, and then shows the configuration the server holds.
 - The page sends no configuration while a job runs. A reload during a training sent one save and showed "Config is locked while a job is running"; with a configuration that has no metrics, it sent about 16 saves a second until the training ended (P-0129).
 - After a Fit or Tune that was started on a page opened with a link to an older job, the results stay on the new job when it ends. They used to go back to the older one (P-0129).
 - A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again. The page replaced them with the default ones (P-0129).
+- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job is damaged, also when only one value has a wrong type: the reset clears the workspace, and the start leaves that job out (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 
 ### Added
