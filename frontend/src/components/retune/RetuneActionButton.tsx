@@ -60,7 +60,7 @@ export function RetuneActionButton({
   const [nTrials, setNTrials] = useState<string>(String(defaultNTrials));
 
   // P-0129: the Workspace's lock; a page without one never locks here.
-  const { configLocked, trackLaunch } = useWorkspaceLockState();
+  const { configLocked, launch } = useWorkspaceLockState();
   const disabled = !hasCheckpoint || disabledReason != null || configLocked;
   const tooltip =
     disabledReason ??
@@ -72,23 +72,23 @@ export function RetuneActionButton({
   const handleStart = () => {
     if (configLocked) return;
     const body = { n_trials: parsed };
-    const launch = mutation.mutateAsync(
-      { jobId, body },
-      {
-        onSuccess: (res) => {
-          toast.success(`Re-tune started (${res.job_id})`);
-          setOpen(false);
-          // Switch the workspace selection to the child so the user sees
-          // progress immediately. Without this the UI keeps showing the
-          // completed parent and the re-tune appears to do nothing.
-          onStarted?.(res.job_id);
+    launch(() =>
+      mutation.mutateAsync(
+        { jobId, body },
+        {
+          onSuccess: (res) => {
+            toast.success(`Re-tune started (${res.job_id})`);
+            setOpen(false);
+            // Switch the workspace selection to the child so the user sees
+            // progress immediately. Without this the UI keeps showing the
+            // completed parent and the re-tune appears to do nothing.
+            onStarted?.(res.job_id);
+          },
         },
-        onError: (err: Error) => {
-          toast.error(`Re-tune failed: ${getErrorMessage(err)}`);
-        },
-      },
-    );
-    trackLaunch(launch);
+      ),
+    ).catch((err: unknown) => {
+      toast.error(`Re-tune failed: ${getErrorMessage(err)}`);
+    });
   };
 
   const parsed = Number.parseInt(nTrials, 10);

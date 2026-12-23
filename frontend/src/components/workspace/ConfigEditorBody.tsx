@@ -8,7 +8,7 @@
 
 import { AlertTriangle, Info } from "lucide-react";
 import { type ConfigError, isBlockingError } from "@/api/types";
-import { ConfigForm } from "./ConfigForm";
+import { type ConfigChangeHandler, ConfigForm } from "./ConfigForm";
 import { TuneTab } from "./TuneTab";
 
 export interface ConfigEditorBodyProps {
@@ -31,7 +31,7 @@ export interface ConfigEditorBodyProps {
   schema: any | undefined;
   config: Record<string, unknown> | undefined;
   // May return a promise (whether the save landed); it is not read here.
-  onChange: (newConfig: Record<string, unknown>) => unknown;
+  onChange: ConfigChangeHandler;
   task: string | null;
   // biome-ignore lint/suspicious/noExplicitAny: UI schema shape passes straight through
   uiSchema: any | undefined;

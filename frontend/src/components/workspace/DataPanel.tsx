@@ -10,6 +10,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { buildSyncedConfig } from "@/hooks/buildSyncedConfig";
+import type { HydrationOutcome, ServerData } from "@/hooks/useDataLoad";
 import {
   TASK_OPTIONS,
   type TaskType,
@@ -55,18 +56,23 @@ export interface DataPanelHandle {
    * Workspace snapshot. WorkspacePage calls this once on mount when
    * `/api/workspace/status` reports `has_data === true` so the UI
    * doesn't force the user to re-enter the CSV path on every browser
-   * reload.
+   * reload. Resolves with what became of it (see `useDataLoad`).
    */
-  hydrateFromServer: (params: {
-    path: string;
-    shape: [number, number];
-    target: string | null;
-    task: TaskType | null;
-  }) => Promise<void>;
+  hydrateFromServer: (
+    params: {
+      path: string;
+      shape: [number, number];
+      target: string | null;
+      task: TaskType | null;
+    },
+    source?: ServerData & { asOf: number; newPath: boolean },
+  ) => Promise<HydrationOutcome>;
+  /** P-0129: whether the panel shows the data the status tells of. */
+  showsData: (data: ServerData) => boolean;
   /** P-0129: show the selection a stored config stands for; send nothing. */
   alignWithServer: (config: Record<string, unknown>) => void;
-  /** The path in the data source field. */
-  dataPath: string;
+  /** The path of the data shown. */
+  loadedPath: string;
 }
 
 export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
@@ -109,6 +115,8 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
       handleColumnExpand,
       hydrateFromServer,
       alignWithServer,
+      loadedPath,
+      showsData,
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
 
     // P-0129: besides a job this page started, the lock of any other job.
@@ -130,7 +138,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
           const base = await fetchConfig();
           return buildSyncedConfig({
             base: base as Record<string, unknown>,
-            dataPath,
+            dataPath: loadedPath,
             target,
             task,
             overrides,
@@ -141,10 +149,12 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
         },
         hydrateFromServer,
         alignWithServer,
-        dataPath,
+        showsData,
+        loadedPath,
       }),
       [
-        dataPath,
+        loadedPath,
+        showsData,
         target,
         task,
         overrides,

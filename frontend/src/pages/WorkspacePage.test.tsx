@@ -136,6 +136,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
           task: string | null;
         }) => Promise<void>;
         alignWithServer: () => void;
+        showsData: () => boolean;
       }>,
     ) => {
       capturedDataPanelProps = props;
@@ -152,6 +153,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
             hydrateCallsRef.current.push(params);
           },
           alignWithServer: () => {},
+          showsData: () => true,
         }),
         [],
       );

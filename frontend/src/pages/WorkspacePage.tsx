@@ -7,7 +7,7 @@ import {
   getValidationErrors,
   summarizeValidationErrors,
 } from "@/api/errors";
-import { useConfig, useUiSchema } from "@/api/queries";
+import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
 import { queryKeys } from "@/api/queryKeys";
 import {
   fetchConfig,
@@ -49,6 +49,11 @@ import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
 const MOBILE_QUERY = "(max-width: 767px)";
 
 type MobileTab = "data" | "model" | "results";
+
+const dataPathOf = (config: Record<string, unknown> | undefined) =>
+  ((config?.data as Record<string, unknown> | undefined)?.path as
+    | string
+    | undefined) ?? null;
 
 export function WorkspacePage() {
   const queryClient = useQueryClient();
@@ -131,6 +136,9 @@ export function WorkspacePage() {
   // immediately overwrite the cache via setQueryData on the test
   // path). Phase 4 routes user edits + undo/redo through the funnel,
   // so the wrapper-shaped cache entry now leaks into the next PUT.
+  // P-0129: the data path in the server's config, as far as this page knows:
+  // read or written here. Another path later means another tab's data.
+  const serverPathRef = useRef<string | null>(null);
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
       queryClient.getQueryData<Record<string, unknown>>(queryKeys.config()),
@@ -139,8 +147,12 @@ export function WorkspacePage() {
     // `ok: false`, and its consumers re-fetch. P-0124: the answer's
     // `config` is the stored view; this is the only cache writer of the
     // funnel path, and a malformed answer leaves the cache untouched.
-    onWriteCommitted: (saved) => commitWriteAnswer(queryClient, saved),
+    onWriteCommitted: (saved) => {
+      commitWriteAnswer(queryClient, saved);
+      serverPathRef.current = dataPathOf(saved?.config);
+    },
     isLocked: lock.refusesWrites,
+    lockNumber: lock.lockNumber,
     onLocked: lock.state.onRefused,
   });
 
@@ -157,11 +169,14 @@ export function WorkspacePage() {
   // P-0129: a manual load also counts, so a later unlock does not put the
   // snapshot of an older status over it.
   const hydrationRef = useRef<Promise<void> | null>(null);
-  // The data path of the config this page last took over from the server.
-  const takenPathRef = useRef<string | null>(null);
   const handleDataChanged = useCallback(() => {
     setHasData(true);
-    hydrationRef.current ??= Promise.resolve();
+    if (hydrationRef.current === null) {
+      hydrationRef.current = Promise.resolve();
+      serverPathRef.current = dataPathOf(
+        queryClient.getQueryData(queryKeys.config()),
+      );
+    }
     queryClient.invalidateQueries({ queryKey: queryKeys.config() });
   }, [queryClient]);
 
@@ -177,39 +192,67 @@ export function WorkspacePage() {
         return Promise.resolve();
       }
       const data = config.data as Record<string, unknown> | undefined;
-      const path = (data?.path as string | undefined) ?? "";
+      const path = dataPathOf(config);
       if (!path) return Promise.resolve();
       const shape = status.data_ref.shape;
       const hydration = panel
-        .hydrateFromServer({
-          path,
-          shape: [shape[0] ?? 0, shape[1] ?? 0],
-          target: (data?.target as string | undefined) ?? null,
-          task:
-            (config.task as
-              | "binary"
-              | "multiclass"
-              | "regression"
-              | undefined) ?? null,
-        })
+        .hydrateFromServer(
+          {
+            path,
+            shape: [shape[0] ?? 0, shape[1] ?? 0],
+            target: (data?.target as string | undefined) ?? null,
+            task:
+              (config.task as
+                | "binary"
+                | "multiclass"
+                | "regression"
+                | undefined) ?? null,
+          },
+          {
+            filename: status.data_ref.filename,
+            shape,
+            asOf: statusRequestOf(status),
+            newPath:
+              serverPathRef.current !== null && path !== serverPathRef.current,
+          },
+        )
         // The columns, the split and the blocks of the config too, so a
         // later sync cannot replace them with defaults (P-0129).
-        .then(() => panel.alignWithServer(config))
+        .then((outcome) => {
+          if (outcome === "failed") {
+            throw new Error("the data could not be read");
+          }
+          if (outcome === "replaced") return;
+          serverPathRef.current = path;
+          panel.alignWithServer(config);
+        })
         .catch((err) => {
           // Guard: if hydration fails (e.g. CSV moved on disk), reset
           // the latch so a subsequent successful refetch can retry.
-          hydrationRef.current = null;
-          console.warn("Workspace rehydration failed:", err);
+          if (hydrationRef.current === hydration) hydrationRef.current = null;
+          throw err;
         });
       hydrationRef.current = hydration;
-      takenPathRef.current = path;
       return hydration;
     },
     [],
   );
   useEffect(() => {
-    if (workspaceStatus && config) void hydrate(workspaceStatus, config);
+    if (!workspaceStatus || !config) return;
+    hydrate(workspaceStatus, config).catch((err) =>
+      console.warn("Workspace rehydration failed:", err),
+    );
   }, [workspaceStatus, config, hydrate]);
+
+  // P-0129: whatever path the config has when a lock begins, an import of this
+  // page included, is not news at the end of it.
+  const { configLocked } = lock.state;
+  useEffect(() => {
+    if (!configLocked) return;
+    serverPathRef.current =
+      dataPathOf(queryClient.getQueryData(queryKeys.config())) ??
+      serverPathRef.current;
+  }, [configLocked, queryClient]);
 
   // P-0129: before the controls come back, take over the server's config.
   // Another tab, or the launch itself, may have changed it.
@@ -223,22 +266,22 @@ export function WorkspacePage() {
       queryFn: ({ signal }) => fetchConfig({ signal }),
       staleTime: 0,
     });
-    const path =
-      ((fresh.data as Record<string, unknown> | undefined)?.path as
-        | string
-        | undefined) ?? null;
-    // Another tab saved a config for other data: show that data. Data loaded
-    // here under a paused Tune leaves the path of the config as it was.
+    const path = dataPathOf(fresh);
+    // Another tab loaded other data, or saved a config for it: show that
+    // data. Data loaded here under a paused Tune is on the page already, and
+    // leaves the path of the config as it was.
+    const panel = dataPanelRef.current;
+    const otherData =
+      status.data_ref != null && panel?.showsData(status.data_ref) === false;
     if (
-      takenPathRef.current !== null &&
-      path !== takenPathRef.current &&
-      path !== dataPanelRef.current?.dataPath
+      otherData ||
+      (path !== serverPathRef.current && path !== panel?.loadedPath)
     ) {
       hydrationRef.current = null;
     }
     await hydrate(status, fresh);
     return () => {
-      takenPathRef.current = path;
+      serverPathRef.current = path;
       dataPanelRef.current?.alignWithServer(fresh);
     };
   };
@@ -274,14 +317,24 @@ export function WorkspacePage() {
   }, []);
 
   const { isLocked, launch, recheck } = lock;
+  // P-0129: the server refuses a write under the new job, so what the user
+  // changed just before a launch goes first.
+  const writeFunnelRef = useRef(writeFunnel);
+  writeFunnelRef.current = writeFunnel;
+  const lockState = useMemo(
+    () => ({
+      ...lock.state,
+      launch: <T,>(send: () => Promise<T>) =>
+        launch(() => whenWritesSettle(writeFunnelRef.current), send),
+    }),
+    [lock.state, launch],
+  );
   const startJob = useCallback(
     async (label: "Fit" | "Tune", run: typeof runFit) => {
       if (isLocked()) return;
       try {
         const { job_id } = await launch(async () => {
-          // P-0129: the server refuses a write under the new job, so what
-          // the user changed just before the click goes first.
-          await whenWritesSettle(writeFunnel);
+          await whenWritesSettle(writeFunnelRef.current);
           return submitConfigOrUndefined();
         }, run);
         setCurrentJobId(job_id);
@@ -289,7 +342,7 @@ export function WorkspacePage() {
         toast.error(`${label} failed: ${getErrorMessage(err)}`);
       }
     },
-    [isLocked, launch, writeFunnel, setCurrentJobId, submitConfigOrUndefined],
+    [isLocked, launch, setCurrentJobId, submitConfigOrUndefined],
   );
   const handleFit = useCallback(() => startJob("Fit", runFit), [startJob]);
   const handleTune = useCallback(() => startJob("Tune", runTune), [startJob]);
@@ -368,7 +421,7 @@ export function WorkspacePage() {
   if (isMobile) {
     return (
       <ConfigWriteFunnelProvider funnel={writeFunnel}>
-        <WorkspaceLockProvider lock={lock.state}>
+        <WorkspaceLockProvider lock={lockState}>
           <Tabs
             value={mobileTab}
             onValueChange={(v) => setMobileTab(v as MobileTab)}
@@ -455,7 +508,7 @@ export function WorkspacePage() {
 
   return (
     <ConfigWriteFunnelProvider funnel={writeFunnel}>
-      <WorkspaceLockProvider lock={lock.state}>
+      <WorkspaceLockProvider lock={lockState}>
         <ResizablePanelGroup
           orientation="horizontal"
           className="h-full"

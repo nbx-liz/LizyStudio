@@ -57,7 +57,7 @@ export function ResumeActionButton({
   const [nTrials, setNTrials] = useState<string>(String(remainingTrials));
 
   // P-0129: the Workspace's lock; a page without one never locks here.
-  const { configLocked, trackLaunch } = useWorkspaceLockState();
+  const { configLocked, launch } = useWorkspaceLockState();
   const disabled = !hasCheckpoint || disabledReason != null || configLocked;
   const tooltip =
     disabledReason ??
@@ -69,20 +69,20 @@ export function ResumeActionButton({
   const handleStart = () => {
     if (configLocked) return;
     const body = { n_trials: parsed };
-    const launch = mutation.mutateAsync(
-      { jobId, body },
-      {
-        onSuccess: (res) => {
-          toast.success(`Resume started (${res.job_id})`);
-          setOpen(false);
-          onStarted?.(res.job_id);
+    launch(() =>
+      mutation.mutateAsync(
+        { jobId, body },
+        {
+          onSuccess: (res) => {
+            toast.success(`Resume started (${res.job_id})`);
+            setOpen(false);
+            onStarted?.(res.job_id);
+          },
         },
-        onError: (err: Error) => {
-          toast.error(`Resume failed: ${getErrorMessage(err)}`);
-        },
-      },
-    );
-    trackLaunch(launch);
+      ),
+    ).catch((err: unknown) => {
+      toast.error(`Resume failed: ${getErrorMessage(err)}`);
+    });
   };
 
   const parsed = Number.parseInt(nTrials, 10);

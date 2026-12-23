@@ -17,6 +17,7 @@ const { requests } = vi.hoisted(() => ({
   requests: [] as Array<{
     answer: (holder: Holder) => Promise<void>;
     fail: () => Promise<void>;
+    signal: AbortSignal;
   }>,
 }));
 
@@ -24,9 +25,10 @@ const flush = () =>
   act(async () => void (await vi.advanceTimersByTimeAsync(0)));
 
 vi.mock("@/api/workspace", () => ({
-  fetchWorkspaceStatus: () =>
+  fetchWorkspaceStatus: ({ signal }: { signal: AbortSignal }) =>
     new Promise((resolve, reject) => {
       requests.push({
+        signal,
         answer: async (holder) => {
           resolve({ has_data: true, active_job: holder });
           await flush();
@@ -100,6 +102,87 @@ describe("useWorkspaceLock", () => {
 
     await wait(LOCK_POLL_MS * 5);
     expect(requests).toHaveLength(1);
+  });
+
+  it("asks every 2 s beside an unanswered request, and takes any answer", async () => {
+    const lock = openLock();
+    for (let sent = 1; sent <= 3; sent += 1) {
+      expect(requests).toHaveLength(sent);
+      await wait(LOCK_POLL_MS);
+    }
+    // Slow, not lost: the first request is still open after three periods.
+    expect(requests).toHaveLength(4);
+    expect(lock.current.state.configLocked).toBe(true);
+    await requests[0].answer(null);
+    expect(lock.current.state.configLocked).toBe(false);
+    expect(requests.map(({ signal }) => signal.aborted)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    await wait(LOCK_POLL_MS * 5);
+    expect(requests).toHaveLength(4);
+  });
+
+  it("keeps the first and the newest of the unanswered requests", async () => {
+    const lock = openLock();
+    await wait(LOCK_POLL_MS * 9);
+    expect(requests).toHaveLength(10);
+    const open = requests.filter(({ signal }) => !signal.aborted);
+    expect(open).toEqual([requests[0], ...requests.slice(-3)]);
+    // A failure beside open requests changes nothing.
+    await requests[9].fail();
+    expect(lock.current.state.configLocked).toBe(true);
+    // However slow, the first answer counts.
+    await requests[0].answer(null);
+    expect(lock.current.state.configLocked).toBe(false);
+  });
+
+  it("asks no more after the unlock beside a request left unanswered", async () => {
+    let ready: (commit: () => void) => void = () => {};
+    prepare = () =>
+      new Promise((resolve) => {
+        ready = resolve;
+      });
+    const lock = openLock();
+    await requests[0].answer(null);
+    await wait(LOCK_POLL_MS);
+    expect(requests).toHaveLength(2);
+    await act(async () => ready(() => {}));
+    expect(lock.current.state.configLocked).toBe(false);
+    await wait(LOCK_POLL_MS * 5);
+    expect(requests).toHaveLength(2);
+
+    // The window comes back, and that request hangs too.
+    act(() => lock.current.recheck());
+    expect(requests).toHaveLength(3);
+    await wait(LOCK_POLL_MS * 5);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("asks every 2 s until the page is in line, then no more", async () => {
+    let ready: (commit: () => void) => void = () => {};
+    let attempts = 0;
+    prepare = () => {
+      attempts += 1;
+      return new Promise((resolve) => {
+        ready = resolve;
+      });
+    };
+    const lock = openLock();
+    await requests[0].answer(null);
+    for (let sent = 1; sent <= 3; sent += 1) {
+      expect(requests).toHaveLength(sent);
+      expect(lock.current.state.configLocked).toBe(true);
+      await wait(LOCK_POLL_MS);
+      await requests[sent].answer(null);
+    }
+    expect(attempts).toBe(1);
+    await act(async () => ready(() => {}));
+    expect(lock.current.state.configLocked).toBe(false);
+    await wait(LOCK_POLL_MS * 5);
+    expect(requests).toHaveLength(4);
   });
 
   it("does not trust the cached answer of an earlier visit", async () => {
@@ -252,6 +335,35 @@ describe("useWorkspaceLock", () => {
       await launched;
     });
     expect(refusedDuringSend).toBe(true);
+  });
+
+  it("a launch that hears of another job meanwhile is not sent", async () => {
+    const lock = openLock();
+    await requests[0].answer(null);
+    let prepared: () => void = () => {};
+    const send = vi.fn(async () => {});
+    let failure: unknown;
+    act(() => {
+      lock.current
+        .launch(
+          () =>
+            new Promise<void>((resolve) => {
+              prepared = resolve;
+            }),
+          send,
+        )
+        .catch((err: unknown) => {
+          failure = err;
+        });
+    });
+    expect(lock.current.refusesWrites()).toBe(false);
+    act(() => lock.current.recheck());
+    await requests[1].answer(PAUSED);
+    expect(lock.current.refusesWrites()).toBe(true);
+    await act(async () => prepared());
+    expect(send).toHaveBeenCalledTimes(0);
+    expect(failure).toEqual(new Error("Another job is using the workspace"));
+    expect(lock.current.state.configLocked).toBe(true);
   });
 
   it("locks after a refusal until an answer asked for after it", async () => {

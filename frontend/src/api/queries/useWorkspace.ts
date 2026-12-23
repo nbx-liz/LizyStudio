@@ -68,6 +68,62 @@ export function useColumns(options?: { enabled?: boolean }) {
 let statusRequests = 0;
 const requestOfAnswer = new WeakMap<WorkspaceStatus, number>();
 
+/** Period of the status requests while the Workspace is locked. */
+export const STATUS_POLL_MS = 2000;
+/** Unanswered requests kept open; a browser allows six per server. */
+const MAX_OPEN_REQUESTS = 4;
+
+/**
+ * Ask for the status, and, while `insists()`, again beside it every
+ * `STATUS_POLL_MS` until one request is answered. Waiting for a request that
+ * hangs would keep the page locked. The first request is never given up, so an
+ * answer counts however slow it is.
+ */
+function askUntilAnswered(
+  signal: AbortSignal,
+  insists: () => boolean,
+): Promise<WorkspaceStatus> {
+  return new Promise((resolve, reject) => {
+    const open: AbortController[] = [];
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      signal.removeEventListener("abort", onAbort);
+      settle();
+      for (const request of open) request.abort();
+    };
+    const onAbort = () => finish(() => reject(signal.reason));
+    const ask = () => {
+      const controller = new AbortController();
+      open.push(controller);
+      if (open.length > MAX_OPEN_REQUESTS) open.splice(1, 1)[0].abort();
+      statusRequests += 1;
+      const request = statusRequests;
+      fetchWorkspaceStatus({ signal: controller.signal }).then(
+        (status) =>
+          finish(() => {
+            const answer = { ...status };
+            requestOfAnswer.set(answer, request);
+            resolve(answer);
+          }),
+        (err) => {
+          const index = open.indexOf(controller);
+          if (index === -1) return; // given up above
+          open.splice(index, 1);
+          if (open.length === 0) finish(() => reject(err));
+        },
+      );
+    };
+    const timer = setInterval(() => {
+      if (insists()) ask();
+    }, STATUS_POLL_MS);
+    signal.addEventListener("abort", onAbort);
+    ask();
+  });
+}
+
 /** Number of the last status request sent. */
 export function lastStatusRequest(): number {
   return statusRequests;
@@ -96,16 +152,13 @@ export function statusRequestOf(answer: WorkspaceStatus): number {
  */
 export function useWorkspaceStatus(options?: {
   refetchInterval?: (query: Query<WorkspaceStatus>) => number | false;
+  /** Whether to ask again beside an unanswered request. */
+  insists?: () => boolean;
 }) {
   return useQuery({
     queryKey: queryKeys.workspaceStatus(),
-    queryFn: async ({ signal }): Promise<WorkspaceStatus> => {
-      statusRequests += 1;
-      const request = statusRequests;
-      const answer = { ...(await fetchWorkspaceStatus({ signal })) };
-      requestOfAnswer.set(answer, request);
-      return answer;
-    },
+    queryFn: ({ signal }) =>
+      askUntilAnswered(signal, options?.insists ?? (() => false)),
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,

@@ -22,8 +22,9 @@ import { SegmentGroup } from "./SegmentGroup";
 
 /** Extended state for blocked_group_kfold strategy. */
 export interface BlockedGroupKFoldState {
-  /** Cutoff values that define block boundaries (toggled ON). */
-  cutoffs: string[];
+  /** Cutoff values that define block boundaries (toggled ON). A stored
+   * config may hold numbers; the column stats list every value as text. */
+  cutoffs: Array<string | number>;
   /** CV expansion mode: expanding keeps all earlier blocks, sliding uses a window. */
   blockMode: "expanding" | "sliding";
   /** Number of training periods for sliding mode. */
@@ -101,9 +102,6 @@ export function BlockedGroupKFoldEditor({
     [blocked, onBlockedChange],
   );
 
-  // The column the user just picked: its cutoffs start from the default.
-  const pickedColRef = useRef<string | null>(null);
-
   // Fetch column stats when block column changes
   useEffect(() => {
     if (!cv.timeCol) {
@@ -136,23 +134,27 @@ export function BlockedGroupKFoldEditor({
     };
   }, [cv.timeCol]);
 
-  // Auto-select last value as cutoff (always required). P-0129: cutoffs that
-  // fit the column stay, so opening the page does not replace the stored
-  // ones, and nothing changes while the editor is disabled.
+  // P-0129: cutoffs belong to the column they were chosen for. They are out
+  // of date when the column changed and they did not. The listed values cannot
+  // tell: they are text, and only the most frequent ones.
+  const seenRef = useRef({ col: cv.timeCol, cutoffs: blocked.cutoffs });
+  const outdatedRef = useRef(false);
+
+  // Auto-select last value as cutoff (always required) for a column without
+  // cutoffs of its own. Nothing changes while the editor is disabled.
   useEffect(() => {
-    if (disabled) {
-      pickedColRef.current = null;
-      return;
+    const seen = seenRef.current;
+    seenRef.current = { col: cv.timeCol, cutoffs: blocked.cutoffs };
+    if (disabled || seen.cutoffs !== blocked.cutoffs) {
+      outdatedRef.current = false;
+    } else if (seen.col !== cv.timeCol) {
+      outdatedRef.current = true;
     }
+    if (disabled) return;
     if (!blockStats || blockStats.name !== cv.timeCol) return;
+    if (blocked.cutoffs.length > 0 && !outdatedRef.current) return;
     const values = blockStats.value_counts.map((vc) => vc.value);
     if (values.length === 0) return;
-    const picked = pickedColRef.current === cv.timeCol;
-    pickedColRef.current = null;
-    const fits =
-      blocked.cutoffs.length > 0 &&
-      blocked.cutoffs.every((cutoff) => values.includes(cutoff));
-    if (fits && !picked) return;
     onBlockedChange({
       ...INITIAL_BLOCKED_STATE,
       cutoffs: [values[values.length - 1]],
@@ -173,7 +175,7 @@ export function BlockedGroupKFoldEditor({
 
   // Derive periods from cutoffs
   const periods = useMemo(
-    () => derivePeriods(blockValues, blocked.cutoffs),
+    () => derivePeriods(blockValues, blocked.cutoffs.map(String)),
     [blockValues, blocked.cutoffs],
   );
 
@@ -188,10 +190,15 @@ export function BlockedGroupKFoldEditor({
       // Last value is always a cutoff and cannot be toggled off
       if (lastValue && val === lastValue.value) return;
 
-      const isSelected = blocked.cutoffs.includes(val);
+      const isSelected = blocked.cutoffs.some((c) => String(c) === val);
+      // Numbers stay numbers: the backend sorts the list.
+      const numeric =
+        blocked.cutoffs.length > 0 &&
+        blocked.cutoffs.every((c) => typeof c === "number") &&
+        Number.isFinite(Number(val));
       const next = isSelected
-        ? blocked.cutoffs.filter((c) => c !== val)
-        : [...blocked.cutoffs, val];
+        ? blocked.cutoffs.filter((c) => String(c) !== val)
+        : [...blocked.cutoffs, numeric ? Number(val) : val];
       updateBlocked({ cutoffs: next });
     },
     [blocked.cutoffs, lastValue, updateBlocked],
@@ -216,10 +223,7 @@ export function BlockedGroupKFoldEditor({
           </Label>
           <Select
             value={cv.timeCol ?? ""}
-            onValueChange={(v) => {
-              pickedColRef.current = v;
-              updateCv({ timeCol: v });
-            }}
+            onValueChange={(v) => updateCv({ timeCol: v })}
           >
             <SelectTrigger
               aria-label="Block column"
@@ -274,7 +278,9 @@ export function BlockedGroupKFoldEditor({
             >
               {blockValues.map((vc) => {
                 const isLast = lastValue?.value === vc.value;
-                const isActive = blocked.cutoffs.includes(vc.value);
+                const isActive = blocked.cutoffs.some(
+                  (c) => String(c) === vc.value,
+                );
                 return (
                   <button
                     key={vc.value}

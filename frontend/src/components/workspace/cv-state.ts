@@ -412,7 +412,10 @@ export function parseSplitToCv(
   if (!split) return {};
   const out: Partial<CvState> = {};
   if (typeof split.method === "string") out.strategy = split.method;
-  if (typeof split.n_splits === "number") out.folds = split.n_splits;
+  // P-0129: a blocked split keeps its number of splits with the groups.
+  const groups = split.groups as Record<string, unknown> | undefined;
+  const folds = split.n_splits ?? groups?.n_splits;
+  if (typeof folds === "number") out.folds = folds;
   if (typeof split.random_state === "number") {
     out.randomState = split.random_state;
   } else if (typeof split.method === "string") {
@@ -460,7 +463,6 @@ export function parseSplitToCv(
   // when present so the editor shows what was loaded. The full
   // BlockedGroupKFoldState (cutoffs etc.) is parsed by a separate path.
   const blocks = split.blocks as Record<string, unknown> | undefined;
-  const groups = split.groups as Record<string, unknown> | undefined;
   if (typeof blocks?.col === "string") out.timeCol = blocks.col;
   if (typeof groups?.col === "string") out.groupCol = groups.col;
   return out;

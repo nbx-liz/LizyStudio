@@ -1,5 +1,5 @@
 import { ChevronRight, File, Folder, FolderUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useFiles } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,11 +25,17 @@ export function FileBrowser({
   const [open, setOpen] = useState(false);
   const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
 
+  // P-0129: a picker opened before the lock closes with it, and stays closed.
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
   const { data: listing } = useFiles(currentPath ?? "~", { enabled: open });
 
   const breadcrumbs = listing?.path.split("/").filter(Boolean) ?? [];
 
   const handleFileClick = (name: string) => {
+    if (disabled) return;
     const fullPath = listing ? `${listing.path}/${name}` : name;
     onSelect(fullPath);
     setOpen(false);
@@ -46,7 +52,7 @@ export function FileBrowser({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open && !disabled} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         {trigger ?? (
           <Button variant="outline" size="sm" disabled={disabled}>

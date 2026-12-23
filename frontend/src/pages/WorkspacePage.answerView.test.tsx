@@ -110,6 +110,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       getSubmitConfig: async () => ({}),
       hydrateFromServer: async () => {},
       alignWithServer: () => {},
+      showsData: () => true,
     }));
     return <div>DataPanel</div>;
   }),

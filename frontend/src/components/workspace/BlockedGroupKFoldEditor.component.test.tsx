@@ -586,4 +586,49 @@ describe("BlockedGroupKFoldEditor", () => {
       expect.objectContaining({ cutoffs: ["2024"] }),
     );
   });
+
+  it("starts another column from its own default cutoff (P-0129)", async () => {
+    const blocked = { ...INITIAL_BLOCKED_STATE, cutoffs: ["north"] };
+    const editor = (timeCol: string) => (
+      <BlockedGroupKFoldEditor
+        cv={makeCvState({ timeCol })}
+        onChange={mockOnChange}
+        blocked={blocked}
+        onBlockedChange={mockOnBlockedChange}
+        nonExcludedCols={sampleCols}
+      />
+    );
+    const { rerender } = render(editor("region"));
+    rerender(editor("year"));
+    await waitFor(() => expect(mockOnBlockedChange).toHaveBeenCalledTimes(1));
+    expect(mockOnBlockedChange).toHaveBeenCalledWith(
+      expect.objectContaining({ cutoffs: ["2024"] }),
+    );
+  });
+
+  it("shows stored numbers as chosen and adds numbers to them (P-0129)", async () => {
+    const user = userEvent.setup();
+    render(
+      <BlockedGroupKFoldEditor
+        cv={makeCvState({ timeCol: "year" })}
+        onChange={mockOnChange}
+        blocked={{ ...INITIAL_BLOCKED_STATE, cutoffs: [2024, 2021] }}
+        onBlockedChange={mockOnBlockedChange}
+        nonExcludedCols={sampleCols}
+      />,
+    );
+    const chip = await screen.findByTestId("cutoff-2021");
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("period-preview")).toHaveTextContent("P1");
+    expect(mockOnBlockedChange).toHaveBeenCalledTimes(0);
+
+    await user.click(screen.getByTestId("cutoff-2022"));
+    expect(mockOnBlockedChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cutoffs: [2024, 2021, 2022] }),
+    );
+    await user.click(chip);
+    expect(mockOnBlockedChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cutoffs: [2024] }),
+    );
+  });
 });

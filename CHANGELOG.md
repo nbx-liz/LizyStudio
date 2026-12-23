@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Workspace page locks its inputs whenever a job holds the workspace, however the page was opened (P-0129, #843). After a browser reload, on the way back from the Jobs page, or with another job's results open, the inputs used to look editable during a training while nothing was saved. The page unlocks by itself when the job ends, and then shows the configuration the server holds.
 - The page sends no configuration while a job runs. A reload during a training sent one save and showed "Config is locked while a job is running"; with a configuration that has no metrics, it sent about 16 saves a second until the training ended (P-0129).
 - After a Fit or Tune that was started on a page opened with a link to an older job, the results stay on the new job when it ends. They used to go back to the older one (P-0129).
-- A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again. The page replaced them with the default ones (P-0129).
+- A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again, also when they are numbers or not among the listed values. The page replaced them with the default ones (P-0129).
+- An edit made just before Re-tune or Resume is saved before the job starts, as with Fit and Tune (P-0129).
+- A stored BlockedGroupKFold split shows its own number of splits. The page showed 5 after a reload and saved that with the next edit (P-0129).
+- A path typed into the data field but not loaded is no longer saved as the path of the data with the next edit (P-0129).
 - `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job cannot be read, names another job, or has a value of a wrong type that makes the reader reject the file: the reset clears the workspace, and the start leaves that job out. Malformed `warnings` do not reject the file; they are still read as an empty list (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 

@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { surfaceWriteFailure } from "@/hooks/surfaceWriteFailure";
+import { surfaceAutomaticWriteFailure } from "@/hooks/surfaceWriteFailure";
 import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
@@ -40,10 +40,16 @@ import {
 } from "./metric-options";
 import { NumberInput } from "./NumberInput";
 
+/** `automatic`: the page completes the config; the user changed nothing. */
+export type ConfigChangeHandler = (
+  config: Record<string, unknown>,
+  options?: { automatic?: boolean },
+) => unknown;
+
 interface ConfigFormProps {
   schema: Record<string, unknown>;
   config: Record<string, unknown>;
-  onChange: (config: Record<string, unknown>) => void;
+  onChange: ConfigChangeHandler;
   hiddenFields?: string[];
   task?: string | null;
   uiSchema?: import("@/api/types").UiSchema;
@@ -97,10 +103,11 @@ export function ConfigForm({
   const { configLocked: locked } = useWorkspaceLockState();
 
   const handleFieldChange = useCallback(
-    (path: string[], value: unknown) => {
+    (path: string[], value: unknown, options?: { automatic?: boolean }) => {
       const updated = setNestedValue(configRef.current, path, value);
       configRef.current = updated;
-      onChange(updated);
+      if (options) onChange(updated, options);
+      else onChange(updated);
     },
     [onChange],
   );
@@ -150,7 +157,7 @@ export function ConfigForm({
       // await here — auto-reset effects are React effect callbacks,
       // and awaiting would change their scheduling semantics in ways
       // we have not green-lit. P-0110: a refused write (422 / 409) is
-      // shown through `surfaceWriteFailure` instead of being dropped.
+      // shown through `surfaceAutomaticWriteFailure` instead of being dropped.
       void funnel
         .enqueueWrite({
           kind: "patch",
@@ -158,7 +165,7 @@ export function ConfigForm({
           value,
           reason: "auto-reset",
         })
-        .then(surfaceWriteFailure);
+        .then(surfaceAutomaticWriteFailure);
     },
     [funnel, handleFieldChange],
   );
@@ -177,7 +184,7 @@ export function ConfigForm({
           patches,
           reason: "auto-reset",
         })
-        .then(surfaceWriteFailure);
+        .then(surfaceAutomaticWriteFailure);
     },
     [funnel, handleFieldsChange],
   );
@@ -734,6 +741,11 @@ export function ConfigForm({
                   metricsByTask={evalMetricMap(uiSchema)}
                   onChange={(metrics) => {
                     handleFieldChange(["evaluation", "metrics"], metrics);
+                  }}
+                  onAutoChange={(metrics) => {
+                    handleFieldChange(["evaluation", "metrics"], metrics, {
+                      automatic: true,
+                    });
                   }}
                   // Issue #529: suppress the task-change auto-reset
                   // until the seed config has landed. Without this gate,

@@ -165,6 +165,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       getSubmitConfig: async () => ({}),
       hydrateFromServer: async () => {},
       alignWithServer: () => {},
+      showsData: () => true,
     }));
     const onDataChanged = props.onDataChanged as () => void;
     return probe.mode === "sync" ? (

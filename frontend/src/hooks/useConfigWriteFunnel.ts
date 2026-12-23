@@ -300,6 +300,8 @@ interface UseConfigWriteFunnelOptions {
   putConfig?: (body: ConfigSnapshot) => Promise<unknown>;
   /** P-0129: while true, nothing is sent and every write ends `locked`. */
   isLocked?: () => boolean;
+  /** P-0129: another number is another lock, whose refusal is news. */
+  lockNumber?: () => number;
   /** P-0129: the server refused a write with `WORKSPACE_LOCKED`. */
   onLocked?: () => void;
 }
@@ -352,6 +354,7 @@ export function useConfigWriteFunnel(
     onWriteCommitted,
     putConfig = updateConfig,
     isLocked,
+    lockNumber,
     onLocked,
   } = options;
 
@@ -382,10 +385,15 @@ export function useConfigWriteFunnel(
   // P-0129: every write refused in one lock shares one result object, so
   // `surfaceWriteFailure` tells the user once.
   const lockedResultRef = useRef<WriteResult | null>(null);
+  const refusedLockRef = useRef<number | undefined>(undefined);
   const lockedResult = useCallback((): WriteResult => {
+    if (refusedLockRef.current !== lockNumber?.()) {
+      lockedResultRef.current = null;
+      refusedLockRef.current = lockNumber?.();
+    }
     lockedResultRef.current ??= { ok: false, error: "locked" };
     return lockedResultRef.current;
-  }, []);
+  }, [lockNumber]);
 
   // Resolve exactly the callers whose ops this PUT carried (#614).
   // Same-reason ops still queued behind it keep their resolvers and
@@ -428,6 +436,7 @@ export function useConfigWriteFunnel(
     if (!result.ok && result.error === "locked") {
       // The writes behind it would meet the same refusal.
       lockedResultRef.current = result;
+      refusedLockRef.current = lockNumber?.();
       onLocked?.();
       refusePending();
     }
@@ -436,6 +445,7 @@ export function useConfigWriteFunnel(
     onWriteCommitted,
     putConfig,
     isLocked,
+    lockNumber,
     onLocked,
     settleEntry,
     refusePending,

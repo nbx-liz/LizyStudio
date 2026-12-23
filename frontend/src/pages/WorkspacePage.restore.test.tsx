@@ -83,6 +83,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
         page.hydrations += 1;
       },
       alignWithServer: () => {},
+      showsData: () => true,
     }));
     return null;
   }),

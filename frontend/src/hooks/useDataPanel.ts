@@ -19,7 +19,7 @@ import { useColumnOverrides } from "./useColumnOverrides";
 import { useConfigSync } from "./useConfigSync";
 import { useConfigWriteFunnelOptional } from "./useConfigWriteFunnelContext";
 import { useConfigWritePending } from "./useConfigWritePending";
-import { useDataLoad } from "./useDataLoad";
+import { type ServerData, useDataLoad } from "./useDataLoad";
 import {
   buildMergedConfig,
   buildOverridesFromColumns,
@@ -86,7 +86,7 @@ export function useDataPanel({
   });
 
   const configSync = useConfigSync({
-    dataPath: dataLoad.dataPath,
+    dataPath: dataLoad.loadedPath,
     target,
     task,
     overrides: columnOverrides.overrides,
@@ -156,7 +156,7 @@ export function useDataPanel({
       task,
       cv,
       blocked,
-      dataPath: dataLoad.dataPath,
+      dataPath: dataLoad.loadedPath,
       uiSchema,
       setTarget,
       setTask,
@@ -253,7 +253,16 @@ export function useDataPanel({
           changed = true;
         }
       }
-      if (changed) setCv(next as unknown as CvState);
+      if (!changed) return;
+      setCv(next as unknown as CvState);
+      // P-0129: another block column comes with its own cutoffs, which must
+      // not be replaced with those of the column before it.
+      if (
+        parsed.strategy === "blocked_group_kfold" &&
+        (next.timeCol !== current.timeCol || next.strategy !== current.strategy)
+      ) {
+        setBlocked(parseSplitToBlocked(split));
+      }
     };
     // Initial reconcile in case the cache is already populated when
     // this effect mounts (e.g. after Load Preset in another panel).
@@ -275,20 +284,27 @@ export function useDataPanel({
    * the cached /api/workspace/config response.
    */
   const hydrateFromServer = useCallback(
-    async (params: {
-      path: string;
-      shape: [number, number];
-      target: string | null;
-      task: TaskType | null;
-    }) => {
-      await dataLoad.hydrateFromServer(
+    async (
+      params: {
+        path: string;
+        shape: [number, number];
+        target: string | null;
+        task: TaskType | null;
+      },
+      source?: ServerData & { asOf: number; newPath: boolean },
+    ) => {
+      const outcome = await dataLoad.hydrateFromServer(
         params.path,
         params.shape,
         params.target,
+        source,
       );
-      setTarget(params.target);
-      setTask(params.task);
-      onTaskChanged?.(params.task);
+      if (outcome !== "replaced") {
+        setTarget(params.target);
+        setTask(params.task);
+        onTaskChanged?.(params.task);
+      }
+      return outcome;
     },
     [dataLoad, onTaskChanged],
   );
@@ -301,6 +317,7 @@ export function useDataPanel({
   const alignWithServer = useCallback(
     (config: Record<string, unknown>) => {
       if (columnsRef.current.length === 0) return; // no data shown yet
+      dataLoad.resetField();
       const data = config.data as Record<string, unknown> | undefined;
       const split = config.split as Record<string, unknown> | undefined;
       const nextTarget = (data?.target as string | undefined) ?? null;
@@ -326,7 +343,12 @@ export function useDataPanel({
         buildSyncKey(nextTarget, nextTask, nextOverrides, nextCv, nextBlocked),
       );
     },
-    [onTaskChanged, columnOverrides.setOverrides, configSync.markServerState],
+    [
+      dataLoad,
+      onTaskChanged,
+      columnOverrides.setOverrides,
+      configSync.markServerState,
+    ],
   );
 
   // P-0129: a menu or a dialog opened before the lock can still call these.
@@ -340,6 +362,8 @@ export function useDataPanel({
     sourceType: dataLoad.sourceType,
     setSourceType: dataLoad.setSourceType,
     dataPath: dataLoad.dataPath,
+    loadedPath: dataLoad.loadedPath,
+    showsData: dataLoad.showsData,
     setDataPath: dataLoad.setDataPath,
     shape: dataLoad.shape,
     preview: dataLoad.preview,

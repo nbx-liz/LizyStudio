@@ -11,21 +11,30 @@ export interface WorkspaceLockState {
   configLocked: boolean;
   /** Loading data is off. Unlike the config, data may be loaded while paused. */
   dataLocked: boolean;
+  /**
+   * No job holds the workspace, but the page could not take over what the
+   * server holds. The config stays locked; loading data is the way out when
+   * the server cannot show its data at all.
+   */
+  unread: boolean;
   /** The lock holder is a paused Tune. */
   paused: boolean;
   /** A request was refused with `WORKSPACE_LOCKED`: ask for the holder. */
   onRefused: () => void;
-  /** Hold the lock from a launch until a status sent after its answer. */
-  trackLaunch: (launch: Promise<unknown>) => void;
+  /**
+   * Start a job: writes the page has begun are saved first, and the lock holds
+   * from now until a status sent after the answer.
+   */
+  launch: <T>(send: () => Promise<T>) => Promise<T>;
 }
 
 const UNLOCKED: WorkspaceLockState = {
   configLocked: false,
   dataLocked: false,
+  unread: false,
   paused: false,
   onRefused: () => {},
-  // The caller reports a failed launch itself.
-  trackLaunch: (launch) => void launch.catch(() => {}),
+  launch: (send) => send(),
 };
 
 const WorkspaceLockContext = createContext<WorkspaceLockState>(UNLOCKED);

@@ -18,6 +18,8 @@ interface MetricsChipsProps {
   /** Current metric entries — may contain plain strings or parameterised dicts. */
   selectedMetrics: MetricEntry[];
   onChange: (metrics: MetricEntry[]) => void;
+  /** The defaults were filled in, not picked (P-0129); else `onChange`. */
+  onAutoChange?: (metrics: MetricEntry[]) => void;
   metricsByTask?: Record<string, string[]>;
   conditionalParams?: Record<string, ConditionalParamDef>;
   /**
@@ -62,6 +64,7 @@ export function MetricsChips({
   task,
   selectedMetrics,
   onChange,
+  onAutoChange: autoChange = onChange,
   metricsByTask,
   conditionalParams,
   configSeeded = true,
@@ -103,9 +106,16 @@ export function MetricsChips({
     const taskChanged = task !== prevTask.current;
     prevTask.current = task;
     if ((taskChanged || selectedMetrics.length === 0) && available.length > 0) {
-      onChange([...available]);
+      autoChange([...available]);
     }
-  }, [task, onChange, available, selectedMetrics.length, configSeeded, locked]);
+  }, [
+    task,
+    autoChange,
+    available,
+    selectedMetrics.length,
+    configSeeded,
+    locked,
+  ]);
 
   if (available.length === 0) return null;
 

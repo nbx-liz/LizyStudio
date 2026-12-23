@@ -32,6 +32,7 @@ export { useUnpauseJob } from "./useUnpauseJob";
 // Workspace config
 export {
   lastStatusRequest,
+  STATUS_POLL_MS,
   statusRequestOf,
   useBackends,
   useColumns,

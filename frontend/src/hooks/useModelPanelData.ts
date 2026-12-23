@@ -168,7 +168,10 @@ export function useModelPanelData({
   // does not (refused, failed, or skipped while a job runs), so callers
   // such as `handleLoadPreset` can gate their own success feedback.
   const handleConfigChange = useCallback(
-    async (newConfig: Record<string, unknown>): Promise<boolean> => {
+    async (
+      newConfig: Record<string, unknown>,
+      options?: { automatic?: boolean },
+    ): Promise<boolean> => {
       if (locked) return false;
       const cached = queryClient.getQueryData<Record<string, unknown>>(
         queryKeys.config(),
@@ -224,7 +227,7 @@ export function useModelPanelData({
           if (!result.ok) {
             // An aborted write means the funnel tore down: not a refusal.
             if (result.error === "locked") {
-              surfaceWriteFailure(result);
+              if (!options?.automatic) surfaceWriteFailure(result);
               queryClient.invalidateQueries({ queryKey: queryKeys.config() });
             } else if (result.error !== "aborted") {
               rejectWrite(result.details);

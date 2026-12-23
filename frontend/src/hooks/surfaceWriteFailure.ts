@@ -48,3 +48,12 @@ export function surfaceWriteFailure(result: WriteResult): void {
       : getErrorMessage(result.details ?? result.error);
   toast.error(`Config not saved: ${reason}`);
 }
+
+/**
+ * The same for a write the page made on its own (P-0129): a lock is not worth
+ * a notice, since the user changed nothing and the page writes again later.
+ */
+export function surfaceAutomaticWriteFailure(result: WriteResult): void {
+  if (!result.ok && result.error === "locked") return;
+  surfaceWriteFailure(result);
+}

@@ -12,29 +12,27 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceStatus } from "@/api/workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
-import { workspaceLockedProblem } from "@/test/problemDetails";
+import {
+  CONFIG,
+  copy,
+  hold,
+  PAUSED,
+  RUNNING,
+  resetServer,
+  server,
+} from "@/test/workspaceServer";
 import { WorkspacePage } from "./WorkspacePage";
 
 type Config = Record<string, unknown>;
 
-const { server, page, mockToast } = vi.hoisted(() => ({
-  server: {
-    config: {} as Record<string, unknown>,
-    active: null as { job_id: string; status: string } | null,
-    hasData: true,
-    status: "ok" as "ok" | "fails" | "never",
-    /** Every write and launch, in order. */
-    sent: [] as Array<{ call: string; body?: unknown }>,
-    configReads: 0,
-    refuse: false,
-  },
+const { page, mockToast } = vi.hoisted(() => ({
   page: {
     results: {} as Record<string, unknown>,
     locked: true,
@@ -47,117 +45,13 @@ const { server, page, mockToast } = vi.hoisted(() => ({
   },
 }));
 
-const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
 vi.mock("sonner", () => ({ toast: mockToast }));
 
-vi.mock("@/api/workspace", () => {
-  const send = async (call: string, body?: unknown) => {
-    server.sent.push({ call, body: body && copy(body) });
-    if (server.active || server.refuse) throw workspaceLockedProblem();
-  };
-  const launch = (call: string) => async (body?: Record<string, unknown>) => {
-    await send(call, body);
-    if (body) server.config = copy(body);
-    server.active = { job_id: "job_mine", status: "running" };
-    return { job_id: "job_mine" };
-  };
-  const column = (name: string) => ({
-    name,
-    dtype: "float64",
-    unique_count: 10,
-    suggested_type: "numeric",
-    suggested_excluded: false,
-    exclude_reason: null,
-  });
-  const loaded = {
-    data_ref: { filename: "new.csv", path: "/new.csv", shape: [50, 5] },
-  };
-  return {
-    fetchWorkspaceStatus: async (): Promise<WorkspaceStatus> => {
-      if (server.status === "never") return new Promise(() => {});
-      if (server.status === "fails") throw new Error("offline");
-      return copy({
-        has_data: server.hasData,
-        has_config: true,
-        has_result: false,
-        data_ref: server.hasData
-          ? { filename: "data.csv", shape: [50, 5] as [number, number] }
-          : null,
-        current_job_id: null,
-        active_job: server.active as WorkspaceStatus["active_job"],
-        files_root: "/",
-      });
-    },
-    fetchConfig: async () => {
-      server.configReads += 1;
-      return copy(server.config);
-    },
-    updateConfig: async (body: Record<string, unknown>) => {
-      await send("PUT /config", body);
-      server.config = copy(body);
-      return { config: copy(body), validation_errors: [] };
-    },
-    uploadConfig: async () => {
-      await send("import");
-      return { config: server.config, validation_errors: [] };
-    },
-    loadDataFromPath: async (path: string) => {
-      server.sent.push({ call: "load", body: path });
-      server.hasData = true;
-      return loaded;
-    },
-    uploadData: async () => {
-      server.sent.push({ call: "upload" });
-      return loaded;
-    },
-    runFit: launch("fit"),
-    runTune: launch("tune"),
-    fetchPreview: async () => ({ columns: ["a"], data: [{ a: 1 }] }),
-    fetchColumns: async () => ({
-      target: null,
-      suggested_task: null,
-      columns: ["a", "b", "c", "period", "y"].map(column),
-    }),
-    fetchColumnStats: async (name: string) => ({
-      name,
-      dtype: "object",
-      unique_count: 3,
-      total_count: 50,
-      null_count: 0,
-      value_counts: ["p1", "p2", "p3"].map((value) => ({ value, count: 10 })),
-    }),
-    fetchConfigSchema: async () => ({
-      type: "object",
-      properties: { evaluation: { type: "object" } },
-    }),
-    fetchBackends: async () => [{ name: "lizyml", version: "0" }],
-    fetchUiSchema: async () => ({
-      sections: [],
-      option_sets: {
-        objective: { binary: ["binary"] },
-        metric: { binary: ["auc"] },
-        eval_metric: { binary: ["auc", "logloss"] },
-      },
-      parameter_hints: [],
-      search_space_catalog: [],
-      step_map: {},
-      conditional_visibility: {},
-      inner_valid_options: ["holdout"],
-      capabilities: {
-        cv_strategies: ["kfold", "blocked_group_kfold"],
-        cv_strategy_fields: { kfold: ["n_splits", "random_state", "shuffle"] },
-        tune: { allow_empty_space: true },
-      },
-    }),
-    fetchTuningSnapshot: async () => ({
-      tuning_effective: { user_set_paths: [] },
-      tuning_defaults: { evaluation_metrics: [] },
-      tuning_overrides: {},
-    }),
-    validateConfig: async () => ({ errors: [] }),
-    getConfigDownloadUrl: () => "/api/workspace/config/download",
-  };
+vi.mock("@/api/workspace", async () => {
+  return (await import("@/test/workspaceServer")).workspaceApi;
+});
+vi.mock("@/api/files", async () => {
+  return (await import("@/test/workspaceServer")).filesApi;
 });
 
 vi.mock("@/components/ui/resizable", () => ({
@@ -177,20 +71,6 @@ vi.mock("@/components/workspace/ResultsPanel", () => ({
     return null;
   },
 }));
-
-const CONFIG = {
-  config_version: 1,
-  task: "binary",
-  data: { path: "/data.csv", target: "y" },
-  features: { exclude: ["c"], categorical: ["b"] },
-  split: { method: "kfold", n_splits: 5, shuffle: true },
-  model: { name: "lgbm", params: { objective: "binary", metric: ["auc"] } },
-  evaluation: { metrics: ["auc"] },
-  training: { early_stopping: { inner_valid: { method: "holdout" } } },
-};
-
-const RUNNING = { job_id: "job_other", status: "running" };
-const PAUSED = { job_id: "job_other", status: "paused" };
 
 let queryClient: QueryClient;
 
@@ -273,15 +153,7 @@ async function tryEverything(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  Object.assign(server, {
-    config: copy(CONFIG),
-    active: null,
-    hasData: true,
-    status: "ok",
-    sent: [],
-    configReads: 0,
-    refuse: false,
-  });
+  resetServer();
   page.locked = true;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -514,6 +386,133 @@ describe("the end of the lock", () => {
     expect(server.sent).toEqual([]);
   });
 
+  it.each([
+    { stored: "numbers", cutoffs: [3], values: ["3", "1", "2"] },
+    {
+      stored: "values beyond the listed ones",
+      cutoffs: ["p150"],
+      values: ["p1", "p2", "__other__"],
+    },
+  ])("keeps stored cutoffs that are $stored", async ({ cutoffs, values }) => {
+    const blocks = { col: "period", cutoffs, mode: "sliding", train_window: 2 };
+    server.values = values;
+    server.config = {
+      ...copy(CONFIG),
+      split: {
+        method: "blocked_group_kfold",
+        blocks,
+        groups: { col: "a", n_splits: 3, stratify: false },
+      },
+    };
+    openPage();
+    await unlocked();
+    await screen.findByTestId(`cutoff-${values[0]}`);
+    await settle();
+    expect(server.sent).toEqual([]);
+
+    const editor = within(screen.getByTestId("blocked-group-kfold-editor"));
+    const splits = editor.getByPlaceholderText("5");
+    fireEvent.change(splits, { target: { value: "4" } });
+    fireEvent.blur(splits);
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0].body).toMatchObject({
+      split: { blocks, groups: { n_splits: 4 } },
+    });
+  });
+
+  it.each([
+    { before: "no config", config: {} },
+    {
+      before: "the config of the same data",
+      config: { ...copy(CONFIG), data: { path: "/mine.csv", target: "y" } },
+    },
+  ])(
+    "takes over other data after a first manual load ($before)",
+    async (way) => {
+      server.hasData = false;
+      server.config = copy(way.config);
+      openPage();
+      await unlocked();
+      const user = userEvent.setup();
+      const path = await pathInput(user);
+      fireEvent.change(path, { target: { value: "/mine.csv" } });
+      await user.click(screen.getByRole("button", { name: "Load" }));
+      await settle();
+      server.active = RUNNING;
+      await jobDone();
+      await waitFor(() => expect(folds()).toBeDisabled());
+
+      // Once that job has ended, another tab loads and saves its own data.
+      server.sent = [];
+      server.file = "theirs.csv";
+      server.columns = ["y", "theirs_only"];
+      server.config = {
+        ...copy(CONFIG),
+        data: { path: "/theirs.csv", target: "y" },
+        features: { exclude: [], categorical: [] },
+      };
+      server.active = null;
+      await jobDone();
+      await waitFor(() => expect(folds()).toBeEnabled());
+      expect(await pathInput(user)).toHaveValue("/theirs.csv");
+      expect(screen.getAllByText("theirs_only").length).toBeGreaterThan(0);
+      await settle();
+      expect(server.sent).toEqual([]);
+
+      fireEvent.change(folds(), { target: { value: "4" } });
+      fireEvent.blur(folds());
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      expect(server.sent[0].body).toMatchObject({
+        data: { path: "/theirs.csv", target: "y" },
+        split: { n_splits: 4 },
+      });
+    },
+  );
+
+  it("stays locked while the data cannot be read, and tries again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    server.active = RUNNING;
+    server.columnsFail = true;
+    openPage();
+    await shown();
+    server.active = null;
+    await jobDone();
+    await settle();
+    expect(folds()).toBeDisabled();
+    expect(server.sent).toEqual([]);
+
+    server.columnsFail = false;
+    await waitFor(() => expect(folds()).toBeEnabled(), { timeout: 5000 });
+    await settle();
+    expect(screen.getAllByText("period").length).toBeGreaterThan(0);
+    expect(server.sent).toEqual([]);
+  });
+
+  it("lets other data be loaded when the server cannot show its own", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    server.columnsFail = true;
+    openPage();
+    const user = userEvent.setup();
+    const path = await pathInput(user);
+    await waitFor(() => expect(path).toBeEnabled());
+    expect(path).toHaveValue("/data.csv");
+    // Typed text survives the next attempts.
+    fireEvent.change(path, { target: { value: "/other.csv" } });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(path).toHaveValue("/other.csv");
+    expect(folds()).toBeDisabled();
+    expect(server.sent).toEqual([]);
+
+    server.columnsFail = false;
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    // The next attempt of the unlock, within 2 s.
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+    await settle();
+    expect(path).toHaveValue("/other.csv");
+    // The selection is the one of the config, as after a reload.
+    expect(server.sent).toEqual([{ call: "load", body: "/other.csv" }]);
+  }, 10_000);
+
   it("completes a config without metrics once, and not during the lock", async () => {
     server.config = { ...copy(CONFIG), evaluation: { metrics: [] } };
     server.active = RUNNING;
@@ -578,6 +577,102 @@ describe("edits around the lock", () => {
     expect(mockToast.info).toHaveBeenCalledTimes(1);
   });
 
+  it("a launch that waits for an edit gives both up for another tab's job", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    const release = hold("GET /config");
+    fireEvent.change(folds(), { target: { value: "8" } });
+    fireEvent.blur(folds());
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    server.active = RUNNING;
+    await jobDone(); // the page hears of the other job
+    await screen.findByTestId("running-info-bar");
+    release();
+    await settle();
+    expect(server.sent).toEqual([]);
+    expect(folds()).toBeDisabled();
+  });
+
+  it.each([
+    {
+      what: "the model metric",
+      config: { model: { name: "lgbm", params: { objective: "binary" } } },
+      done: { model: { params: { metric: ["auc"] } } },
+    },
+    {
+      what: "the evaluation metrics",
+      config: { evaluation: { metrics: [] } },
+      done: { evaluation: { metrics: ["auc", "logloss"] } },
+    },
+    {
+      what: "the inner split of the Tune",
+      config: {},
+      tab: "Tune",
+      done: { model: { params: { inner_valid: "holdout" } } },
+    },
+  ])("does not report a refused completion of $what", async (way) => {
+    server.config = { ...copy(CONFIG), ...way.config };
+    server.rival = !way.tab;
+    openPage();
+    if (way.tab) {
+      await unlocked();
+      await settle();
+      server.rival = true;
+      await userEvent.click(screen.getByRole("tab", { name: way.tab }));
+    }
+    await screen.findByTestId("running-info-bar");
+    await settle();
+    expect(server.sent).toHaveLength(1);
+    expect(mockToast.info).toHaveBeenCalledTimes(0);
+    expect(mockToast.error).toHaveBeenCalledTimes(0);
+
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(server.sent).toHaveLength(2);
+    expect(server.config).toMatchObject(way.done);
+    expect(mockToast.info).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(["mouse", "keyboard"])(
+    "a file picked by %s after the lock began changes nothing",
+    async (by) => {
+      openPage();
+      await unlocked();
+      const user = userEvent.setup();
+      await pathInput(user);
+      await user.click(screen.getByRole("button", { name: "Browse" }));
+      const file = await screen.findByRole("button", { name: /other\.csv/ });
+      server.active = RUNNING;
+      await jobDone();
+      await screen.findByTestId("running-info-bar");
+      if (by === "mouse") {
+        fireEvent.click(file);
+      } else {
+        file.focus();
+        await user.keyboard("{Enter}");
+      }
+      await settle();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByPlaceholderText("/path/to/data.csv")).toHaveValue(
+        "/data.csv",
+      );
+
+      server.active = null;
+      await jobDone();
+      await unlocked();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.change(folds(), { target: { value: "4" } });
+      fireEvent.blur(folds());
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      expect(server.sent[0].body).toMatchObject({
+        data: { path: "/data.csv", target: "y" },
+      });
+    },
+  );
+
   it("loading data under a paused Tune keeps the config", async () => {
     server.active = PAUSED;
     server.hasData = false; // the server was restarted
@@ -596,5 +691,252 @@ describe("edits around the lock", () => {
     expect(folds()).toHaveValue("5");
     expect(server.sent).toHaveLength(1);
     expect(server.config).toEqual(CONFIG);
+  });
+});
+
+const editFolds = async (value: string) => {
+  fireEvent.change(folds(), { target: { value } });
+  fireEvent.blur(folds());
+  await settle();
+};
+const puts = () =>
+  server.sent.flatMap(({ call, body }) =>
+    call === "PUT /config" ? [body as Record<string, never>] : [],
+  );
+
+describe("the data on the page and the config that is saved", () => {
+  it.each([
+    ["refused", RUNNING],
+    ["only typed", PAUSED],
+  ])("a path that was %s is not saved", async (_, holder) => {
+    server.active = holder === PAUSED ? PAUSED : null;
+    openPage();
+    await shown();
+    if (holder === RUNNING) await unlocked();
+    await settle();
+    const user = userEvent.setup();
+    const path = await pathInput(user);
+    server.active = holder; // from another tab
+    fireEvent.change(path, { target: { value: "/b.csv" } });
+    if (holder === RUNNING) {
+      await user.click(screen.getByRole("button", { name: "Load" }));
+      await waitFor(() => expect(folds()).toBeDisabled());
+    }
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(path).toHaveValue("/data.csv");
+    await editFolds("4");
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({ data: { path: "/data.csv" } });
+  });
+
+  it("a load the page could not show at first keeps its own path", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    server.columnsFail = true;
+    openPage();
+    const user = userEvent.setup();
+    const path = await pathInput(user);
+    await waitFor(() => expect(path).toBeEnabled());
+    fireEvent.change(path, { target: { value: "/other.csv" } });
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    await settle();
+    server.columnsFail = false;
+    server.columns = ["a", "b", "period", "y", "other_only"];
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 6000 });
+    await settle();
+    expect(path).toHaveValue("/other.csv");
+    expect(screen.getAllByText("other_only").length).toBeGreaterThan(0);
+    await editFolds("4");
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({ data: { path: "/other.csv" } });
+  }, 10_000);
+
+  it("a late answer about older data changes nothing", async () => {
+    server.active = RUNNING;
+    server.columns = ["a", "b", "period", "y", "mine_only"];
+    const release = hold("columns");
+    openPage();
+    await settle();
+    server.active = null;
+    server.columns = ["a", "b", "period", "y", "theirs_only"];
+    server.file = "theirs.csv";
+    server.config = {
+      ...copy(CONFIG),
+      data: { path: "/theirs.csv", target: "y" },
+    };
+    hold("columns")(); // later answers are not kept back
+    await jobDone();
+    await unlocked();
+    await settle();
+    release();
+    await settle();
+    expect(await pathInput(userEvent.setup())).toHaveValue("/theirs.csv");
+    expect(screen.queryAllByText("mine_only")).toHaveLength(0);
+    await editFolds("4");
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({ data: { path: "/theirs.csv" } });
+  });
+
+  it("a load that ends after the unlock is named in the field", async () => {
+    server.active = PAUSED;
+    openPage();
+    await shown();
+    await settle();
+    const user = userEvent.setup();
+    const path = await pathInput(user);
+    const release = hold("load");
+    fireEvent.change(path, { target: { value: "/mine.csv" } });
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    release();
+    await settle();
+    expect(path).toHaveValue("/mine.csv");
+  });
+
+  it("the path of an imported config is not taken for other data", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    server.imported = {
+      ...copy(CONFIG),
+      data: { path: "/x.csv", target: "y" },
+    };
+    const inputs = document.querySelectorAll('input[type="file"]');
+    for (const input of inputs) {
+      fireEvent.change(input, {
+        target: { files: [new File(["a: 1"], "c.yaml")] },
+      });
+    }
+    await settle();
+    expect(server.config).toMatchObject({ data: { path: "/x.csv" } });
+    server.active = RUNNING;
+    await jobDone();
+    await waitFor(() => expect(folds()).toBeDisabled());
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(await pathInput(userEvent.setup())).toHaveValue("/data.csv");
+  });
+
+  it("a blocked split keeps its number of splits over a lock", async () => {
+    server.config = {
+      ...copy(CONFIG),
+      split: {
+        method: "blocked_group_kfold",
+        blocks: { col: "period", cutoffs: ["p3"], mode: "expanding" },
+        groups: { col: "a", n_splits: 4 },
+      },
+    };
+    server.active = RUNNING;
+    openPage();
+    await screen.findByTestId("cutoff-p3");
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(server.sent).toEqual([]);
+    await userEvent.click(screen.getByText(/^sliding$/i));
+    await settle();
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]).toMatchObject({
+      split: { blocks: { mode: "sliding" }, groups: { n_splits: 4 } },
+    });
+  });
+
+  it("other data of another tab is shown without a new config too", async () => {
+    server.active = RUNNING;
+    openPage();
+    await shown();
+    await settle();
+    server.file = "theirs.csv";
+    server.columns = ["a", "b", "period", "y", "theirs_only"];
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(screen.getAllByText("theirs_only").length).toBeGreaterThan(0);
+    expect(server.sent).toEqual([]);
+  });
+
+  it("a preset for another block column keeps its cutoffs", async () => {
+    const blocks = (col: string, cutoffs: string[]) => ({
+      method: "blocked_group_kfold",
+      blocks: { col, cutoffs, mode: "expanding" },
+      groups: { col: "a", n_splits: 3 },
+    });
+    server.config = {
+      ...copy(CONFIG),
+      split: blocks("period", ["old2", "old3"]),
+    };
+    localStorage.setItem(
+      "lizystudio-config-presets",
+      JSON.stringify([
+        {
+          name: "mine",
+          createdAt: "x",
+          config: { ...CONFIG, split: blocks("b", ["p1", "p3"]) },
+        },
+      ]),
+    );
+    openPage();
+    await unlocked();
+    await settle();
+    const user = userEvent.setup();
+    await user.click(screen.getByText(/^k-?fold$/i));
+    await settle();
+    await user.click(screen.getByRole("button", { name: /load preset/i }));
+    await user.click(await screen.findByRole("menuitem", { name: /mine/ }));
+    await settle();
+    await settle();
+    expect(server.config.split).toMatchObject({
+      blocks: { col: "b", cutoffs: ["p1", "p3"] },
+    });
+  });
+});
+
+describe("refusals", () => {
+  it("a launch does not follow the refusal of its own edit", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    server.active = RUNNING; // from another tab
+    const release = hold("status");
+    fireEvent.change(folds(), { target: { value: "8" } });
+    fireEvent.blur(folds());
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(server.sent.map(({ call }) => call)).toEqual(["PUT /config"]);
+    release();
+    await settle();
+    expect(mockToast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("an edit refused in the next lock is reported again", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    server.active = RUNNING;
+    await editFolds("8");
+    expect(mockToast.info).toHaveBeenCalledTimes(1);
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+
+    const release = hold("GET /config");
+    fireEvent.change(folds(), { target: { value: "9" } });
+    fireEvent.blur(folds());
+    server.active = RUNNING;
+    await jobDone();
+    await screen.findByTestId("running-info-bar");
+    release();
+    await settle();
+    // 2 calls: one for each refused edit
+    expect(mockToast.info).toHaveBeenCalledTimes(2);
   });
 });

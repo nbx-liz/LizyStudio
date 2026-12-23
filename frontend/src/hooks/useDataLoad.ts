@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { getErrorMessage, isWorkspaceLocked } from "@/api/errors";
+import { lastStatusRequest } from "@/api/queries/useWorkspace";
 import type { ColumnInfo } from "@/api/types";
 import {
   fetchColumns,
@@ -18,6 +19,19 @@ interface UseDataLoadParams {
   onReset: () => void;
 }
 
+export type HydrationOutcome = "shown" | "failed" | "replaced";
+
+/** What the status tells about the server's data. */
+export interface ServerData {
+  filename: string;
+  shape: number[];
+}
+
+const sameData = (a: ServerData, b: ServerData) =>
+  a.filename === b.filename &&
+  a.shape[0] === b.shape[0] &&
+  a.shape[1] === b.shape[1];
+
 export function useDataLoad({
   onDataChanged,
   onTaskChanged,
@@ -26,6 +40,14 @@ export function useDataLoad({
 }: UseDataLoadParams) {
   const [sourceType, setSourceType] = useState<SourceType>("upload");
   const [dataPath, setDataPath] = useState("");
+  // P-0129: `dataPath` is the text of the field, which need not be loaded.
+  // This is the path of the data on the page, the one a config may save.
+  const [loadedPath, setLoadedPathState] = useState("");
+  const loadedPathRef = useRef("");
+  const setLoadedPath = (path: string) => {
+    loadedPathRef.current = path;
+    setLoadedPathState(path);
+  };
   const [shape, setShape] = useState<[number, number] | null>(null);
   const [preview, setPreview] = useState<{
     columns: string[];
@@ -38,8 +60,37 @@ export function useDataLoad({
   const lockRef = useRef(lock);
   lockRef.current = lock;
 
-  /** New data starts a new selection, unless the config is locked: a paused
-   * Tune keeps its config, and only the data was loaded again. */
+  // Loads of the user begun, running and done, for `hydrateFromServer`.
+  const loadsRef = useRef({ begun: 0, running: 0, done: 0 });
+  const hydrationsRef = useRef(0);
+  /** The last data the server took from this page, shown or not, and the
+   * number of the last status request sent before that answer. */
+  const acceptedRef = useRef<
+    (ServerData & { path: string; request: number }) | null
+  >(null);
+  /** The data on the page, or about to be. */
+  const shownRef = useRef<ServerData | null>(null);
+  const accept = (data: ServerData, path: string) => {
+    acceptedRef.current = {
+      filename: data.filename,
+      shape: data.shape,
+      path,
+      request: lastStatusRequest(),
+    };
+  };
+  const showAccepted = (path: string) => {
+    shownRef.current = acceptedRef.current;
+    // An unlock during the load put the path before it into the field.
+    const before = loadedPathRef.current;
+    setDataPath((text) => (text === before ? path : text));
+    setLoadedPath(path);
+    loadsRef.current.done += 1;
+  };
+  /** The path the last failed hydration put into the field. */
+  const failedPathRef = useRef<string | null>(null);
+
+  /** New data starts a new selection, unless the config is locked: only the
+   * data was loaded, and the unlock shows the selection of the config. */
   const startNewSelection = () => {
     if (lockRef.current.configLocked) return;
     onReset();
@@ -53,9 +104,12 @@ export function useDataLoad({
 
   const handleLoadPathByValue = async (path: string) => {
     if (!path.trim() || lockRef.current.dataLocked) return;
+    loadsRef.current.begun += 1;
+    loadsRef.current.running += 1;
     setLoading(true);
     try {
       const res = await loadDataFromPath(path);
+      accept(res.data_ref, path);
       setShape(res.data_ref.shape);
       const prev = await fetchPreview(5);
       setPreview(prev);
@@ -65,6 +119,7 @@ export function useDataLoad({
         cols.columns.map((c) => c.name),
       );
       startNewSelection();
+      showAccepted(path);
       onDataChanged();
       toast.success(
         `Data loaded: ${res.data_ref.shape[0]} rows x ${res.data_ref.shape[1]} columns`,
@@ -72,6 +127,7 @@ export function useDataLoad({
     } catch (err) {
       reportFailure("Failed to load data", err);
     } finally {
+      loadsRef.current.running -= 1;
       setLoading(false);
     }
   };
@@ -84,28 +140,65 @@ export function useDataLoad({
    * into local React state. Falls back to a normal load if the
    * preview/columns calls fail (e.g. a stale path no longer
    * accessible after a server restart).
+   *
+   * P-0129: after a failure the caller tries again, and meanwhile the user
+   * can load data. An attempt never writes over such a load or over a later
+   * attempt ("replaced"), nor over what is being typed.
+   *
+   * @param source The server's data as told by the status request `asOf`.
+   *   `newPath`: `path` comes from another tab's config.
    */
   const hydrateFromServer = async (
-    path: string,
+    configPath: string,
     initialShape: [number, number],
     // ``target`` is accepted for symmetry with ``handleLoadPathByValue``
     // but intentionally NOT forwarded to ``fetchColumns`` — see the
     // inline comment below.
     _target: string | null,
-  ) => {
-    if (!path.trim()) return;
-    setSourceType("path");
-    setDataPath(path);
-    setShape(initialShape);
+    source?: ServerData & { asOf: number; newPath: boolean },
+  ): Promise<HydrationOutcome> => {
+    if (!configPath.trim()) return "shown";
+    const loads = loadsRef.current;
+    const accepted = acceptedRef.current;
+    if (loads.running > 0) return "failed";
+    // The status is older than the last load: wait for the next one.
+    if (source && accepted && accepted.request >= source.asOf) return "failed";
+    // A load the page could not show leaves its path out of the config.
+    const path =
+      source && !source.newPath && accepted && sameData(source, accepted)
+        ? accepted.path
+        : configPath;
+    hydrationsRef.current += 1;
+    const hydration = hydrationsRef.current;
+    const overtaken = () =>
+      loads.done !== done || hydrationsRef.current !== hydration;
+    const shownBefore = shownRef.current;
+    shownRef.current = source ?? null;
+    const { begun, done } = loads;
+    const showSource = () => {
+      setSourceType("path");
+      setDataPath(path);
+      setShape(initialShape);
+    };
+    if (failedPathRef.current !== path) showSource();
     try {
       const prev = await fetchPreview(5);
-      setPreview(prev);
       // Issue #363: fetch ALL columns (no ``target`` arg) so the
       // Target combobox can render the previously-selected target as
       // a selectable option. Passing ``target`` here would have the
       // server exclude it from the response, leaving the Select
       // bound to a value that isn't present in its options.
       const cols = await fetchColumns();
+      if (overtaken()) return "replaced";
+      // Read around a load that is running or failed: whose data is unclear.
+      if (loads.begun !== begun) {
+        shownRef.current = shownBefore;
+        return "failed";
+      }
+      failedPathRef.current = null;
+      showSource();
+      setLoadedPath(path);
+      setPreview(prev);
       onColumnsLoaded(
         cols.columns,
         cols.columns.map((c) => c.name),
@@ -115,6 +208,7 @@ export function useDataLoad({
       // the cached config. ``onReset`` is intentionally NOT called
       // here — that would clear target/task which we want to keep.
       onDataChanged();
+      return "shown";
     } catch (err) {
       // If hydration fetches fail (e.g. CSV moved on disk between
       // sessions), surface the error but do NOT toast — the user
@@ -122,15 +216,22 @@ export function useDataLoad({
       // The Workspace ends up in its empty default state, which is
       // correct fallback behaviour.
       console.warn("Workspace hydration failed:", err);
+      if (overtaken()) return "replaced";
+      shownRef.current = shownBefore;
+      failedPathRef.current = path;
+      return "failed";
     }
   };
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || lockRef.current.dataLocked) return;
+    loadsRef.current.begun += 1;
+    loadsRef.current.running += 1;
     setLoading(true);
     try {
       const res = await uploadData(file);
+      accept(res.data_ref, res.data_ref.path);
       setShape(res.data_ref.shape);
       setDataPath(res.data_ref.path);
       const prev = await fetchPreview(5);
@@ -141,16 +242,30 @@ export function useDataLoad({
         cols.columns.map((c) => c.name),
       );
       startNewSelection();
+      showAccepted(res.data_ref.path);
       onDataChanged();
       toast.success(`Uploaded: ${file.name}`);
     } catch (err) {
       reportFailure("Upload failed", err);
     } finally {
+      loadsRef.current.running -= 1;
       setLoading(false);
     }
   };
 
+  /** Whether the page shows the data the status tells of. */
+  const showsData = (data: ServerData) =>
+    shownRef.current === null || sameData(shownRef.current, data);
+
+  /** Put the path of the data on the page back into the field. */
+  const resetField = () => {
+    if (loadedPathRef.current) setDataPath(loadedPathRef.current);
+  };
+
   return {
+    loadedPath,
+    showsData,
+    resetField,
     sourceType,
     setSourceType,
     dataPath,

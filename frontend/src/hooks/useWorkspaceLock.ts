@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   lastStatusRequest,
+  STATUS_POLL_MS,
   statusRequestOf,
   useWorkspaceStatus,
 } from "@/api/queries";
@@ -8,7 +9,7 @@ import type { WorkspaceStatus } from "@/api/workspace";
 import type { WorkspaceLockState } from "./workspaceLockContext";
 
 /** Status poll period while locked, and retry period of a failed unlock. */
-export const LOCK_POLL_MS = 2000;
+export const LOCK_POLL_MS = STATUS_POLL_MS;
 
 interface Floor {
   /** Only an answer to a status request sent after this one counts. */
@@ -27,7 +28,7 @@ interface Floor {
  *
  * Once the server is free, `prepareUnlock` brings the page back in line with
  * the server's config. The lock ends in the same commit as the function it
- * returns; a failure is retried and keeps the lock.
+ * returns; a failure is retried and keeps the lock, except for loading data.
  */
 export function useWorkspaceLock(
   prepareUnlock: (status: WorkspaceStatus) => Promise<() => void>,
@@ -38,6 +39,7 @@ export function useWorkspaceLock(
   }));
   const [launches, setLaunches] = useState(0);
   const [aligned, setAligned] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const isHeld = (answer: WorkspaceStatus | undefined): boolean =>
     launches > 0 ||
@@ -45,6 +47,8 @@ export function useWorkspaceLock(
     statusRequestOf(answer) <= floor.request ||
     (answer.active_job ?? null) !== null;
 
+  // Read by event handlers and by the write funnel between renders.
+  const lockedRef = useRef(true);
   const {
     data: status,
     isSuccess,
@@ -52,7 +56,8 @@ export function useWorkspaceLock(
     refetch,
   } = useWorkspaceStatus({
     refetchInterval: (query) =>
-      isHeld(query.state.data) ? LOCK_POLL_MS : false,
+      isHeld(query.state.data) || !aligned ? LOCK_POLL_MS : false,
+    insists: () => lockedRef.current,
   });
 
   const held = isHeld(status);
@@ -66,10 +71,13 @@ export function useWorkspaceLock(
     (floor.launched && !answered) ||
     (holder !== null && holder.status !== "paused");
 
-  // Read by event handlers and by the write funnel between renders.
-  const lockedRef = useRef(locked);
   lockedRef.current = locked;
+  /** Counts the locks, so what one of them refused is not mixed with another. */
+  const lockNumberRef = useRef(0);
+  const refusalsRef = useRef(0);
   const preparingRef = useRef(false);
+  const holderRef = useRef(holder);
+  holderRef.current = holder;
 
   const recheck = useCallback(() => {
     void refetch();
@@ -84,10 +92,10 @@ export function useWorkspaceLock(
     [refetch],
   );
 
-  const onRefused = useCallback(
-    () => holdUntilNextAnswer(false),
-    [holdUntilNextAnswer],
-  );
+  const onRefused = useCallback(() => {
+    refusalsRef.current += 1;
+    holdUntilNextAnswer(false);
+  }, [holdUntilNextAnswer]);
 
   const trackLaunch = useCallback(
     (launch: Promise<unknown>) => {
@@ -108,6 +116,8 @@ export function useWorkspaceLock(
   /**
    * Start a launch that first waits for the page's own writes. New input is
    * off at once, but writes already begun may still land until `send` runs.
+   * If the page hears of another job meanwhile, by a status or by the refusal
+   * of such a write, neither goes out.
    */
   const launch = useCallback(
     <P, T>(
@@ -116,11 +126,15 @@ export function useWorkspaceLock(
     ): Promise<T> => {
       const run = async () => {
         preparingRef.current = true;
+        const refusals = refusalsRef.current;
         let prepared: P;
         try {
           prepared = await prepare();
         } finally {
           preparingRef.current = false;
+        }
+        if (holderRef.current !== null || refusalsRef.current !== refusals) {
+          throw new Error("Another job is using the workspace");
         }
         return send(prepared);
       };
@@ -132,8 +146,11 @@ export function useWorkspaceLock(
   );
 
   const isLocked = useCallback(() => lockedRef.current, []);
+  const lockNumber = useCallback(() => lockNumberRef.current, []);
   const refusesWrites = useCallback(
-    () => lockedRef.current && !preparingRef.current,
+    () =>
+      lockedRef.current &&
+      !(preparingRef.current && holderRef.current === null),
     [],
   );
 
@@ -144,6 +161,7 @@ export function useWorkspaceLock(
   useEffect(() => {
     if (held) {
       setAligned(false);
+      setFailed(false);
       return;
     }
     if (aligned) return;
@@ -155,10 +173,12 @@ export function useWorkspaceLock(
         const commit = await prepareUnlockRef.current(statusRef.current);
         if (cancelled) return;
         commit();
+        lockNumberRef.current += 1;
         setAligned(true);
       } catch (err) {
         if (cancelled) return;
         console.warn("Workspace unlock failed, retrying:", err);
+        setFailed(true);
         timer = setTimeout(attempt, LOCK_POLL_MS);
       }
     };
@@ -169,15 +189,16 @@ export function useWorkspaceLock(
     };
   }, [held, aligned]);
 
-  const state = useMemo<WorkspaceLockState>(
+  const unread = !held && !aligned && failed;
+  const state = useMemo<Omit<WorkspaceLockState, "launch">>(
     () => ({
       configLocked: locked,
-      dataLocked: locked && !paused,
+      dataLocked: locked && !paused && !unread,
+      unread,
       paused,
       onRefused,
-      trackLaunch,
     }),
-    [locked, paused, onRefused, trackLaunch],
+    [locked, paused, unread, onRefused],
   );
 
   return {
@@ -188,6 +209,7 @@ export function useWorkspaceLock(
     training,
     isLocked,
     refusesWrites,
+    lockNumber,
     launch,
     recheck,
   };

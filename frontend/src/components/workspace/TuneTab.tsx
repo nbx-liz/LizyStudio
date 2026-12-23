@@ -9,6 +9,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import type { ConfigChangeHandler } from "./ConfigForm";
 import { filterInnerValidOptions, recommendedInnerValid } from "./cv-state";
 import {
   evalMetricOptionsFor,
@@ -33,7 +34,7 @@ const INNER_SPLIT_KEYS: ReadonlySet<string> = new Set([
 
 interface TuneTabProps {
   config: Record<string, unknown>;
-  onChange: (config: Record<string, unknown>) => void;
+  onChange: ConfigChangeHandler;
   task: string | null;
   uiSchema?: import("@/api/types").UiSchema;
   columns?: string[];
@@ -213,7 +214,8 @@ export function TuneTab({
           },
         };
       }
-      onChange(next);
+      if (source === "auto") onChange(next, { automatic: true });
+      else onChange(next);
     },
     [config, modelParams, onChange],
   );
