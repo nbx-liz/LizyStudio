@@ -13,6 +13,7 @@ import copy
 import json
 import tempfile
 from collections.abc import Callable
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from lizystudio.api import workspace as ws_api
 from lizystudio.server import create_app
+from lizystudio.services.jobs import Job
 from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
 
 __all__ = ["env"]
@@ -650,15 +652,29 @@ def test_an_ended_job_that_still_holds_the_slot_locks_nothing(env: Env) -> None:
     assert write(env, "path").status_code == 200
 
 
-DAMAGE = ("missing", "{", "[]", "null", '{"format_version": 999}', "status")
+# One wrong value in a row that is otherwise sound.
+FIELD_DAMAGE: dict[str, dict[str, Any]] = {
+    "unknown status": {"status": "unheard-of"},
+    "status": {"status": []},
+    "created_at": {"created_at": 42},
+    "job_id": {"job_id": "job_elsewhere"},
+}
+DAMAGE = (
+    "missing",
+    "{",
+    "[]",
+    "null",
+    '{"format_version": 999}',
+    *FIELD_DAMAGE,
+)
 
 
 def spoil(meta: Path, damage: str) -> None:
     if damage == "missing":
         meta.unlink()
-    elif damage == "status":
+    elif damage in FIELD_DAMAGE:
         row = json.loads(meta.read_text())
-        meta.write_text(json.dumps({**row, "status": "unheard-of"}))
+        meta.write_text(json.dumps({**row, **FIELD_DAMAGE[damage]}))
     else:
         meta.write_text(damage)
 
@@ -745,6 +761,21 @@ def test_a_restart_with_a_damaged_row(
         assert client.get("/api/workspace/status").json()["active_job"] is None
         r = client.put("/api/workspace/config", json=env.config)
         assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("name", [f.name for f in fields(Job)])
+def test_every_field_of_a_row_is_checked(env: Env, name: str) -> None:
+    """Each value a row holds has its type, or the row counts as damaged."""
+    job_id = reserve(env)
+    meta = env.store.path_for(job_id, "meta")
+    row = json.loads(meta.read_text())
+    if name in ("fit_result", "tune_result"):
+        assert name not in row  # kept in its own file
+        return
+    # Malformed warnings are read as none, and the job stays usable (P-0117).
+    meta.write_text(json.dumps({**row, name: 42}))
+    listed = [job.job_id for job in env.store.list()]
+    assert listed == ([job_id] if name == "warnings" else [])
 
 
 def test_a_job_that_is_force_released_is_told_to_stop(env: Env) -> None:

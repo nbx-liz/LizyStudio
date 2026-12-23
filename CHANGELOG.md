@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
 - A config import no longer changes the workspace under a pending, running or paused job, nor does a data load under a pending or running one, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
 - `/fit` and `/tune` start a job only with the config, the Tune settings and the data they validated. When one of them changes while the job is starting, the answer is `409 JOB_CONFLICT` and no job is created; of two launches at once, the one that saved its config last can start (P-0129).
-- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job is damaged: the reset clears the workspace, and the start leaves that job out (P-0129).
+- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job is damaged, also when only one value has a wrong type: the reset clears the workspace, and the start leaves that job out (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 
 ### Added
