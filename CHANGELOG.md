@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The page sends no configuration while a job runs. A reload during a training sent one save and showed "Config is locked while a job is running"; with a configuration that has no metrics, it sent about 16 saves a second until the training ended (P-0129).
 - After a Fit or Tune that was started on a page opened with a link to an older job, the results stay on the new job when it ends. They used to go back to the older one (P-0129).
 - A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again. The page replaced them with the default ones (P-0129).
-- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job is damaged, also when only one value has a wrong type: the reset clears the workspace, and the start leaves that job out (P-0129).
+- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job cannot be read, names another job, or has a value of a wrong type that makes the reader reject the file: the reset clears the workspace, and the start leaves that job out. Malformed `warnings` do not reject the file; they are still read as an empty list (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 
 ### Added

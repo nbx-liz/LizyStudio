@@ -1633,11 +1633,11 @@ HISTORY P-0129（2026-12-23 accepted）。学習中と一時停止中は、開�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | 🚧 実装済み、PR 待ち | — |
+| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | ✅ merged 2026-12-24（`8f3526a`） | #852 |
 | v3-35b | 画面: `active_job` による lock、lock の間の config の送信の停止、表示する job の維持 | 🚧 実装済み、PR 待ち | — |
 
 **DoD:**
-- [ ] v3-35a が P-0129 の Acceptance Criteria 1〜4 と 12 を満たす
+- [x] v3-35a が P-0129 の Acceptance Criteria 1〜4 と 12 を満たす
 - [ ] v3-35b が Acceptance Criteria 5〜12 を満たす
 
 ---
