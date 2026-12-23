@@ -533,6 +533,37 @@ def test_the_same_config_saved_again_does_not_refuse_the_launch(
     join_worker(env.client)
 
 
+@pytest.mark.parametrize("failing_read", [1, 2])
+@pytest.mark.parametrize("route", ["fit", "tune"])
+def test_an_unsteady_holder_row_does_not_skip_the_input_check(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str, failing_read: int
+) -> None:
+    """Another launch saved its config and took the slot; its row fails one of
+    the reads made for this launch. Whatever that read decides, no job starts
+    from the inputs that were replaced."""
+    held = HeldReservations(env, monkeypatch, 1)
+    call = Call(lambda: env.post(f"/api/workspace/{route}"))
+    held.gates[0].wait_reached()
+    assert write(env, "put").status_code == 200
+    other = reserve(env)
+    real, reads = env.store._meta.get, []
+
+    def unsteady(job_id: str) -> Any:
+        if job_id == other:
+            reads.append(job_id)
+            if len(reads) == failing_read:
+                raise OSError("transient")
+        return real(job_id)
+
+    monkeypatch.setattr(env.store._meta, "get", unsteady)
+    held.gates[0].release.set()
+
+    r = call.result()
+
+    assert (r.status_code, r.json()["code"]) == (409, "JOB_CONFLICT"), r.text
+    assert [job.job_id for job in env.store.list()] == [other]
+
+
 @pytest.mark.parametrize("first_to_go", [0, 1])
 @pytest.mark.parametrize("route", ["fit", "tune"])
 def test_of_two_launches_the_one_that_saved_last_starts(
@@ -619,9 +650,20 @@ def test_an_ended_job_that_still_holds_the_slot_locks_nothing(env: Env) -> None:
     assert write(env, "path").status_code == 200
 
 
-@pytest.mark.parametrize(
-    "damage", ["missing", "{", "[]", "null", '{"format_version": 999}', "status"]
-)
+DAMAGE = ("missing", "{", "[]", "null", '{"format_version": 999}', "status")
+
+
+def spoil(meta: Path, damage: str) -> None:
+    if damage == "missing":
+        meta.unlink()
+    elif damage == "status":
+        row = json.loads(meta.read_text())
+        meta.write_text(json.dumps({**row, "status": "unheard-of"}))
+    else:
+        meta.write_text(damage)
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
 @pytest.mark.parametrize("live", [True, False])
 def test_a_holder_whose_row_cannot_be_read(env: Env, live: bool, damage: str) -> None:
     """With a live run it still holds the lock; without one it holds nothing,
@@ -632,12 +674,7 @@ def test_a_holder_whose_row_cannot_be_read(env: Env, live: bool, damage: str) ->
         job_id, finish = reserve(env), lambda: None
     meta = env.store.path_for(job_id, "meta")
     row = meta.read_text()
-    if damage == "missing":
-        meta.unlink()
-    elif damage == "status":
-        meta.write_text(json.dumps({**json.loads(row), "status": "unheard-of"}))
-    else:
-        meta.write_text(damage)
+    spoil(meta, damage)
     try:
         assert active_job(env) == (
             {"job_id": job_id, "status": "running"} if live else None
@@ -654,6 +691,69 @@ def test_a_holder_whose_row_cannot_be_read(env: Env, live: bool, damage: str) ->
     finally:
         meta.write_text(row)
         finish()
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+@pytest.mark.parametrize("live", [True, False])
+def test_a_reset_with_a_damaged_holder_row(
+    env: Env, monkeypatch: pytest.MonkeyPatch, live: bool, damage: str
+) -> None:
+    monkeypatch.setattr(ws_api, "_RESET_WAIT_TIMEOUT", 0.2)
+    if live:
+        job_id, finish = hold_slot(env, "running")
+    else:
+        job_id, finish = reserve(env), lambda: None
+    meta = env.store.path_for(job_id, "meta")
+    row = meta.read_text()
+    spoil(meta, damage)
+    try:
+        r = env.post("/api/workspace/reset")
+        assert r.status_code == 200, r.text
+        status = env.client.get("/api/workspace/status").json()
+        assert (status["has_data"], status["active_job"]) == (False, None)
+        assert env.store.active_job_id is None
+        assert write(env, "put").status_code == 200
+        assert write(env, "path").status_code == 200
+    finally:
+        meta.write_text(row)
+        finish()
+    # The late end of the run changes nothing of the cleared workspace.
+    assert active_job(env) is None
+    assert env.ws.config["split"]["n_splits"] == 9
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+def test_a_restart_with_a_damaged_row(
+    env: Env, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    paused = env.start_paused_tune()
+    damaged = "job_damaged"
+    source = env.store.path_for(paused, "meta")
+    meta = env.store.jobs_dir / damaged / "meta.json"
+    meta.parent.mkdir()
+    meta.write_text(json.dumps({**json.loads(source.read_text()), "job_id": damaged}))
+    spoil(meta, damage)
+    monkeypatch.setenv("LIZYSTUDIO_JOBS_DIR", str(env.store.jobs_dir))
+    with TestClient(create_app()) as client:
+        r = client.get("/api/workspace/status")
+        assert r.json()["active_job"] == {"job_id": paused, "status": "paused"}
+        r = client.put("/api/workspace/config", json=env.config)
+        assert r.json()["code"] == "WORKSPACE_LOCKED"
+    # Now the paused row itself is the damaged one: nothing holds the lock.
+    spoil(source, damage)
+    with TestClient(create_app()) as client:
+        assert client.get("/api/workspace/status").json()["active_job"] is None
+        r = client.put("/api/workspace/config", json=env.config)
+        assert r.status_code == 200, r.text
+
+
+def test_a_job_that_is_force_released_is_told_to_stop(env: Env) -> None:
+    """The holder at the end of a reset's wait may have started after the
+    reset cancelled the one before it."""
+    job_id, finish = hold_slot(env, "running")
+    env.store.force_release(job_id)
+    assert env.store.is_cancel_requested(job_id)
+    finish()
 
 
 def test_the_api_description_names_the_lock(env: Env) -> None:

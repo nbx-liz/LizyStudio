@@ -132,7 +132,8 @@ class LifecycleOps:
     def reset_cancel_active(self) -> list[LifecycleEffects]:
         """Advance the reset generation and cancel the slot holder, in one
         lock section (INV-LC-6): a live run gets CANCEL; a token-less
-        ``pending`` / ``paused`` holder is settled ``cancelled``."""
+        ``pending`` / ``paused`` holder is settled ``cancelled``. A row that
+        cannot be read has nothing to settle; its slot is released next."""
         with self.lock:
             self._reset_gen += 1
             holder = self._slot.active_job_id
@@ -141,7 +142,7 @@ class LifecycleOps:
             if holder in self._tokens:
                 self._flags.request_cancel(holder)
                 return []
-            job = self._meta.get(holder)
+            job = self._slot.holder_row(holder)
             if job is None or job.status not in ("pending", "paused"):
                 return []
             return [self._settle_locked(job, "cancelled", None)]
@@ -149,15 +150,18 @@ class LifecycleOps:
     def force_release(self, job_id: str) -> LifecycleEffects | None:
         """Write ``cancelled`` unless the row is terminal, then revoke
         *job_id*'s run and release its slot. CANCEL stays (a still-running
-        child reads it).
+        child reads it), and a revoked run is marked cancelled in memory for
+        its supervisor: the holder at the end of a reset's wait may not be
+        the one the reset cancelled.
 
         The run keeps its authority until the ``cancelled`` write is
         published (Codex r2-1): if the write raises, nothing is revoked or
         released and the error propagates, so the run's own later commit can
-        still publish a terminal and settle the slot.
+        still publish a terminal and settle the slot. A row that cannot be
+        read takes no such write, so it does not keep the slot (P-0129).
         """
         with self.lock:
-            job = self._meta.get(job_id)
+            job = self._slot.holder_row(job_id)
             effects = None
             if job is not None and job.status not in TERMINAL_STATUSES:
                 self._write_status_locked(
@@ -169,6 +173,7 @@ class LifecycleOps:
                 effects = self._effects(job, outcome)
             revoked = self._revoke_locked(job_id)
             if revoked is not None:
+                self._flags.mark_cancel_in_memory(job_id)
                 _logger.warning(
                     "event='lifecycle.force_release' job=%s run=%d",
                     job_id,
@@ -183,7 +188,7 @@ class LifecycleOps:
         with self.lock:
             if job_id in self._tokens or self._slot.active_job_id != job_id:
                 return False
-            job = self._meta.get(job_id)
+            job = self._slot.holder_row(job_id)
             return job is None or job.status in TERMINAL_STATUSES
 
     # --- failure settles --------------------------------------------------

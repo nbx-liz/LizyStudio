@@ -21,7 +21,6 @@ flags, or lineage — those concerns live in their own collaborators that
 from __future__ import annotations
 
 import builtins
-import json
 import logging
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -255,7 +254,8 @@ class JobMetadataStore:
         Entries that disappear or become unreadable between ``iterdir``
         and :meth:`load_job` (concurrent delete, partial write, corrupted
         meta.json) are skipped with a warning rather than crashing the
-        whole listing.
+        whole listing, which the startup recovery reads too. A damaged row
+        can fail in any way, so every error counts.
         """
         jobs: builtins.list[Job] = []
         if not self.jobs_dir.exists():
@@ -265,7 +265,7 @@ class JobMetadataStore:
                 continue
             try:
                 job = self.load_job(d.name)
-            except (FileNotFoundError, OSError, json.JSONDecodeError, KeyError):
+            except Exception:  # noqa: BLE001
                 _logger.warning(
                     "Skipping unreadable job directory %s", d.name, exc_info=True
                 )

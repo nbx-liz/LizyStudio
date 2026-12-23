@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from lizystudio.backends.types import DataRef
@@ -61,13 +62,14 @@ class ActiveJobSlot:
 
     # --- staleness probe ---
 
-    def holder_status(self, job_id: str) -> JobStatus | None:
-        """The status in *job_id*'s row, or ``None`` when the row is gone,
-        cannot be read, or holds no status this version knows.
+    def holder_row(self, job_id: str) -> Job | None:
+        """*job_id*'s row, or ``None`` when it is gone, cannot be read, or
+        holds no status this version knows.
 
-        The one reading of a holder's row (P-0129): what the lock reports and
-        what the next reservation reclaims must not differ. A damaged row can
-        fail in any way, so every error counts, and is logged.
+        The one reading of a holder's row (P-0129): what the lock reports,
+        what the next reservation reclaims and what a reset settles must not
+        differ. A damaged row can fail in any way, so every error counts, and
+        is logged.
         """
         try:
             job = self._metadata.get(job_id)
@@ -76,7 +78,12 @@ class ActiveJobSlot:
             return None
         if job is None or job.status not in get_args(JobStatus):
             return None
-        return job.status
+        return job
+
+    def holder_status(self, job_id: str) -> JobStatus | None:
+        """The status in :meth:`holder_row`."""
+        job = self.holder_row(job_id)
+        return None if job is None else job.status
 
     def _is_holder_stale_locked(self) -> bool:
         """Return True when the current slot holder is in a terminal state.
@@ -99,6 +106,7 @@ class ActiveJobSlot:
         data_ref: DataRef,
         job_type: Literal["fit", "tune"],
         parent_job_id: str | None = None,
+        check: Callable[[], None] | None = None,
     ) -> Job | None:
         """Atomically create a pending job and claim the slot.
 
@@ -119,6 +127,9 @@ class ActiveJobSlot:
         than locking the workspace out permanently, the slot is reclaimed
         from the stale owner so the next fit/tune can proceed. The stale
         job's on-disk state is left untouched.
+
+        *check* runs on every path that creates a job, right before it does
+        (P-0129). It raises to refuse; the slot is then left as it was.
         """
         with self._lock:
             if self._active_job_id is not None:
@@ -128,7 +139,9 @@ class ActiveJobSlot:
                     "Active slot held by stale job %s; reclaiming",
                     self._active_job_id,
                 )
-                self._active_job_id = None
+            if check is not None:
+                check()
+            self._active_job_id = None
             job = self._metadata.create(
                 backend_name=backend_name,
                 config=config,
