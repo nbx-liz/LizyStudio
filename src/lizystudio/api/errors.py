@@ -82,8 +82,33 @@ class JobConflictError(StudioError):
         )
 
 
+class LaunchInputsChangedError(StudioError):
+    """The config, the Tune settings or the data changed between a launch's
+    validation and its reservation (P-0129). No job was created."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "JOB_CONFLICT",
+            "The configuration or the data changed while the job was starting. "
+            "Start it again.",
+            409,
+        )
+
+
+class WorkspaceResetError(StudioError):
+    """The workspace was reset while this request was preparing its write
+    (P-0129). Nothing was written."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "WORKSPACE_RESET",
+            "The workspace was reset during this request; nothing was saved",
+            409,
+        )
+
+
 class WorkspaceLockedError(StudioError):
-    """Config write rejected because a fit/tune job is currently running.
+    """Workspace write rejected because a job holds the slot.
 
     P-0089 / Issue #279: while a job holds the active slot, mutating
     ``ws.config`` would let cross-hook competing writes (CV strategy
@@ -94,10 +119,10 @@ class WorkspaceLockedError(StudioError):
     runner's finally block calls ``release_active``.
     """
 
-    def __init__(self, job_id: str) -> None:
+    def __init__(self, job_id: str, *, what: str = "Config") -> None:
         super().__init__(
             "WORKSPACE_LOCKED",
-            f"Config is locked while job {job_id} is running",
+            f"{what} is locked while job {job_id} is running",
             409,
             details={"job_id": job_id},
         )

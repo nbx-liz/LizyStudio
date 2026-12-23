@@ -253,24 +253,14 @@ def test_a_request_whose_estimate_fails_is_refused_with_the_reason(
 # --- 4. What slips past the request ------------------------------------------
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_data_replaced_after_the_request_is_stopped_by_the_worker(
-    mode: Mode,
+def test_data_replaced_during_the_request_starts_no_job(
     make_client: MakeClient,
     data: Path,
     spy_file: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The check passes on the light data; the worker then reads heavy data.
-
-    The heavy data is loaded, not only written over the file, so the job
-    records it: a file that no longer matches the job's record is refused
-    for that first (P-0125).
-    """
-    monkeypatch.setattr(
-        "lizystudio.services.openmp_detect.should_use_subprocess",
-        lambda: mode == "subprocess",
-    )
+    """The check passes on the light data; heavy data loaded before the job
+    exists is refused there (P-0129), so the worker never sees it."""
     heavy = binary_frame(columns=30)
     real_check = workspace_api.fit_memory_errors
 
@@ -285,6 +275,31 @@ def test_data_replaced_after_the_request_is_stopped_by_the_worker(
             return errors
 
         monkeypatch.setattr(workspace_api, "fit_memory_errors", check_then_load)
+        started = _fit(client, fit_config(depth=5))
+        assert _store(client).list() == []
+
+    assert started.status_code == 409, started.text
+    assert started.json()["code"] == "JOB_CONFLICT"
+    assert spy.trained_leaves(spy_file) == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_heavy_fit_the_request_let_through_is_stopped_by_the_worker(
+    mode: Mode,
+    make_client: MakeClient,
+    data: Path,
+    spy_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker checks for itself, whatever the request's check answered."""
+    monkeypatch.setattr(
+        "lizystudio.services.openmp_detect.should_use_subprocess",
+        lambda: mode == "subprocess",
+    )
+    write_frame(data, binary_frame(columns=30))
+
+    with make_client(budget_bytes=fit_bytes(5)) as client:
+        monkeypatch.setattr(workspace_api, "fit_memory_errors", lambda *a: [])
         started = _fit(client, fit_config(depth=5))
         assert started.status_code == 200, started.text
         done = wait_done(client, started.json()["job_id"])

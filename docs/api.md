@@ -76,8 +76,11 @@ entry, warnings included; only `severity: "error"` entries cause the 422.
 body is validated first; when it has a blocking entry the answer is `422`
 and nothing is saved. When it passes, it **is saved** to the workspace
 (P-0086, with its `tuning` block moved to the Tune overrides) before the
-later gates run, and a later refusal does not undo that save:
-`400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT`, on `POST /fit` the `422` of the
+later gates run, unless a job holds the slot (`409 JOB_CONFLICT`) or the
+workspace was reset during the request (`409 WORKSPACE_RESET`): then nothing
+is saved (P-0129). A later refusal does not undo the save:
+`400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
+settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`
 of the materialized Tune config and of the search-space run gate (an
 inverted Range or a log Range with `low <= 0`). The search-space gate runs
@@ -146,23 +149,23 @@ still answers `422` with the legacy envelope below, on every path.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/workspace/status` | Current workspace state |
+| GET | `/api/workspace/status` | Current workspace state. `active_job` is the job that locks the workspace, `{job_id, status}` with `pending`, `running` or `paused`, or `null` (P-0129) |
 | POST | `/api/workspace/reset` | Reset workspace |
 | GET | `/api/workspace/config/schema` | JSON Schema for config form |
 | GET | `/api/workspace/config/defaults` | Default config (query: `task`, `target`) |
 | GET | `/api/workspace/config` | Current config |
-| PUT | `/api/workspace/config` | Replace config. `200 {config, validation_errors}` when saved (`validation_errors` holds warnings only, for the submitted body); `422` Problem Details when a blocking entry refuses it; `409 WORKSPACE_LOCKED` while a job runs. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the body (P-0124). A body without a `tuning` key keeps the Tune overrides and the stored `tuning.re_tune`; a `tuning` block replaces both (P-0122) |
+| PUT | `/api/workspace/config` | Replace config. `200 {config, validation_errors}` when saved (`validation_errors` holds warnings only, for the submitted body); `422` Problem Details when a blocking entry refuses it; `409 WORKSPACE_LOCKED` while a job is pending, running or paused. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the body (P-0124). A body without a `tuning` key keeps the Tune overrides and the stored `tuning.re_tune`; a `tuning` block replaces both (P-0122) |
 | PATCH | `/api/workspace/config` | Partial config update. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
 | POST | `/api/workspace/config/validate` | Validate config (dry run) |
-| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. It has no running-job lock check, so it never answers `409`. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
+| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
 | GET | `/api/workspace/config/download` | Download config as YAML |
 
 ### Workspace — Data
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/workspace/data/upload` | Upload CSV/Parquet file |
-| POST | `/api/workspace/data/path` | Load data from local path |
+| POST | `/api/workspace/data/upload` | Upload CSV/Parquet file. `409 WORKSPACE_LOCKED` while a job is pending or running; allowed while it is paused (P-0129) |
+| POST | `/api/workspace/data/path` | Load data from local path. Locked like the upload |
 | GET | `/api/workspace/data/preview` | First N rows of loaded data |
 | GET | `/api/workspace/data/columns` | Column info with target suggestion |
 | GET | `/api/workspace/data/column-stats/{col}` | Per-column statistics |
@@ -243,10 +246,11 @@ still answers `422` with the legacy envelope below, on every path.
 |------|---------|-------------|
 | `WORKSPACE_NO_CONFIG` | Config not set | 400 |
 | `WORKSPACE_NO_DATA` | Data not loaded | 400 |
-| `WORKSPACE_LOCKED` | Config write attempted while a job is running (P-0089 / #279) | 409 |
+| `WORKSPACE_LOCKED` | Config write while a job is pending, running or paused, or a data load while it is pending or running (P-0089 / #279, P-0129) | 409 |
+| `WORKSPACE_RESET` | The workspace was reset during the request; nothing was saved (P-0129) | 409 |
 | `JOB_NOT_FOUND` | Job does not exist | 404 |
 | `JOB_NOT_COMPLETED` | Job still running or failed | 400 |
-| `JOB_CONFLICT` | Another job already holds the active slot | 409 |
+| `JOB_CONFLICT` | Another job already holds the active slot; or, on `/fit` and `/tune`, the config, the Tune settings or the data changed while the job was starting (P-0129) | 409 |
 | `DATA_MISMATCH` | The loaded data is not the data the job recorded (P-0125). `POST /unpause`, `/retune` and `/resume` answer it after their other checks and change nothing: a paused job stays paused, and no child is created. The message names the original file, its rows and its columns; load that data again. A job whose worker finds other data just before training fails with this code in its error, and in the WebSocket `error.code` | 409 |
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |
 | `PARENT_LOCKED` | A re-tune / resume child is already running for this parent (H-0062) | 409 |
