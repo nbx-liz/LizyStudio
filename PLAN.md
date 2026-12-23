@@ -1566,11 +1566,11 @@ HISTORY P-0118（2026-12-22 accepted）。lizyml 0.24 の見積もりが予算�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-30a | 予算の環境変数、capability `BackendMemoryGuard`、`/fit` の拒否、学習の直前の確認、Tune の試行ごとの上限と件数の警告 | ✅ merged 2026-12-22（`3596cbe`、未 release） | #838 |
+| v3-30a | 予算の環境変数、capability `BackendMemoryGuard`、`/fit` の拒否、学習の直前の確認、Tune の試行ごとの上限と件数の警告 | ✅ merged 2026-12-22（`3596cbe`、0.11.0 で release） | #838 |
 
 **DoD:**
 - [x] P-0118 の Acceptance Criteria のうち、自動テストで確かめる項目を PR の CI で満たす（#838）
-- [ ] 受け入れ条件 8 の記録: V と W で、起動した server と子が使った予算を 1 度ずつ記録する（merge の後。Issue #729 はそれまで open）
+- [ ] 受け入れ条件 8 の記録: V と W で、起動した server と子が使った予算を 1 度ずつ記録する（V は 2026-12-22 に記録済み、W は未記録。Issue #729 はそれまで open）
 
 ---
 
@@ -1580,7 +1580,7 @@ HISTORY P-0125（2026-12-22 accepted）。読み込んだデータが job の `d
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-31a | 列名を含む fingerprint（`n1:`）、照合の関数 `matches_data_ref`、3 つの API の拒否、worker の確認、3 つのボタンの通知 | ✅ merged 2026-12-23（`61e8a66`、未 release） | #839 |
+| v3-31a | 列名を含む fingerprint（`n1:`）、照合の関数 `matches_data_ref`、3 つの API の拒否、worker の確認、3 つのボタンの通知 | ✅ merged 2026-12-23（`61e8a66`、0.11.0 で release） | #839 |
 
 **DoD:**
 - [x] P-0125 の Acceptance Criteria を PR の CI で満たす（#839。保存済みの job の限界は owner が 2026-12-23 に受け入れた）
@@ -1593,10 +1593,10 @@ HISTORY P-0126（2026-12-22 accepted）。子の標準入力を、server だけ�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-32a | 子の入口 `services/_child_entry.py` と `--exit-with-parent`、`_supervise_child` の pipe と、例外のときの後始末 | review 待ち（2026-12-23） | — |
+| v3-32a | 子の入口 `services/_child_entry.py` と `--exit-with-parent`、`_supervise_child` の pipe と、例外のときの後始末 | ✅ merged 2026-12-23（`afb4f77`、0.11.0 で release） | #840 |
 
 **DoD:**
-- [ ] P-0126 の Acceptance Criteria を PR の CI で満たす
+- [x] P-0126 の Acceptance Criteria を PR の CI で満たす（#840）
 
 ---
 

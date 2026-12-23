@@ -6084,7 +6084,7 @@ nbx-liz/LizyML#475（`memory_role` に `min_data_in_bin_ratio` を足す）。�
 - 2026-12-22 **Accepted**（owner、[#729 comment 7936610515](https://github.com/nbx-liz/LizyStudio/issues/729#issuecomment-7936610515)）。Codex critique: 2 round（`ls-p0118-critique-0-24-20261222T033820Z-01ac57d9`）、どちらも CHANGES_REQUESTED。採択した版は 2 round 目の指摘を反映したもので、再 critique はしていない。
   - **Tune は job ごと拒否せず、予算を超える試行だけを止める。** 全試行が重すぎる場合に job が始まってから失敗すること、試行の上限が自動 Fit のために予算より低くなることを受け入れる。
   - これは 2026-11-20 の決定のうち、Tune の job ごとの拒否、retune / resume / unpause の開始前の見積もり、unpause での記録済みの範囲の確認を置き換える。
-- **Implementation（2026-12-22）:** branch `feat/729-training-memory-guard` で実装した。worker が学習を止めた job の code は `TRAINING_MEMORY_REFUSED`。止めた試行は、件数の警告 1 件にまとめ、試行ごとの `trial.failed` は job の log だけに残す。GPU に届きうる Tune を拒否したとき、study と試行は書かれないが、lizyml が空の `optuna.db` を先に作る（測定 6 の「書き込みの前」は study と試行についていう）。受け入れ条件 8 のうち V と W の記録は、まだ取っていない。上の決定は変えない。
+- **Implementation（2026-12-22）:** PR #838（`3596cbe`、2026-12-22 merge、0.11.0 で release）で実装した。worker が学習を止めた job の code は `TRAINING_MEMORY_REFUSED`。止めた試行は、件数の警告 1 件にまとめ、試行ごとの `trial.failed` は job の log だけに残す。GPU に届きうる Tune を拒否したとき、study と試行は書かれないが、lizyml が空の `optuna.db` を先に作る（測定 6 の「書き込みの前」は study と試行についていう）。受け入れ条件 8 の記録は、V では 2026-12-22 に取った（Issue #729）。W ではまだ取っていない。上の決定は変えない。
 
 ### P-0125: job が記録したデータと違うデータでの unpause・retune・resume を、始める前に拒否する（Change Gate: API の拒否・job とデータの不変条件、Issue #625）
 
@@ -6171,7 +6171,7 @@ job は、自分の `data_ref` が指すデータだけで学習する。違う�
 - Codex critique: 2 round（`ls-p0125-critique-20261222T041355Z-c15de013`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
 - 2026-12-23 owner の判断（[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）: 保存済みの job で、bit が同じ別の数値を見分けられないことも受け入れる。基準 4 はこの限界つきで読む。動作は変えない。
-- **Implementation（2026-12-22）:** branch `fix/625-relaunch-data-identity` で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。
+- **Implementation（2026-12-22）:** PR #839（`61e8a66`、2026-12-23 merge、0.11.0 で release）で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。
 
 ### P-0126: server が終わったら、学習の子 process も終わらせる（Change Gate: 子 process の所有、Issue #621）
 
@@ -6243,4 +6243,4 @@ Gate-category: concurrency-ownership
 
 - Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
-- **Implementation（2026-12-23）:** branch `fix/621-child-exits-with-server` で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。
+- **Implementation（2026-12-23）:** PR #840（`afb4f77`、2026-12-23 merge、0.11.0 で release）で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。
