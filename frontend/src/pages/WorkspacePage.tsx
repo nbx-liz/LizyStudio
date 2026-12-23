@@ -62,7 +62,18 @@ export function WorkspacePage() {
   // P-0102 v3-24a: also expose ``current_job_id`` to ``useJobIdParam``
   // as a fallback so a browser reload without ``?job_id=`` re-attaches
   // the Workspace to the previously-running / -completed job.
-  const { data: workspaceStatus } = useWorkspaceStatus();
+  const {
+    data: workspaceStatus,
+    isSuccess,
+    isFetchedAfterMount,
+  } = useWorkspaceStatus();
+  // P-0127: the cached status can still name the job before the running
+  // one, and the fallback is used only once. So it takes the answer of this
+  // mount's own request; the rest of the page keeps using the cache.
+  const restorableJobId =
+    isSuccess && isFetchedAfterMount
+      ? (workspaceStatus?.current_job_id ?? null)
+      : null;
 
   // Issue #101 + P-0102 v3-24a: hydrate currentJobId from the
   // `?job_id=<id>` query param (deep-link / Jobs-page navigation)
@@ -80,7 +91,7 @@ export function WorkspacePage() {
   // matches the pre-Issue #101 behavior and we accept it consciously.
   const { jobId: currentJobId, setJobId: setCurrentJobId } = useJobIdParam({
     suppress: running,
-    fallbackJobId: workspaceStatus?.current_job_id ?? null,
+    fallbackJobId: restorableJobId,
   });
 
   useDocumentTitle(running ? "Running..." : null);

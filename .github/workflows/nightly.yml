@@ -293,11 +293,12 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # Issue #617: the @ci-flaky specs (session restore, reload re-attach,
-  # Pause/Resume) are excluded from PR CI's e2e jobs and used to run in no
-  # workflow at all. This lane runs them every active night, non-blocking,
-  # in its own job so the streak monitor tracks them apart from visual/a11y.
-  # They return to PR CI after 10 consecutive green runs (CLAUDE.md §7).
+  # Issue #617: the @ci-flaky specs (the two cases of reload-restore.spec.ts
+  # that reopen the Workspace during a fit) are excluded from PR CI's e2e
+  # jobs. This lane runs them every active night, non-blocking, in its own
+  # job so the streak monitor tracks them apart from visual/a11y. They return
+  # to PR CI after 10 consecutive runs in which both ran and passed on the
+  # first attempt.
   e2e-ci-flaky:
     name: E2E ci-flaky (Nightly, non-blocking)
     needs: guard

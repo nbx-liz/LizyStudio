@@ -1,0 +1,243 @@
+/**
+ * P-0127 (#617): which job a reopened Workspace restores.
+ *
+ * Only the answer of a `/workspace/status` request started for the current
+ * mount may restore a job. The cached status, and an answer to a request of
+ * the previous mount, can still name the job before the running one. The
+ * tests drive the real query cache across mounts; every answer is given by
+ * hand, so its order is fixed.
+ */
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { forwardRef, StrictMode, useImperativeHandle } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceStatus } from "@/api/workspace";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkspacePage } from "./WorkspacePage";
+
+interface StatusRequest {
+  answer: (jobId: string | null) => Promise<void>;
+  fail: () => Promise<void>;
+}
+
+const { mockRunFit, page, statusRequests } = vi.hoisted(() => ({
+  mockRunFit: vi.fn(),
+  statusRequests: [] as StatusRequest[],
+  page: {
+    selected: [] as Array<string | null>,
+    hydrations: 0,
+    model: {} as Record<string, unknown>,
+    results: {} as Record<string, unknown>,
+  },
+}));
+
+function statusOf(jobId: string | null): WorkspaceStatus {
+  return {
+    has_data: true,
+    has_config: true,
+    has_result: true,
+    data_ref: { filename: "data.csv", shape: [10, 2] },
+    current_job_id: jobId,
+    files_root: "/home/rem",
+  };
+}
+
+vi.mock("@/api/workspace", () => ({
+  fetchConfig: () =>
+    Promise.resolve({ task: "binary", data: { path: "/p.csv", target: "y" } }),
+  fetchUiSchema: () => Promise.resolve(null),
+  fetchWorkspaceStatus: () =>
+    new Promise((resolve, reject) => {
+      statusRequests.push({
+        answer: (jobId) => act(async () => resolve(statusOf(jobId))),
+        fail: () => act(async () => reject(new Error("status failed"))),
+      });
+    }),
+  runFit: mockRunFit,
+  runTune: vi.fn(),
+  updateConfig: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
+
+vi.mock("@/components/ui/resizable", () => ({
+  ResizablePanelGroup: ({ children }: { children: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ResizablePanel: ({ children }: { children: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
+  ResizableHandle: () => null,
+}));
+
+vi.mock("@/components/workspace/DataPanel", () => ({
+  DataPanel: forwardRef((_props: object, ref: React.Ref<object>) => {
+    useImperativeHandle(ref, () => ({
+      getSubmitConfig: async () => ({}),
+      hydrateFromServer: async () => {
+        page.hydrations += 1;
+      },
+    }));
+    return null;
+  }),
+}));
+vi.mock("@/components/workspace/ModelPanel", () => ({
+  ModelPanel: (props: Record<string, unknown>) => {
+    page.model = props;
+    return null;
+  },
+}));
+vi.mock("@/components/workspace/ResultsPanel", () => ({
+  ResultsPanel: (props: Record<string, unknown>) => {
+    page.results = props;
+    page.selected.push(props.jobId as string | null);
+    return null;
+  },
+}));
+
+let queryClient: QueryClient;
+
+/** Mount the page on the app's shared cache; returns its unmount. */
+function openPage({ strict = false } = {}): () => void {
+  page.selected = [];
+  page.hydrations = 0;
+  const tree = (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <MemoryRouter>
+          <WorkspacePage />
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree).unmount;
+}
+
+/** Leave the status naming `job_old` in the cache, as an earlier visit does. */
+async function visitWithOldJob(): Promise<void> {
+  const close = openPage();
+  await statusRequests[0].answer("job_old");
+  await waitFor(() => expect(page.selected.at(-1)).toBe("job_old"));
+  close();
+}
+
+/** The Data Panel hydrates from the cache while the request is pending. */
+async function expectHydratedOnce(): Promise<void> {
+  await waitFor(() => expect(page.hydrations).toBe(1));
+}
+
+describe("WorkspacePage job restoration (P-0127)", () => {
+  beforeEach(() => {
+    statusRequests.length = 0;
+    mockRunFit.mockReset();
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
+    });
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+  });
+
+  it("waits for its own request, then restores the job it names", async () => {
+    await visitWithOldJob();
+
+    openPage();
+    await expectHydratedOnce();
+    expect(statusRequests).toHaveLength(2); // one per mount
+    expect(new Set(page.selected)).toEqual(new Set([null]));
+
+    await statusRequests[1].answer("job_new");
+    await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
+    expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
+    expect(page.hydrations).toBe(1);
+  });
+
+  it("restores nothing when its request fails", async () => {
+    await visitWithOldJob();
+
+    openPage();
+    await statusRequests[1].fail();
+    await expectHydratedOnce();
+
+    expect(statusRequests).toHaveLength(2); // one per mount, no retry
+    expect(new Set(page.selected)).toEqual(new Set([null]));
+    expect(page.hydrations).toBe(1);
+  });
+
+  it("restores nothing when the answer names no job", async () => {
+    await visitWithOldJob();
+
+    openPage();
+    await statusRequests[1].answer(null);
+    await expectHydratedOnce();
+
+    expect(new Set(page.selected)).toEqual(new Set([null]));
+    expect(page.hydrations).toBe(1);
+  });
+
+  it.each([
+    { cache: "a cached status", cached: true },
+    { cache: "an empty cache", cached: false },
+  ])(
+    "ignores a late answer to the previous mount's request ($cache)",
+    async ({ cached }) => {
+      if (cached) await visitWithOldJob();
+      const closePrevious = openPage();
+      const late = statusRequests[statusRequests.length - 1];
+      closePrevious();
+
+      openPage();
+      const started = statusRequests.length;
+      await late.answer("job_old");
+      expect(statusRequests).toHaveLength(started);
+      expect(started).toBe(cached ? 3 : 2); // one per mount
+      expect(new Set(page.selected)).toEqual(new Set([null]));
+
+      await statusRequests[started - 1].answer("job_new");
+      await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
+      expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
+      await expectHydratedOnce();
+    },
+  );
+
+  it("keeps a job started on the page while its request is pending", async () => {
+    await visitWithOldJob();
+    mockRunFit.mockResolvedValue({ job_id: "job_started" });
+
+    openPage();
+    await act(async () => (page.model.onFit as () => Promise<void>)());
+    expect(page.selected.at(-1)).toBe("job_started");
+    await statusRequests[1].answer("job_other");
+    // The run ends: the restore is no longer suppressed, only used up.
+    act(() => (page.results.onJobDone as () => void)());
+
+    expect(new Set(page.selected)).toEqual(new Set([null, "job_started"]));
+    expect(mockRunFit).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores its job under StrictMode's double mount", async () => {
+    await visitWithOldJob();
+
+    openPage({ strict: true });
+    // 3 requests: the earlier visit, and one per StrictMode effect run.
+    expect(statusRequests).toHaveLength(3);
+    await statusRequests[1].answer("job_old");
+    expect(new Set(page.selected)).toEqual(new Set([null]));
+
+    await statusRequests[2].answer("job_new");
+    await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
+    expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
+  });
+});

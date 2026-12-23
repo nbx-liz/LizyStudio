@@ -360,7 +360,7 @@ class BackendAdapter(
   - **INV-restart-1**: CANCEL file のある `running` / `pending` / `paused` の行は `cancelled` にする（再起動の前に 200 で受け付けた cancel は失われない、INV-LC-4）。CANCEL の無い `running` / `pending` の行は `failed` にする（worker thread / subprocess は前プロセスと共に消えている）。違反: cancel を受け付けた job が再起動で `failed` になる。
   - **INV-restart-2**: CANCEL の無い `paused` の生き残りは高々 1 つ（`created_at` の新しいもの）で、token の無い slot の保持として `active_job_id` に戻る（INV-7）。ほかの `paused` は `failed`。
   - **INV-restart-3**: terminal の行は書き換えない。`recover` は idempotent。
-- **Reload restoration (P-0102 / v3-24 / R-2.2)**: `current_job_id` を `GET /api/workspace/status` で露出している。frontend は `?job_id=` 不在時にこれを fallback として 1 回だけ hydrate し（latch は `workspace_reset` までクリアされない）、長時間学習中のリロードで進捗を見失わないようにする。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
+- **Reload restoration (P-0102 / v3-24 / R-2.2、P-0127 / v3-33)**: `current_job_id` を `GET /api/workspace/status` で露出している。値は、workspace が最後に始めた job の id である。`start_worker` が、前の worker の join と start gate を通ったあと、thread を始める直前に書くので、学習中もその job を指す（reset より前に始めた起動の書き込みは、P-0114 の fence が捨てる）。thread の開始に失敗したときも、その job を指したままにする。Fit / Tune の要約は job の終わりに書くので、学習の間、`has_result` は前の job の要約についての値である。frontend は `?job_id=` 不在時にこの id を fallback として、mount ごとに 1 回だけ hydrate し、長時間学習中のリロードや、ほかの画面からの戻りで進捗を見失わないようにする。fallback に使うのは、今回の mount のために始めて成功した取得の答えだけで、cache の id や、前の mount の取得の答えは使わない（Data Panel の復元は cache も使う）。例外は HISTORY P-0127 の「覆えない範囲」に書いた。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
 
 #### 3.4.2 Job 状態（永続・ディスク）
 

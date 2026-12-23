@@ -6342,3 +6342,4 @@ worker が動いている間、`current_job_id` はその job を指し、`?job_
 
 - Codex critique: 2 round（`ls-p0127-critique-20261223T042615Z-6db3554a`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#617 comment 7980032039](https://github.com/nbx-liz/LizyStudio/issues/617#issuecomment-7980032039)）。
+- **Implementation（2026-12-23）:** `start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。
