@@ -118,7 +118,7 @@ def test_the_launch_write_comes_before_the_worker_and_its_completion(
     record_other_job(env)
     seen_at_entry: list[str | None] = []
     launches.at_entry = lambda: seen_at_entry.append(env.ws.current_job_id)
-    launches.after_start = lambda thread: thread.join(WAIT)
+    launches.after_start = _wait_for_exit
     monkeypatch.setattr(env.ws.backend, "fit", _fit_new)
 
     r = launch(env, "/api/workspace/fit")
@@ -132,6 +132,11 @@ def test_the_launch_write_comes_before_the_worker_and_its_completion(
     assert env.ws.workspace_fit_result is not None
     assert env.ws.workspace_fit_result.metrics == _NEW_FIT.metrics
     assert env.ws.workspace_tune_result is None
+
+
+def _wait_for_exit(worker: threading.Thread) -> None:
+    worker.join(WAIT)
+    assert not worker.is_alive(), "the worker outlived Thread.start"
 
 
 def _fit_new(*_args: Any, **_kwargs: Any) -> FitSummary:

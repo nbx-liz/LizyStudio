@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The Workspace returns to a training that is still running (P-0127, #617). After a browser reload, or on the way back from the Jobs page, it used to come back empty or show the previous job's results as if they were the running job's. `GET /api/workspace/status` now names a job in `current_job_id` from its launch, not from its end. `has_result` still changes only when a job ends. When a worker thread cannot be started, the id stays on that job.
+- The Workspace returns to a training that is still running (P-0127, #617). After a browser reload, or on the way back from the Jobs page, it used to come back empty or show the previous job's results as if they were the running job's. `GET /api/workspace/status` now names a job in `current_job_id` from its launch, not from its end. `has_result` is as before: a launch leaves it alone, and a job's end or a reset can change it. When a worker thread cannot be started, the id stays on that job.
 
 ## [0.11.0] - 2026-12-23
 
