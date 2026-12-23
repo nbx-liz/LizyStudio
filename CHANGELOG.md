@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The Workspace returns to a training that is still running (P-0127, #617). After a browser reload, or on the way back from the Jobs page, it used to come back empty or show the previous job's results as if they were the running job's. `GET /api/workspace/status` now names a job in `current_job_id` from its launch, not from its end. `has_result` is as before: a launch leaves it alone, and a job's end or a reset can change it. When a worker thread cannot be started, the id stays on that job.
+- Pausing a Tune stops it at the next trial that ends (P-0128, #719). Until now the rest of the running round ran first, so a Tune of one round ran every trial before it was paused. Resume runs the trials that are left. A trial that is running is not cut short.
+  - After an early pause, the first resumed trials can repeat trials that already ran, because lizyml starts its random phase again (nbx-liz/LizyML#482). In a Tune of 20 trials paused after 4, 4 trials were repeated; paused after 13, none.
+- The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
+
+### Changed
+
+- A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
 
 ## [0.11.0] - 2026-12-23
 

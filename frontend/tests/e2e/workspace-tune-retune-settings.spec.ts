@@ -130,9 +130,9 @@ test.describe("Tune tab Re-tune settings reach the job (Issue #734)", () => {
   // pinned by the integration test in test_unpause_study_continuation.py).
   // The Tune starts from the Tune tab; the pause and the resume use the
   // browser controls of the job's detail on the Jobs page (JobDetail), the
-  // only place the UI offers them. A pause takes effect when the running
-  // round closes, so the per-round budget leaves time to click it before
-  // the last round.
+  // only place the UI offers them. A pause takes effect at the next trial
+  // that ends (P-0128), so the budget leaves time to click it before the
+  // last trial.
   test("a Tune-tab Re-tune job paused and unpaused finishes all its rounds", async ({
     page,
     request,

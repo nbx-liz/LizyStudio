@@ -16,8 +16,11 @@ Controls, all environment variables so that both processes read them:
 - ``P0118_FAIL_FROM_CALL``: the n-th training call (from 1) and later raise;
 - ``P0118_TUNE_FILE``: where the ``memory_budget_bytes`` of every
   ``Model.tune`` call goes, one per line, ``absent`` when it was not passed;
-- ``P0118_PAUSE_FLAG``: every training call creates this file, the PAUSE flag of
-  the job, which is how a click reaches a running worker in both modes;
+- ``P0118_PAUSE_FLAG``: this file, the PAUSE flag of the job, is created when a
+  ``Model.tune`` call returned, which is a click between two rounds;
+- ``P0128_PAUSE_IN_TRIAL``: with it, that file is created once this trial (from
+  0) of the study has started instead, which is a click inside a round;
+- ``P0128_TRAIN_SECONDS``: every training call takes this much longer;
 - ``P0125_CHECK_FILE``: every comparison of data with a job, and every
   training call, goes here with the process and thread that made it.
 """
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +40,8 @@ ASSESS_FAIL_TEXT = "P0118_ASSESS_FAIL_TEXT"
 FAIL_FROM_CALL = "P0118_FAIL_FROM_CALL"
 TUNE_FILE = "P0118_TUNE_FILE"
 PAUSE_FLAG = "P0118_PAUSE_FLAG"
+PAUSE_IN_TRIAL = "P0128_PAUSE_IN_TRIAL"
+TRAIN_SECONDS = "P0128_TRAIN_SECONDS"
 CHECK_FILE = "P0125_CHECK_FILE"
 
 _SITECUSTOMIZE = """\
@@ -50,20 +56,21 @@ def install(setattr_: Any) -> None:
     """Patch ``lightgbm.train`` and the provider's estimate through *setattr_*
     (``monkeypatch.setattr`` in a test, ``setattr`` in a child)."""
     import lightgbm
+    import optuna
     from lizyml import Model
     from lizyml.estimators.lgbm.provider import LGBMProvider
 
     real_train = lightgbm.train
     real_estimate = LGBMProvider.estimate_memory
     real_tune = Model.tune
+    real_ask = optuna.Study.ask
 
     def train(params: dict[str, Any], train_set: Any, *args: Any, **kwargs: Any) -> Any:
         leaves = int(params.get("num_leaves", 31))
         with open(os.environ[SPY_FILE], "a", encoding="utf-8") as f:
             f.write(f"{leaves}\n")
         _record_check("trained")
-        if PAUSE_FLAG in os.environ:
-            Path(os.environ[PAUSE_FLAG]).touch()
+        time.sleep(float(os.environ.get(TRAIN_SECONDS, 0)))
         if os.environ.get(FAIL_LEAVES) == str(leaves):
             msg = "p0118 ordinary training failure"
             raise RuntimeError(msg)
@@ -86,10 +93,20 @@ def install(setattr_: Any) -> None:
         if TUNE_FILE in os.environ:
             with open(os.environ[TUNE_FILE], "a", encoding="utf-8") as f:
                 f.write(f"{kwargs.get('memory_budget_bytes', 'absent')}\n")
-        return real_tune(self, *args, **kwargs)
+        found = real_tune(self, *args, **kwargs)
+        if PAUSE_FLAG in os.environ and PAUSE_IN_TRIAL not in os.environ:
+            Path(os.environ[PAUSE_FLAG]).touch()
+        return found
+
+    def ask(self: Any, *args: Any, **kwargs: Any) -> Any:
+        trial = real_ask(self, *args, **kwargs)
+        if os.environ.get(PAUSE_IN_TRIAL) == str(trial.number):
+            Path(os.environ[PAUSE_FLAG]).touch()
+        return trial
 
     setattr_(lightgbm, "train", train)
     setattr_(Model, "tune", tune)
+    setattr_(optuna.Study, "ask", ask)
     setattr_(LGBMProvider, "estimate_memory", estimate_memory)
     if CHECK_FILE in os.environ:
         _spy_on_comparison(setattr_)

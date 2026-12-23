@@ -1,6 +1,8 @@
 import { type APIRequestContext, expect, test } from "@playwright/test";
 import * as fs from "node:fs";
-import { e2eTmpPath } from "./helpers/temp-root";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { E2E_JOBS_DIR, e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
 
@@ -14,10 +16,10 @@ const API = "http://localhost:8501/api";
  * branch, subprocess parent finally, JobStore primitives, API
  * validation) surfaces as a black-box failure.
  *
- * The spec uses a small-but-realistic Tune (n_trials=4) so the worker
- * is alive long enough for /pause to land mid-flight. Each trial in
- * lizyml is dominated by k-fold CV on 100 rows, so total walltime is
- * ~10-20 s on CI.
+ * The spec uses a Tune of one round and N_TRIALS trials, and pauses it
+ * once the first trial is stored. Before P-0128 the rest of the round ran
+ * first. How far it got is read from the job's Optuna study, not from a
+ * frame or the result.
  *
  * Why this lives in Playwright instead of pytest: the only reliable
  * way to exercise the full pause flow is through the public HTTP API
@@ -37,6 +39,45 @@ function createTestCsv(): string {
   }
   fs.writeFileSync(csvPath, rows.join("\n"));
   return csvPath;
+}
+
+const N_TRIALS = 12;
+
+interface Study {
+  /** Trial numbers per state, e.g. `{ COMPLETE: [0, 1] }`. */
+  trials: Record<string, number[]>;
+  /** Whether the only round has no end record, i.e. trials are left. */
+  open: boolean;
+}
+
+/** Read the job's study; `null` before the worker created it. */
+function readStudy(jobId: string): Study | null {
+  const file = path.join(E2E_JOBS_DIR, jobId, "optuna.db");
+  if (!fs.existsSync(file)) return null;
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
+  try {
+    const tables = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE name IN ('trials', 'study_user_attributes')",
+      )
+      .all();
+    if (tables.length < 2) return null;
+    const trials: Record<string, number[]> = {};
+    for (const row of db
+      .prepare("SELECT number, state FROM trials ORDER BY number")
+      .all()) {
+      const state = String(row.state);
+      trials[state] = [...(trials[state] ?? []), Number(row.number)];
+    }
+    const ended = db
+      .prepare(
+        "SELECT 1 FROM study_user_attributes WHERE key = 'lizyml:round:1:end'",
+      )
+      .get();
+    return { trials, open: ended === undefined };
+  } finally {
+    db.close();
+  }
 }
 
 async function pollJobUntilStatus(
@@ -98,14 +139,11 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
     expect(defaultsRes.status()).toBe(200);
     const defaults = await defaultsRes.json();
 
-    // n_trials=4 keeps the test under the 3-minute budget while still
-    // giving the worker enough wall-clock to be in "running" when the
-    // pause request lands.
     const config = {
       ...defaults,
       tuning: {
         optuna: {
-          params: { n_trials: 4, timeout: null },
+          params: { n_trials: N_TRIALS, timeout: null },
           space: {
             learning_rate: { type: "float", low: 0.001, high: 0.3, log: true },
           },
@@ -124,11 +162,15 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
     const jobId = tuneBody.job_id as string;
     expect(jobId).toBeTruthy();
 
-    // P-0119: admission writes status="running" in the /tune request, before
-    // the worker starts, so this returns at once and the pause below lands
-    // during setup; the worker stops at its first callback. (Before P-0119
-    // the worker claimed the slot and a /pause before that was 400.)
-    await pollJobUntilStatus(request, jobId, "running", 30_000, 250);
+    // P-0119: the job is "running" from the /tune request on, so a pause sent
+    // at once would land during setup and stop it before any trial. Wait for
+    // the first trial, so that the pause lands inside the round.
+    await expect
+      .poll(() => readStudy(jobId)?.trials.COMPLETE?.length ?? 0, {
+        timeout: 60_000,
+        intervals: [50],
+      })
+      .toBeGreaterThan(0);
 
     // ---- Pause ------------------------------------------------------------
     const pauseRes = await request.post(`${API}/jobs/${jobId}/pause`);
@@ -150,6 +192,14 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
       250,
     );
     expect(pausedJob.completed_at).toBeNull();
+
+    // P-0128: it stopped inside the round, with trials left to run.
+    const paused = readStudy(jobId);
+    expect(paused?.open).toBe(true);
+    expect(Object.keys(paused?.trials ?? {})).toEqual(["COMPLETE"]);
+    const before = paused?.trials.COMPLETE ?? [];
+    expect(before.length).toBeGreaterThan(0);
+    expect(before.length).toBeLessThan(N_TRIALS);
 
     // INV-pause-1: the workspace status must report the paused job as
     // the active slot owner — a /tune attempt while paused must be
@@ -182,10 +232,11 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
     expect(tuneResult).toBeTruthy();
     const trials = tuneResult.trials as unknown[];
     expect(Array.isArray(trials)).toBe(true);
-    // INV-4: total trials over the pause/resume round-trip equals
-    // n_trials. If lizyml had silently restarted the study instead of
-    // re-attaching, we'd see > 4 (duplicates) or < 4 (lost trials).
-    expect(trials.length).toBe(4);
+    // INV-4: the same study went on. A restarted one would hold more or
+    // fewer trials than the budget.
+    expect(trials.length).toBe(N_TRIALS);
+    const all = Array.from({ length: N_TRIALS }, (_, i) => i);
+    expect(readStudy(jobId)).toEqual({ trials: { COMPLETE: all }, open: false });
   });
 
   test("API: pause on fit job is rejected with JOB_NOT_PAUSEABLE", async ({

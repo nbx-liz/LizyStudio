@@ -43,10 +43,10 @@ from lizystudio.services.training import (
 )
 from tests.integration.test_unpause_study_continuation import (
     FIXTURE_DIR,
+    _Broadcaster,
     _config,
-    _dataframe,
     _new_job,
-    _PauseOnFirstTrial,
+    _run_until_paused,
 )
 from tests.lifecycle_seed import admitted_sink
 
@@ -71,16 +71,7 @@ def paused_job(tmp_path_factory: pytest.TempPathFactory) -> _PausedJob:
     jobs_dir = tmp_path_factory.mktemp("paused") / "jobs"
     job_store = JobStore(jobs_dir)
     job = _new_job(job_store, _CONFIG)
-    pauser = _PauseOnFirstTrial(job_store)
-    paused = run_tune(
-        job=job,
-        job_store=job_store,
-        backend=LizyMLAdapter(),
-        config=_CONFIG,
-        dataframe=_dataframe(),
-        broadcaster=pauser,  # type: ignore[arg-type]
-        sink=admitted_sink(job_store, job, pauser),
-    )
+    paused = _run_until_paused(job_store, job, _CONFIG, _Broadcaster())
     assert paused.status == "paused", paused.error
     sidecar = json.loads(
         (job_store.job_dir(job.job_id) / "model_meta.json").read_text()

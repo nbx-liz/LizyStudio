@@ -6,14 +6,17 @@ in the progress path (e.g. a ``RuntimeError`` or ``TypeError``) would
 therefore be turned into a cancellation signal, losing the stack trace
 and silently aborting the tune.
 
-Only ``CancelledError`` from the cancel-aware callback should be
-converted to ``KeyboardInterrupt``.
+Two exceptions of the cancel-aware callback are converted, each to one of
+its own: ``CancelledError`` to ``KeyboardInterrupt``, and ``PausedError`` to
+``_PauseInsideRound``, which is not a cancel (P-0128).
 """
 
 from __future__ import annotations
 
 import pytest
 
+from lizystudio.backends.exceptions import PausedError
+from lizystudio.backends.lizyml.lifecycle_mixin import _PauseInsideRound
 from lizystudio.services.training import CancelledError
 
 
@@ -32,6 +35,8 @@ def bridge_fn():
             callback()
         except CancelledError:
             raise KeyboardInterrupt from None
+        except PausedError:
+            raise _PauseInsideRound from None
 
     return _run
 
@@ -42,6 +47,17 @@ def test_cancelled_error_is_converted_to_keyboard_interrupt(bridge_fn) -> None:
 
     with pytest.raises(KeyboardInterrupt):
         bridge_fn(cb)
+
+
+def test_paused_error_leaves_the_round_and_is_not_a_cancel(bridge_fn) -> None:
+    """lizyml swallows an ``Exception`` of its callback, so it must not be one."""
+
+    def cb() -> None:
+        raise PausedError
+
+    with pytest.raises(_PauseInsideRound):
+        bridge_fn(cb)
+    assert not issubclass(_PauseInsideRound, (Exception, KeyboardInterrupt))
 
 
 def test_runtime_error_from_callback_is_not_swallowed(bridge_fn) -> None:
@@ -63,7 +79,7 @@ def test_type_error_from_callback_is_not_swallowed(bridge_fn) -> None:
 
 
 def test_adapter_bridge_source_narrows_exception() -> None:
-    """Static check: the bridge implementation must catch CancelledError only.
+    """Static check: the bridge must catch the two control errors by name.
 
     This guards against regression to ``except Exception``.
     """
@@ -87,3 +103,4 @@ def test_adapter_bridge_source_narrows_exception() -> None:
     assert "except CancelledError" in bridge_src, (
         "bridge must catch CancelledError explicitly"
     )
+    assert "except PausedError" in bridge_src

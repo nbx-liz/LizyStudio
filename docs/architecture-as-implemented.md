@@ -277,7 +277,7 @@ stateDiagram-v2
 - 親: `_ProgressReader` が JSONL を読み `ProgressBroadcaster.send_progress` に forward。子が `status="paused"` を書き込んだ場合は親の `finally` で `release_active` を skip（v3-20d、in-process 修正と対称）
 
 ### Pause / Resume (Tune long-run resumability, P-0099 R-1.4)
-- `POST /api/jobs/{id}/pause` → `request_pause`。worker の trial 完了 callback が `is_pause_requested` を見て `PausedError` を raise → `_run_job_core` の `except PausedError` が `status="paused"` + `completed_at=None`、`finally` で slot を保持。`ProgressBroadcaster.send_paused`（`WsPaused` message、terminal cache には載せない）
+- `POST /api/jobs/{id}/pause` → `request_pause`。worker の trial 完了 callback が `is_pause_requested` を見て `PausedError` を raise → lizyml の round の中では adapter が `BaseException` に変えて round を抜け、`PausedError` に戻す（P-0128。`Exception` のままだと lizyml が警告にして round を走り切る）→ `_run_job_core` の `except PausedError` が `status="paused"` + `completed_at=None`、`finally` で slot を保持。`ProgressBroadcaster.send_paused`（`WsPaused` message、terminal cache には載せない）
 - `POST /api/jobs/{id}/unpause` → data 再ロード必須、`clear_pause` 後に **同 job_id** で `start_tune_async`。lizyml の Optuna `load_if_exists=True` で同 `(storage, study_name)` に re-attach、trial 番号が継続（INV-4、`tests/integration/test_tune_resume_round_trip.py`）
 - `POST /api/jobs/{id}/cancel` は paused も accept — worker 不在のため signal pass-through ではなく direct `paused → cancelled` + slot release + clear_pause
 - frontend: `usePauseJob` / `useUnpauseJob` mutation hooks、`PauseActionButton` / `UnpauseActionButton`（`ResumeActionButton` = failed→child job とは責務分離）

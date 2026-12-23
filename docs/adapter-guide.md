@@ -223,6 +223,7 @@ def on_progress(
 ```
 
 - When `total=0`, the operation length is unknown (show indeterminate indicator)
+- The callback raises `CancelledError` or `PausedError` to stop the operation. If the library swallows an exception raised in its own callback, the adapter must carry it out another way and raise the same exception from `fit` / `tune` (P-0128)
 - Call frequently during training for smooth progress bars
 
 ## Step-by-step implementation

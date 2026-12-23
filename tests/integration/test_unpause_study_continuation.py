@@ -1,17 +1,16 @@
 """Unpause continues the stored study from its rounds (P-0116 D3, child 6).
 
 Real lizyml, real Optuna SQLite storage, real ``run_tune`` + ``JobStore``.
-The pause is requested the way a user's click lands today (#719): a
-broadcaster stub asks for it on the first trial frame. lizyml swallows the
-``PausedError`` the progress callback raises inside a round, so the pause
-takes effect at the adapter's next progress call after the round closes.
+The pause is asked for when round 1 has returned, so it takes effect at the
+adapter's next progress call, between two rounds. A pause inside a round is
+``test_p0128_pause_inside_round.py``.
 
 * Multi-round: the pause parks the job after round 1 of 3; the unpause runs
   rounds 2 and 3 with the per-round budget (pre-fix: the #554 skip ran no
   round and the job ended with 1 round).
 * Single round: the round closed before the pause; the unpause runs no
   trial and restores the stored result.
-* Open round (adapter level; unpause cannot reach it until #719): a resume
+* Open round (adapter level, left by a cancel): a resume
   finishes the round's recorded budget.
 * Raw-Optuna study: refused as ``legacy``.
 """
@@ -25,6 +24,7 @@ from typing import Any
 import optuna
 import pandas as pd
 import pytest
+from lizyml import Model
 from lizyml.tuning import read_study_lineage
 
 from lizystudio.backends.exceptions import CancelledError, StudyNotResumableError
@@ -67,18 +67,14 @@ def _dataframe() -> pd.DataFrame:
     return pd.read_csv(FIXTURE_DIR / "data.csv")
 
 
-class _PauseOnFirstTrial:
-    """Broadcaster stub: requests a pause on the first trial frame, once."""
+class _Broadcaster:
+    """Broadcaster stub: counts the ``paused`` frames."""
 
-    def __init__(self, job_store: JobStore) -> None:
-        self.job_store = job_store
-        self.fired = False
+    def __init__(self) -> None:
         self.paused_frames = 0
 
     def send_progress(self, job_id: str, **kwargs: Any) -> None:
-        if not self.fired and kwargs.get("trial_results"):
-            self.fired = True
-            self.job_store.request_pause(job_id)
+        return None
 
     def send_paused(self, job_id: str, **kwargs: Any) -> None:
         self.paused_frames += 1
@@ -101,6 +97,30 @@ def _new_job(job_store: JobStore, config: dict[str, Any]) -> Job:
     return job
 
 
+def _run_until_paused(
+    job_store: JobStore, job: Job, config: dict[str, Any], broadcaster: _Broadcaster
+) -> Job:
+    """Run *job*; the pause comes when round 1 has returned."""
+    real_tune = Model.tune
+
+    def tune(model: Any, *args: Any, **kwargs: Any) -> Any:
+        found = real_tune(model, *args, **kwargs)
+        job_store.request_pause(job.job_id)
+        return found
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Model, "tune", tune)
+        return run_tune(
+            job=job,
+            job_store=job_store,
+            backend=LizyMLAdapter(),
+            config=config,
+            dataframe=_dataframe(),
+            broadcaster=broadcaster,  # type: ignore[arg-type]
+            sink=admitted_sink(job_store, job, broadcaster),
+        )
+
+
 def _pause_then_unpause(
     tmp_path: Path,
     config: dict[str, Any],
@@ -113,17 +133,8 @@ def _pause_then_unpause(
     job = _new_job(job_store, config)
     storage = _build_optuna_storage_url(job_store.job_dir(job.job_id))
     study_name = _build_optuna_study_name(job.job_id)
-    broadcaster = _PauseOnFirstTrial(job_store)
-
-    paused = run_tune(
-        job=job,
-        job_store=job_store,
-        backend=backend,
-        config=config,
-        dataframe=df,
-        broadcaster=broadcaster,  # type: ignore[arg-type]
-        sink=admitted_sink(job_store, job, broadcaster),
-    )
+    broadcaster = _Broadcaster()
+    paused = _run_until_paused(job_store, job, config, broadcaster)
     assert paused.status == "paused", paused.error
     assert broadcaster.paused_frames == 1
     before = read_study_lineage(storage, study_name)

@@ -302,7 +302,7 @@ def pause_after_round_one(
     mode: Mode,
     budget: int | None,
 ) -> Job:
-    """Run until the pause parks the job; lizyml closes round 1 first (#719)."""
+    """Run until a pause between two rounds parks the job, round 1 closed."""
     job = new_job(store, config, data)
     monkeypatch.setenv(spy.PAUSE_FLAG, str(store.path_for(job.job_id, "pause_flag")))
     paused = run_job(store, job, data, mode=mode, budget=budget)
