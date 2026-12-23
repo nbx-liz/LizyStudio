@@ -285,10 +285,34 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await request.post(`${API}/workspace/reset`);
   });
 
-  async function seed(page: Page, request: APIRequestContext, testInfo: any) {
+  async function seed(
+    page: Page,
+    request: APIRequestContext,
+    testInfo: any,
+    onSeeded: () => void = () => {},
+  ) {
+    // Count from before the first write: a PUT in flight when the counter is
+    // registered would add a finish without a start, and quiesce would never
+    // see the two agree (#845).
+    putCounter(page);
     await seedUiWorkspace(page, testInfo, { csvPath: CSV_PATH });
+    onSeeded();
     await quiesce(page, request);
   }
+
+  test("the setup settles when a PUT is still in flight as its wait begins (#845)", async ({
+    page,
+    request,
+  }, testInfo) => {
+    // The server saves the first PUT, so seedUiWorkspace returns, but the
+    // page gets its answer only once the wait is about to begin.
+    const hold = await holdPutResponse(page, () => true);
+    await seed(page, request, testInfo, hold.release);
+    await hold.dispose();
+    const { started, statuses } = putCounter(page);
+    expect(started).toBeGreaterThanOrEqual(1);
+    expect(statuses).toEqual(Array(started).fill(200));
+  });
 
   // ------------------------------------------------------------------ (a)
   test("(a-i) a value entered on a seed-less config and cleared mid-PUT is saved cleared", async ({
