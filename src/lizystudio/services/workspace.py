@@ -27,6 +27,22 @@ from lizystudio.backends.types import (
 _logger = logging.getLogger(__name__)
 
 
+def _same_json(a: Any, b: Any) -> bool:
+    """Equality of JSON values that tells ``0``, ``0.0`` and ``False`` apart."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(map(_same_json, a, b))
+    return bool(a == b)
+
+
+def _tune_intent(overrides: TuningOverrides | None) -> dict[str, Any] | None:
+    """What the user set: a field set to ``null`` is there, an unset one is not."""
+    return None if overrides is None else overrides.model_dump(exclude_unset=True)
+
+
 @dataclass
 class WorkspaceState:
     """Mutable workspace state (per-process, volatile)."""
@@ -152,8 +168,11 @@ class WorkspaceState:
             return (
                 self._epoch == view._epoch
                 and self.data_ref == view.data_ref
-                and self.config == view.config
-                and self.tuning_overrides == view.tuning_overrides
+                and _same_json(self.config, view.config)
+                and _same_json(
+                    _tune_intent(self.tuning_overrides),
+                    _tune_intent(view.tuning_overrides),
+                )
             )
 
     # --- Background job thread coordination (A-4) ---

@@ -138,6 +138,9 @@ def _read_warnings(meta: dict[str, Any], job_id: str) -> list[str]:
     return []
 
 
+JobStatus = Literal["pending", "running", "completed", "failed", "cancelled", "paused"]
+
+
 @dataclass
 class Job:
     """Persistent job metadata."""
@@ -150,14 +153,7 @@ class Job:
     # ``tests/regression/test_inv_state_machine.py``; runtime assertion
     # of illegal transitions lives in the P-0119 lifecycle primitive's one
     # status writer (``JobLifecycle._write_status_locked``).
-    status: Literal[
-        "pending",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "paused",
-    ]
+    status: JobStatus
     backend_name: str
     config: dict[str, Any]
     data_ref: DataRef

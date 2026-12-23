@@ -21,13 +21,12 @@ claim/release/reclaim logic — is self-contained.
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from lizystudio.backends.types import DataRef
-from lizystudio.services._job_metadata import Job, JobMetadataStore
+from lizystudio.services._job_metadata import Job, JobMetadataStore, JobStatus
 
 if TYPE_CHECKING:
     from lizystudio.metrics import MetricsRegistry
@@ -62,6 +61,23 @@ class ActiveJobSlot:
 
     # --- staleness probe ---
 
+    def holder_status(self, job_id: str) -> JobStatus | None:
+        """The status in *job_id*'s row, or ``None`` when the row is gone,
+        cannot be read, or holds no status this version knows.
+
+        The one reading of a holder's row (P-0129): what the lock reports and
+        what the next reservation reclaims must not differ. A damaged row can
+        fail in any way, so every error counts, and is logged.
+        """
+        try:
+            job = self._metadata.get(job_id)
+        except Exception:  # noqa: BLE001
+            _logger.warning("The row of job %s cannot be read", job_id, exc_info=True)
+            return None
+        if job is None or job.status not in get_args(JobStatus):
+            return None
+        return job.status
+
     def _is_holder_stale_locked(self) -> bool:
         """Return True when the current slot holder is in a terminal state.
 
@@ -71,11 +87,7 @@ class ActiveJobSlot:
         holder = self._active_job_id
         if holder is None:
             return False
-        try:
-            job = self._metadata.load_job(holder)
-        except (FileNotFoundError, OSError, json.JSONDecodeError, KeyError):
-            return True
-        return job.status in ("completed", "failed", "cancelled")
+        return self.holder_status(holder) not in ("pending", "running", "paused")
 
     # --- claim / release ---
 

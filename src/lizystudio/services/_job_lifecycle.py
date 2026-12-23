@@ -25,7 +25,6 @@ This module holds the admission / commit half; the API-facing operations
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -104,19 +103,12 @@ class JobLifecycle(LifecycleOps):
         job_id = self._slot.active_job_id
         if job_id is None:
             return None
-        try:
-            job = self._meta.get(job_id)
-        except (OSError, json.JSONDecodeError, KeyError):
-            job = None
-        if job is None:
+        status = self._slot.holder_status(job_id)
+        if status is None:
             return SlotHolder(job_id, "running") if job_id in self._tokens else None
-        if (
-            job.status == "completed"
-            or job.status == "failed"
-            or job.status == "cancelled"
-        ):
+        if status == "completed" or status == "failed" or status == "cancelled":
             return None
-        return SlotHolder(job_id, job.status)
+        return SlotHolder(job_id, status)
 
     def slot_holder(self) -> SlotHolder | None:
         """The job that locks the workspace, or ``None``."""

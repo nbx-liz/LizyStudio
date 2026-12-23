@@ -56,6 +56,9 @@ export interface paths {
          *     ends the job ``cancelled``; (3) clear the workspace. The workspace is
          *     cleared *after* the slot wait so the shutting-down runner still sees
          *     live ``ws.dataframe`` / ``ws.model`` references.
+         *
+         *     P-0129: a launch can take the slot between (2) and (3), from the
+         *     workspace that is about to be cleared; (1) and (2) then run again.
          */
         post: operations["workspace_reset_api_workspace_reset_post"];
         delete?: never;
@@ -2999,6 +3002,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigPatchResponse"];
                 };
             };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3050,6 +3062,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TuningOverridesUpdateResponse"];
+                };
+            };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Validation Error */

@@ -9,10 +9,15 @@ launch nor a reset can fall between them.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from fastapi import Request
+from fastapi.responses import Response
+from fastapi.routing import APIRoute
+
+from lizystudio.api.deps import get_workspace
 from lizystudio.api.errors import (
     JobConflictError,
     LaunchInputsChangedError,
@@ -24,6 +29,29 @@ if TYPE_CHECKING:
     from lizystudio.services._job_lifecycle_types import SlotHolder
     from lizystudio.services.jobs import JobStore
     from lizystudio.services.workspace import WorkspaceState
+
+
+class ArrivalEpochRoute(APIRoute):
+    """Notes the reset epoch when a request arrives.
+
+    FastAPI reads the whole body before it calls a route or a dependency, so
+    a reset during a slow upload would go unseen there.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def noting_epoch(request: Request) -> Response:
+            request.state.arrival_epoch = get_workspace(request).current_epoch()
+            return await handler(request)
+
+        return noting_epoch
+
+
+def arrival_epoch(request: Request) -> int:
+    """FastAPI dependency: the reset epoch the request arrived in."""
+    epoch: int = request.state.arrival_epoch
+    return epoch
 
 
 def _refuse_config(holder: SlotHolder | None) -> None:
@@ -61,7 +89,7 @@ def workspace_write(
 ) -> Iterator[None]:
     """Commit a workspace write, or refuse it: 409 ``WORKSPACE_LOCKED`` under a
     job, 409 ``WORKSPACE_RESET`` when the workspace was cleared since *epoch*
-    (``ws.current_epoch()`` at the start of the request).
+    (:func:`arrival_epoch`).
 
     The body runs under the lifecycle lock: store what is ready, read nothing
     from disk.
