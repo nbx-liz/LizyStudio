@@ -95,6 +95,8 @@ export interface WorkspaceStatus {
   has_result: boolean;
   data_ref: { filename: string; shape: number[] } | null;
   current_job_id: string | null;
+  /** P-0129: the job that holds the workspace, or null when none does. */
+  active_job: components["schemas"]["ActiveJobModel"] | null;
   files_root: string;
 }
 

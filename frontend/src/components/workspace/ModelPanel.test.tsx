@@ -1100,7 +1100,7 @@ describe("ModelPanel", () => {
 
   // --- footer disabled class when running ---
 
-  it("footer area has pointer-events-none when running", () => {
+  it("locks the form and what changes the config when running, not the reading (P-0129)", () => {
     renderWithQuery(
       <ModelPanel
         hasData={true}
@@ -1110,9 +1110,13 @@ describe("ModelPanel", () => {
         running={true}
       />,
     );
-    // footer has aria-disabled="true" when running
-    const footers = document.querySelectorAll('[aria-disabled="true"]');
-    expect(footers.length).toBeGreaterThanOrEqual(2); // config-form-area + footer
+    expect(screen.getByTestId("config-form-area")).toBeDisabled();
+    for (const name of [/import yaml/i, /^undo$/i, /^redo$/i]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    for (const name of [/export yaml/i, /raw config/i]) {
+      expect(screen.getByRole("button", { name })).toBeEnabled();
+    }
   });
 
   // --- disabledReason: running ---

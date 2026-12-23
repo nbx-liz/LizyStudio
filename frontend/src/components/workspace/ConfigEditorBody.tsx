@@ -14,7 +14,12 @@ import { TuneTab } from "./TuneTab";
 export interface ConfigEditorBodyProps {
   activeTab: "fit" | "tune";
   hasData: boolean;
+  /** A job is running or starting. */
   running: boolean;
+  /** P-0129: the config cannot be changed. */
+  locked: boolean;
+  /** P-0129: a paused Tune holds the lock. */
+  paused: boolean;
   errors: ConfigError[];
   /**
    * Search Space parameter keys that are in Choice (categorical) mode
@@ -37,6 +42,8 @@ export function ConfigEditorBody({
   activeTab,
   hasData,
   running,
+  locked,
+  paused,
   errors,
   emptyChoiceKeys = [],
   schema,
@@ -74,6 +81,18 @@ export function ConfigEditorBody({
           <p className="text-xs text-info-strong-fg">
             A job is currently running. Configuration is locked until the job
             completes.
+          </p>
+        </output>
+      )}
+      {paused && (
+        <output
+          className="mb-4 flex items-center gap-2 rounded-md border border-info-border bg-info p-3"
+          data-testid="paused-info-bar"
+        >
+          <Info className="h-4 w-4 shrink-0 text-info-fg" />
+          <p className="text-xs text-info-strong-fg">
+            A Tune is paused. Open it on the Jobs page to resume or cancel it.
+            The configuration is locked until then.
           </p>
         </output>
       )}
@@ -131,10 +150,12 @@ export function ConfigEditorBody({
         </div>
       )}
 
-      <div
-        className={running ? "pointer-events-none opacity-60" : undefined}
+      {/* Not dimmed during the moment before the first status answer. */}
+      <fieldset
+        className={running || paused ? "min-w-0 opacity-60" : "min-w-0"}
+        disabled={locked}
         data-testid="config-form-area"
-        aria-disabled={running}
+        aria-disabled={locked}
       >
         {activeTab === "fit" ? (
           schema && config ? (
@@ -169,7 +190,7 @@ export function ConfigEditorBody({
         ) : (
           <p className="text-sm text-muted-foreground">Loading config...</p>
         )}
-      </div>
+      </fieldset>
     </div>
   );
 }

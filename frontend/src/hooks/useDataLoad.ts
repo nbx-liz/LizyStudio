@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { getErrorMessage } from "@/api/errors";
+import { getErrorMessage, isWorkspaceLocked } from "@/api/errors";
 import type { ColumnInfo } from "@/api/types";
 import {
   fetchColumns,
@@ -9,6 +9,7 @@ import {
   uploadData,
 } from "@/api/workspace";
 import type { SourceType } from "./useDataPanel.types";
+import { useWorkspaceLockState } from "./workspaceLockContext";
 
 interface UseDataLoadParams {
   onDataChanged: () => void;
@@ -32,8 +33,26 @@ export function useDataLoad({
   } | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // P-0129. A ref, because a load asks again after its awaits.
+  const lock = useWorkspaceLockState();
+  const lockRef = useRef(lock);
+  lockRef.current = lock;
+
+  /** New data starts a new selection, unless the config is locked: a paused
+   * Tune keeps its config, and only the data was loaded again. */
+  const startNewSelection = () => {
+    if (lockRef.current.configLocked) return;
+    onReset();
+    onTaskChanged?.(null);
+  };
+
+  const reportFailure = (label: string, err: unknown) => {
+    if (isWorkspaceLocked(err)) lockRef.current.onRefused();
+    toast.error(`${label}: ${getErrorMessage(err)}`);
+  };
+
   const handleLoadPathByValue = async (path: string) => {
-    if (!path.trim()) return;
+    if (!path.trim() || lockRef.current.dataLocked) return;
     setLoading(true);
     try {
       const res = await loadDataFromPath(path);
@@ -45,14 +64,13 @@ export function useDataLoad({
         cols.columns,
         cols.columns.map((c) => c.name),
       );
-      onReset();
-      onTaskChanged?.(null);
+      startNewSelection();
       onDataChanged();
       toast.success(
         `Data loaded: ${res.data_ref.shape[0]} rows x ${res.data_ref.shape[1]} columns`,
       );
     } catch (err) {
-      toast.error(`Failed to load data: ${getErrorMessage(err)}`);
+      reportFailure("Failed to load data", err);
     } finally {
       setLoading(false);
     }
@@ -109,7 +127,7 @@ export function useDataLoad({
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || lockRef.current.dataLocked) return;
     setLoading(true);
     try {
       const res = await uploadData(file);
@@ -122,12 +140,11 @@ export function useDataLoad({
         cols.columns,
         cols.columns.map((c) => c.name),
       );
-      onReset();
-      onTaskChanged?.(null);
+      startNewSelection();
       onDataChanged();
       toast.success(`Uploaded: ${file.name}`);
     } catch (err) {
-      toast.error(`Upload failed: ${getErrorMessage(err)}`);
+      reportFailure("Upload failed", err);
     } finally {
       setLoading(false);
     }

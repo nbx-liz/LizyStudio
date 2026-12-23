@@ -14,9 +14,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 interface FileBrowserProps {
   onSelect: (path: string) => void;
   trigger?: React.ReactNode;
+  disabled?: boolean;
 }
 
-export function FileBrowser({ onSelect, trigger }: FileBrowserProps) {
+export function FileBrowser({
+  onSelect,
+  trigger,
+  disabled = false,
+}: FileBrowserProps) {
   const [open, setOpen] = useState(false);
   const [currentPath, setCurrentPath] = useState<string | undefined>(undefined);
 
@@ -44,7 +49,7 @@ export function FileBrowser({ onSelect, trigger }: FileBrowserProps) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         {trigger ?? (
-          <Button variant="outline" size="sm">
+          <Button variant="outline" size="sm" disabled={disabled}>
             <Folder className="mr-1 h-3 w-3" />
             Browse
           </Button>

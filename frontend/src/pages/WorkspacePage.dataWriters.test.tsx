@@ -27,6 +27,7 @@ import { INITIAL_CV_STATE } from "@/components/workspace/cv-state";
 import { useConfigSync } from "@/hooks/useConfigSync";
 import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
 import { useTargetSelection } from "@/hooks/useTargetSelection";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { WorkspacePage } from "./WorkspacePage";
 
 const { server, probe } = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ const { server, probe } = vi.hoisted(() => ({
     setTarget: null as null | ((t: string) => void),
     pick: null as null | ((t: string) => Promise<void>),
     client: null as null | { getQueryData: (k: readonly unknown[]) => unknown },
+    locked: true,
   },
 }));
 
@@ -162,6 +164,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
     useImperativeHandle(ref, () => ({
       getSubmitConfig: async () => ({}),
       hydrateFromServer: async () => {},
+      alignWithServer: () => {},
     }));
     const onDataChanged = props.onDataChanged as () => void;
     return probe.mode === "sync" ? (
@@ -174,6 +177,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
 
 function ModelPanelProbe() {
   probe.client = useQueryClient();
+  probe.locked = useWorkspaceLockState().configLocked;
   return <div>ModelPanel</div>;
 }
 
@@ -214,6 +218,8 @@ async function renderWithCache() {
   // Data loaded: the config query is enabled and caches GET.
   act(() => (dataPanelProps.onDataChanged as () => void)());
   await waitFor(() => expect(cached()).toEqual(OLD));
+  // P-0129: the page writes only once it knows the workspace is free.
+  await waitFor(() => expect(probe.locked).toBe(false));
 }
 
 let errorSpy: ReturnType<typeof vi.spyOn>;

@@ -8,6 +8,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { filterInnerValidOptions, recommendedInnerValid } from "./cv-state";
 import {
   evalMetricOptionsFor,
@@ -244,7 +245,9 @@ export function TuneTab({
     [uiSchema],
   );
 
+  const { configLocked: locked } = useWorkspaceLockState();
   useEffect(() => {
+    if (locked) return; // P-0129: again once the lock ends
     if (!cvStrategy || innerValidOptions.length === 0) return;
     const filtered = filterInnerValidOptions(innerValidOptions, cvStrategy);
     const current = modelParams.inner_valid;
@@ -252,7 +255,13 @@ export function TuneTab({
     const recommended = recommendedInnerValid(cvStrategy);
     if (current === recommended) return;
     handleModelParamChange("inner_valid", recommended, "auto");
-  }, [cvStrategy, innerValidOptions, modelParams, handleModelParamChange]);
+  }, [
+    locked,
+    cvStrategy,
+    innerValidOptions,
+    modelParams,
+    handleModelParamChange,
+  ]);
 
   return (
     <Accordion

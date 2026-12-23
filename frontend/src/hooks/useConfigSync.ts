@@ -21,6 +21,7 @@ import {
 } from "@/components/workspace/cv-state";
 import { buildSyncedConfig } from "./buildSyncedConfig";
 import { readWriteAnswer } from "./configWriteAnswer";
+import { surfaceWriteFailure } from "./surfaceWriteFailure";
 import type { ConfigWriteFunnel } from "./useConfigWriteFunnel";
 import { useConfigWriteFunnelOptional } from "./useConfigWriteFunnelContext";
 import type { ColumnOverride, TaskType } from "./useDataPanel.types";
@@ -35,6 +36,8 @@ interface UseConfigSyncParams {
   blocked: BlockedGroupKFoldState;
   uiSchema?: UiSchema;
   onDataChanged: () => void;
+  /** P-0129: nothing is sent while true; the change is sent afterwards. */
+  locked?: boolean;
   /**
    * P-0092 Q-1 Phase 5: write funnel injected by tests when they need
    * to drive the hook outside a `ConfigWriteFunnelProvider`. Production
@@ -53,6 +56,7 @@ export function useConfigSync({
   blocked,
   uiSchema,
   onDataChanged,
+  locked = false,
   writeFunnel: writeFunnelOverride,
 }: UseConfigSyncParams) {
   const queryClient = useQueryClient();
@@ -67,6 +71,8 @@ export function useConfigSync({
   const abortRef = useRef<AbortController | null>(null);
   const skipNextSyncRef = useRef(false);
   const prevSyncKey = useRef("");
+  // P-0129: the key of a state that was read from the server's config.
+  const serverKeyRef = useRef<string | null>(null);
 
   // P-0092 Q-1 Phase 5: pull the optional write funnel from the
   // Workspace-level provider so cv-change PUTs serialise behind any
@@ -87,6 +93,8 @@ export function useConfigSync({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    // P-0129: a launch waits for this change, also while its GET runs.
+    const release = writeFunnel?.holdPending?.();
 
     try {
       let base = await fetchConfig({ signal: controller.signal });
@@ -191,6 +199,10 @@ export function useConfigSync({
           // so falling through to onDataChanged would fire spurious
           // cache invalidations. Bail silently.
           if (result.error === "aborted") return;
+          if (result.error === "locked") {
+            surfaceWriteFailure(result);
+            return;
+          }
           putError = result.details ?? result.error;
         }
       } else {
@@ -249,6 +261,8 @@ export function useConfigSync({
         return;
       }
       toast.error("Config sync failed — changes may not be saved");
+    } finally {
+      release?.();
     }
   }, [
     dataPath,
@@ -271,16 +285,35 @@ export function useConfigSync({
   const fieldsKeyFragment = `|fields=${JSON.stringify(strategyFields ?? null)}`;
 
   useEffect(() => {
+    // The key is not recorded, so a change that is still there is sent
+    // once the lock ends.
+    if (locked) return;
     if (!target) return;
-    const key =
-      buildSyncKey(target, task, overrides, cv, blocked) + fieldsKeyFragment;
+    const stateKey = buildSyncKey(target, task, overrides, cv, blocked);
+    const key = stateKey + fieldsKeyFragment;
+    if (serverKeyRef.current !== null) {
+      if (stateKey === serverKeyRef.current) {
+        prevSyncKey.current = key;
+        return;
+      }
+      serverKeyRef.current = null;
+    }
     if (key === prevSyncKey.current) return;
     prevSyncKey.current = key;
     if (skipNextSyncRef.current) {
       return;
     }
     syncConfig();
-  }, [target, task, overrides, cv, blocked, fieldsKeyFragment, syncConfig]);
+  }, [
+    locked,
+    target,
+    task,
+    overrides,
+    cv,
+    blocked,
+    fieldsKeyFragment,
+    syncConfig,
+  ]);
 
   const setSyncSuppressed = useCallback((flag: boolean) => {
     skipNextSyncRef.current = flag;
@@ -298,7 +331,14 @@ export function useConfigSync({
     [fieldsKeyFragment],
   );
 
+  /** The state with this ``buildSyncKey`` came from the server (P-0129):
+   * it is not sent back, whatever the UiSchema says about its fields. */
+  const markServerState = useCallback((stateKey: string) => {
+    serverKeyRef.current = stateKey;
+  }, []);
+
   return {
+    markServerState,
     syncConfig,
     setSyncSuppressed,
     preseedSyncKey,

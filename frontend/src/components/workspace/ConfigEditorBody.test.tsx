@@ -24,6 +24,8 @@ function renderBody(
     activeTab: "tune",
     hasData: true,
     running: false,
+    locked: false,
+    paused: false,
     errors: [],
     schema: { type: "object" },
     config: { model: {}, tuning: { optuna: { space: {} } } },

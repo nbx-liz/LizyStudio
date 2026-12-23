@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import type { TuneRound } from "./types";
 
 export interface ConvergenceSignalPanelProps {
@@ -10,6 +11,7 @@ export function ConvergenceSignalPanel({
   rounds,
   onApplyToFit,
 }: ConvergenceSignalPanelProps) {
+  const { configLocked } = useWorkspaceLockState();
   const lastRound = rounds[rounds.length - 1];
 
   const improvement =
@@ -39,7 +41,11 @@ export function ConvergenceSignalPanel({
             further tuning needed.
           </p>
         </div>
-        <Button size="sm" onClick={onApplyToFit} disabled={!onApplyToFit}>
+        <Button
+          size="sm"
+          onClick={onApplyToFit}
+          disabled={!onApplyToFit || configLocked}
+        >
           Apply Best Params to Fit
         </Button>
       </div>

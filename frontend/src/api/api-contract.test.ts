@@ -84,6 +84,7 @@ describe("WorkspaceStatus", () => {
         shape: [100, 10],
       },
       current_job_id: "job-1",
+      active_job: null,
       files_root: "/tmp",
     };
     expect(status.has_data).toBe(true);
@@ -99,6 +100,7 @@ describe("WorkspaceStatus", () => {
       has_result: false,
       data_ref: null,
       current_job_id: null,
+      active_job: null,
       files_root: "/tmp",
     };
     expect(status.data_ref).toBeNull();

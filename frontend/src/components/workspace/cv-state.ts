@@ -371,6 +371,29 @@ function isPlainEmbargoForm(split: Record<string, unknown>): boolean {
   return isCount(split.embargo) && isCount(purgeGap);
 }
 
+/** Inverse of the nested part of {@link buildSplitConfig} (P-0129): the
+ * `blocks` and `groups` of a stored ``blocked_group_kfold`` split. */
+export function parseSplitToBlocked(
+  split: Record<string, unknown> | undefined | null,
+): BlockedGroupKFoldState {
+  const blocks = split?.blocks as Record<string, unknown> | null | undefined;
+  const groups = split?.groups as Record<string, unknown> | null | undefined;
+  const out = { ...INITIAL_BLOCKED_STATE };
+  if (Array.isArray(blocks?.cutoffs)) {
+    out.cutoffs = blocks.cutoffs as BlockedGroupKFoldState["cutoffs"];
+  }
+  if (blocks?.mode === "expanding" || blocks?.mode === "sliding") {
+    out.blockMode = blocks.mode;
+  }
+  if (typeof blocks?.train_window === "number") {
+    out.trainWindow = blocks.train_window;
+  }
+  if (typeof groups?.stratify === "boolean") {
+    out.stratify = groups.stratify ? "on" : "off";
+  }
+  return out;
+}
+
 /** Inverse of {@link buildSplitConfig} — read the CvState slice that an
  * external write has stored in the cached config back into local state.
  *

@@ -101,9 +101,8 @@ export function BlockedGroupKFoldEditor({
     [blocked, onBlockedChange],
   );
 
-  // Stable ref for onBlockedChange to avoid re-triggering the effect
-  const onBlockedChangeRef = useRef(onBlockedChange);
-  onBlockedChangeRef.current = onBlockedChange;
+  // The column the user just picked: its cutoffs start from the default.
+  const pickedColRef = useRef<string | null>(null);
 
   // Fetch column stats when block column changes
   useEffect(() => {
@@ -120,15 +119,6 @@ export function BlockedGroupKFoldEditor({
       .then((data) => {
         if (!cancelled) {
           setBlockStats(data);
-          // Auto-select last value as cutoff (always required)
-          if (data.value_counts.length > 0) {
-            const lastVal =
-              data.value_counts[data.value_counts.length - 1].value;
-            onBlockedChangeRef.current({
-              ...INITIAL_BLOCKED_STATE,
-              cutoffs: [lastVal],
-            });
-          }
         }
       })
       .catch((err) => {
@@ -145,6 +135,29 @@ export function BlockedGroupKFoldEditor({
       cancelled = true;
     };
   }, [cv.timeCol]);
+
+  // Auto-select last value as cutoff (always required). P-0129: cutoffs that
+  // fit the column stay, so opening the page does not replace the stored
+  // ones, and nothing changes while the editor is disabled.
+  useEffect(() => {
+    if (disabled) {
+      pickedColRef.current = null;
+      return;
+    }
+    if (!blockStats || blockStats.name !== cv.timeCol) return;
+    const values = blockStats.value_counts.map((vc) => vc.value);
+    if (values.length === 0) return;
+    const picked = pickedColRef.current === cv.timeCol;
+    pickedColRef.current = null;
+    const fits =
+      blocked.cutoffs.length > 0 &&
+      blocked.cutoffs.every((cutoff) => values.includes(cutoff));
+    if (fits && !picked) return;
+    onBlockedChange({
+      ...INITIAL_BLOCKED_STATE,
+      cutoffs: [values[values.length - 1]],
+    });
+  }, [disabled, blockStats, cv.timeCol, blocked.cutoffs, onBlockedChange]);
 
   // Unique values from block column stats
   const blockValues = useMemo(
@@ -203,7 +216,10 @@ export function BlockedGroupKFoldEditor({
           </Label>
           <Select
             value={cv.timeCol ?? ""}
-            onValueChange={(v) => updateCv({ timeCol: v })}
+            onValueChange={(v) => {
+              pickedColRef.current = v;
+              updateCv({ timeCol: v });
+            }}
           >
             <SelectTrigger
               aria-label="Block column"

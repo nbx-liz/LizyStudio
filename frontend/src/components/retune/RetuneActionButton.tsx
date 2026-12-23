@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
 export interface RetuneActionButtonProps {
   /** Parent Tune Job id. */
@@ -58,7 +59,9 @@ export function RetuneActionButton({
   const [open, setOpen] = useState(false);
   const [nTrials, setNTrials] = useState<string>(String(defaultNTrials));
 
-  const disabled = !hasCheckpoint || disabledReason != null;
+  // P-0129: the Workspace's lock; a page without one never locks here.
+  const { configLocked, trackLaunch } = useWorkspaceLockState();
+  const disabled = !hasCheckpoint || disabledReason != null || configLocked;
   const tooltip =
     disabledReason ??
     (hasCheckpoint
@@ -67,8 +70,9 @@ export function RetuneActionButton({
 
   const mutation = useRetuneJob();
   const handleStart = () => {
+    if (configLocked) return;
     const body = { n_trials: parsed };
-    mutation.mutate(
+    const launch = mutation.mutateAsync(
       { jobId, body },
       {
         onSuccess: (res) => {
@@ -84,6 +88,7 @@ export function RetuneActionButton({
         },
       },
     );
+    trackLaunch(launch);
   };
 
   const parsed = Number.parseInt(nTrials, 10);
@@ -132,7 +137,7 @@ export function RetuneActionButton({
             Cancel
           </Button>
           <Button
-            disabled={invalid || mutation.isPending}
+            disabled={invalid || mutation.isPending || configLocked}
             onClick={handleStart}
           >
             {mutation.isPending ? "Starting..." : "Start Re-tune"}

@@ -16,6 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import {
   getConfigSection,
   getModelParams,
@@ -82,6 +83,7 @@ export function TuneTrialsSection({
   const retuneRounds = raw.rounds ?? null;
   const retuneBoundaryReport = raw.boundary_report ?? null;
 
+  const { configLocked } = useWorkspaceLockState();
   const handleApplyToFit = onApplyToFit
     ? () => onApplyToFit(buildFitConfig(job, tuneResult.best_params))
     : undefined;
@@ -118,7 +120,12 @@ export function TuneTrialsSection({
           </TableBody>
         </Table>
         {handleApplyToFit && (
-          <Button size="sm" className="mt-3" onClick={handleApplyToFit}>
+          <Button
+            size="sm"
+            className="mt-3"
+            onClick={handleApplyToFit}
+            disabled={configLocked}
+          >
             Apply to Fit
             <ArrowRight className="ml-1 h-3.5 w-3.5" />
           </Button>

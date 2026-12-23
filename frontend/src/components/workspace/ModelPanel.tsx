@@ -53,6 +53,8 @@ export function ModelPanel({
     confirmSavePreset,
     handleLoadPreset,
     writePending,
+    locked,
+    paused,
   } = data;
 
   const backendLabel = backend ? `${backend.name} v${backend.version}` : null;
@@ -75,6 +77,8 @@ export function ModelPanel({
         activeTab={activeTab}
         hasData={hasData}
         running={running}
+        locked={locked}
+        paused={paused}
         errors={errors}
         emptyChoiceKeys={emptyChoiceKeys}
         schema={schema}
@@ -86,7 +90,7 @@ export function ModelPanel({
       />
 
       <ModelPanelActions
-        running={running}
+        locked={locked}
         config={config}
         canUndo={history.canUndo}
         canRedo={history.canRedo}

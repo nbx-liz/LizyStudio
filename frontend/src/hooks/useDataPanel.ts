@@ -11,6 +11,7 @@ import {
   type CvState,
   getEffectiveCvStrategy,
   INITIAL_CV_STATE,
+  parseSplitToBlocked,
   parseSplitToCv,
   resetCvState,
 } from "@/components/workspace/cv-state";
@@ -22,12 +23,15 @@ import { useDataLoad } from "./useDataLoad";
 import {
   buildMergedConfig,
   buildOverridesFromColumns,
+  buildSyncKey,
   type ColumnOverride,
+  overridesFromConfig,
   type SourceType,
   TASK_OPTIONS,
   type TaskType,
 } from "./useDataPanel.types";
 import { useTargetSelection } from "./useTargetSelection";
+import { useWorkspaceLockState } from "./workspaceLockContext";
 
 export type { ColumnOverride, SourceType, TaskType };
 export { buildMergedConfig, buildOverridesFromColumns, TASK_OPTIONS };
@@ -44,6 +48,7 @@ export function useDataPanel({
   uiSchema,
 }: UseDataPanelParams) {
   const queryClient = useQueryClient();
+  const { configLocked } = useWorkspaceLockState();
   const [target, setTarget] = useState<string | null>(null);
   const [task, setTask] = useState<TaskType | null>(null);
   const [allColumnNames, setAllColumnNames] = useState<string[]>([]);
@@ -55,8 +60,12 @@ export function useDataPanel({
 
   const columnOverrides = useColumnOverrides({ columns, target });
 
+  // Read by `alignWithServer`, which can run before these columns rendered.
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
   const onColumnsLoaded = useCallback(
     (cols: ColumnInfo[], allNames: string[]) => {
+      columnsRef.current = cols;
       setColumns(cols);
       setAllColumnNames(allNames);
     },
@@ -85,6 +94,7 @@ export function useDataPanel({
     blocked,
     uiSchema,
     onDataChanged,
+    locked: configLocked,
   });
 
   // P-0092 Phase 3: pull the optional write funnel from the
@@ -283,6 +293,49 @@ export function useDataPanel({
     [dataLoad, onTaskChanged],
   );
 
+  /**
+   * P-0129: show what the server's config says, and send nothing back.
+   * Runs after a reload and when the Workspace lock ends, where the local
+   * selection may be older than the config.
+   */
+  const alignWithServer = useCallback(
+    (config: Record<string, unknown>) => {
+      if (columnsRef.current.length === 0) return; // no data shown yet
+      const data = config.data as Record<string, unknown> | undefined;
+      const split = config.split as Record<string, unknown> | undefined;
+      const nextTarget = (data?.target as string | undefined) ?? null;
+      const nextTask = (config.task as TaskType | undefined) ?? null;
+      const nextOverrides =
+        nextTarget === null
+          ? {}
+          : overridesFromConfig(
+              columnsRef.current,
+              config.features as Record<string, unknown> | undefined,
+              nextTarget,
+            );
+      const nextCv = { ...INITIAL_CV_STATE, ...parseSplitToCv(split, data) };
+      const nextBlocked = parseSplitToBlocked(split);
+      lastUserStrategyRef.current = null;
+      setTarget(nextTarget);
+      setTask(nextTask);
+      onTaskChanged?.(nextTask);
+      columnOverrides.setOverrides(nextOverrides);
+      setCv(nextCv);
+      setBlocked(nextBlocked);
+      configSync.markServerState(
+        buildSyncKey(nextTarget, nextTask, nextOverrides, nextCv, nextBlocked),
+      );
+    },
+    [onTaskChanged, columnOverrides.setOverrides, configSync.markServerState],
+  );
+
+  // P-0129: a menu or a dialog opened before the lock can still call these.
+  const unlessLocked =
+    <A extends unknown[]>(handler: (...args: A) => void) =>
+    (...args: A) => {
+      if (!configLocked) handler(...args);
+    };
+
   return {
     sourceType: dataLoad.sourceType,
     setSourceType: dataLoad.setSourceType,
@@ -295,12 +348,13 @@ export function useDataPanel({
     allColumnNames,
     columns,
     hydrateFromServer,
+    alignWithServer,
     overrides: columnOverrides.overrides,
     cv,
     setCv,
-    setCvFromUser,
+    setCvFromUser: unlessLocked(setCvFromUser),
     blocked,
-    setBlocked,
+    setBlocked: unlessLocked(setBlocked),
     loading: dataLoad.loading,
     columnFilter: columnOverrides.columnFilter,
     setColumnFilter: columnOverrides.setColumnFilter,
@@ -310,13 +364,17 @@ export function useDataPanel({
     nonExcludedCols: columnOverrides.nonExcludedCols,
     handleLoadPathByValue: dataLoad.handleLoadPathByValue,
     handleUpload: dataLoad.handleUpload,
-    handleTargetChange,
+    handleTargetChange: async (value: string) => {
+      if (!configLocked) await handleTargetChange(value);
+    },
     targetChangeBlocked: targetSelecting || writePending,
-    handleTaskChange,
-    handleExcludeToggle: columnOverrides.handleExcludeToggle,
-    handleTypeChange: columnOverrides.handleTypeChange,
-    handleBulkExcludeToggle: columnOverrides.handleBulkExcludeToggle,
-    handleBulkTypeChange: columnOverrides.handleBulkTypeChange,
+    handleTaskChange: unlessLocked(handleTaskChange),
+    handleExcludeToggle: unlessLocked(columnOverrides.handleExcludeToggle),
+    handleTypeChange: unlessLocked(columnOverrides.handleTypeChange),
+    handleBulkExcludeToggle: unlessLocked(
+      columnOverrides.handleBulkExcludeToggle,
+    ),
+    handleBulkTypeChange: unlessLocked(columnOverrides.handleBulkTypeChange),
     handleColumnExpand: columnOverrides.handleColumnExpand,
   };
 }

@@ -31,6 +31,8 @@ export { useRunInference } from "./useRunInference";
 export { useUnpauseJob } from "./useUnpauseJob";
 // Workspace config
 export {
+  lastStatusRequest,
+  statusRequestOf,
   useBackends,
   useColumns,
   useConfig,

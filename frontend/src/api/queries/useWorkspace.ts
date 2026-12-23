@@ -4,7 +4,7 @@
  * cache entry.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { type Query, useQuery } from "@tanstack/react-query";
 import {
   fetchBackends,
   fetchColumns,
@@ -13,6 +13,7 @@ import {
   fetchTuningSnapshot,
   fetchUiSchema,
   fetchWorkspaceStatus,
+  type WorkspaceStatus,
 } from "@/api/workspace";
 import { queryKeys } from "../queryKeys";
 
@@ -60,6 +61,24 @@ export function useColumns(options?: { enabled?: boolean }) {
 }
 
 /**
+ * P-0129: the order in which status requests were sent. The lock must not
+ * trust an answer to a request sent before the event it waits for, and the
+ * arrival time (`dataUpdatedAt`) cannot tell.
+ */
+let statusRequests = 0;
+const requestOfAnswer = new WeakMap<WorkspaceStatus, number>();
+
+/** Number of the last status request sent. */
+export function lastStatusRequest(): number {
+  return statusRequests;
+}
+
+/** Number of the request that `answer` answered; 0 when unknown. */
+export function statusRequestOf(answer: WorkspaceStatus): number {
+  return requestOfAnswer.get(answer) ?? 0;
+}
+
+/**
  * Issue #363: WorkspacePage uses this on mount to discover whether
  * the server already holds data + config from a previous session, so
  * the UI can rehydrate instead of forcing the user to re-enter the
@@ -71,13 +90,27 @@ export function useColumns(options?: { enabled?: boolean }) {
  * request when the page unmounts, so the next mount cannot share it or
  * receive its answer. This relies on the page being the only observer of
  * this query.
+ *
+ * P-0129: ``refetchInterval`` polls only while the page is locked. Coming back
+ * to the window always asks again, unlike the app-wide default.
  */
-export function useWorkspaceStatus(options?: { enabled?: boolean }) {
+export function useWorkspaceStatus(options?: {
+  refetchInterval?: (query: Query<WorkspaceStatus>) => number | false;
+}) {
   return useQuery({
     queryKey: queryKeys.workspaceStatus(),
-    queryFn: ({ signal }) => fetchWorkspaceStatus({ signal }),
-    enabled: options?.enabled !== false,
+    queryFn: async ({ signal }): Promise<WorkspaceStatus> => {
+      statusRequests += 1;
+      const request = statusRequests;
+      const answer = { ...(await fetchWorkspaceStatus({ signal })) };
+      requestOfAnswer.set(answer, request);
+      return answer;
+    },
+    // Every answer keeps its own object, which carries its request number.
+    structuralSharing: false,
+    refetchInterval: options?.refetchInterval,
     refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     retry: false,
   });
 }

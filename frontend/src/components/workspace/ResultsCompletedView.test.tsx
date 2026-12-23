@@ -312,7 +312,7 @@ describe("ResultsCompletedView — learning curve metrics filter", () => {
     });
   });
 
-  it("calls onJobStarted when a lineage node is clicked", async () => {
+  it("calls onSelectJob when a lineage node is clicked", async () => {
     plotSectionCalls.length = 0;
     const jobs = await import("@/api/jobs");
     (jobs.fetchJobLineage as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -331,7 +331,7 @@ describe("ResultsCompletedView — learning curve metrics filter", () => {
       },
     });
 
-    const onJobStarted = vi.fn();
+    const onSelectJob = vi.fn();
     const job = makeJob({
       job_id: "job_parent",
       job_type: "tune",
@@ -350,7 +350,7 @@ describe("ResultsCompletedView — learning curve metrics filter", () => {
         headerLabel="Test"
         selectedPlot="learning-curve"
         onSelectPlot={vi.fn()}
-        onJobStarted={onJobStarted}
+        onSelectJob={onSelectJob}
       />,
     );
 
@@ -358,7 +358,7 @@ describe("ResultsCompletedView — learning curve metrics filter", () => {
       expect(screen.getByText("job_child")).toBeInTheDocument();
     });
     screen.getByText("job_child").click();
-    expect(onJobStarted).toHaveBeenCalledWith("job_child");
+    expect(onSelectJob).toHaveBeenCalledWith("job_child");
   });
 
   it("does not crash or render Lineage panel when fetchJobLineage fails", async () => {

@@ -2560,6 +2560,16 @@ Workspace の `workspace_result` は完了時に自動更新される。
 
 **Active-job lock (P-0089 / Issue #279):** ジョブが slot を持つ間は、config を変える route がすべて `WORKSPACE_LOCKED` (409) を返す。`pending` / `running` の間はデータの読み込みも同じ（P-0129）。詳細は §3.4。
 
+**Workspace 画面の lock (P-0129):** 画面は、どう開いたかに関係なく、`GET /api/workspace/status` の `active_job` で lock する（`useWorkspaceLock`）。
+
+- **lock の間:** `active_job` があるとき。加えて、画面が知りようのない間も lock する。画面を開いてから最初の status の答えまで、起動を送ってから、その答えのあとに送った status の答えまで、`WORKSPACE_LOCKED` を受けてから、そのあとに送った status の答えまで。答えの新旧は、request を送った順番で決める。
+- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても続ける。lock でなければ定期的には取り直さない。
+- **止めるもの:** Data と Model の欄の入力、Undo / Redo、Preset の読み込み、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。`paused` の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export、Raw Config、Preset の保存は止めない。
+- **config の送信:** lock の間は write funnel が何も送らない。自動の保存は、通知も出さずに待つ。
+- **解けるとき:** 送信中の書き込みが終わるのを待ち、server の config を取り直し、画面の選択（データ、target、列、CV）をそれに合わせてから入力を戻す。取り直しに失敗したら、lock のまま 2 秒ごとにやり直す。合わせただけでは何も保存しない。足りない項目の補完（metrics など）だけが、そのあとに保存される。
+- **表示:** `pending` / `running` と起動の答え待ちは `Running...` と学習中の案内。`paused` は `Running...` にせず、Jobs の画面で再開か cancel をするよう案内する。開いた直後は案内を出さない。
+- **表示する job:** 画面で始めた job や選んだ job は、URL が変わるまで表示し続ける。
+
 #### Validate response envelope (P-0100 / P-0101 / Issue #394)
 
 `POST /api/workspace/config/validate` の `errors[]`、`PUT /api/workspace/config` / `POST /api/workspace/config/upload` の `validation_errors[]`（200 本文と 422 Problem Details の両方。P-0110）の各要素は以下の envelope を返す。実際の key は `path` / `message` / `severity` / `suggested_fix` で、下の例の `loc` / `msg` は旧表記:

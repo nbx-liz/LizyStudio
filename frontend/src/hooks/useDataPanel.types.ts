@@ -23,6 +23,45 @@ export function buildOverridesFromColumns(
   return overrides;
 }
 
+/**
+ * The column settings a stored config stands for (P-0129), the inverse of
+ * {@link extractOverrideArrays}. A list the config does not have leaves the
+ * suggestion of the column analysis.
+ */
+export function overridesFromConfig(
+  columns: ColumnInfo[],
+  features: Record<string, unknown> | null | undefined,
+  target: string | null,
+): Record<string, ColumnOverride> {
+  const overrides = buildOverridesFromColumns(columns);
+  const { exclude, categorical } = features ?? {};
+  if (Array.isArray(exclude)) {
+    for (const name of Object.keys(overrides)) {
+      overrides[name] = { ...overrides[name], excluded: false };
+    }
+    for (const name of exclude as string[]) {
+      overrides[name] = {
+        type: overrides[name]?.type ?? "numeric",
+        excluded: true,
+      };
+    }
+  }
+  if (Array.isArray(categorical)) {
+    // An excluded column is in neither list, so its type stays suggested.
+    for (const [name, value] of Object.entries(overrides)) {
+      if (!value.excluded) overrides[name] = { ...value, type: "numeric" };
+    }
+    for (const name of categorical as string[]) {
+      overrides[name] = {
+        excluded: overrides[name]?.excluded ?? false,
+        type: "categorical",
+      };
+    }
+  }
+  if (target !== null) delete overrides[target];
+  return overrides;
+}
+
 export function extractOverrideArrays(
   overrides: Record<string, ColumnOverride>,
 ): {

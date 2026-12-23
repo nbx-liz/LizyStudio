@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
 - A config import and a data load no longer change the workspace under a job, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
 - `/fit` and `/tune` start a job only with the config, the Tune settings and the data they validated. When one of them changes while the job is starting, the answer is `409 JOB_CONFLICT` and no job is created; of two launches at once, the one that saved its config last can start (P-0129).
+- The Workspace page locks its inputs whenever a job holds the workspace, however the page was opened (P-0129, #843). After a browser reload, on the way back from the Jobs page, or with another job's results open, the inputs used to look editable during a training while nothing was saved. The page unlocks by itself when the job ends, and then shows the configuration the server holds.
+- The page sends no configuration while a job runs. A reload during a training sent one save and showed "Config is locked while a job is running"; with a configuration that has no metrics, it sent about 16 saves a second until the training ended (P-0129).
+- After a Fit or Tune that was started on a page opened with a link to an older job, the results stay on the new job when it ends. They used to go back to the older one (P-0129).
+- A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again. The page replaced them with the default ones (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 
 ### Added
@@ -23,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- While a Tune is paused, the Workspace page locks the configuration, says so, and points to the Jobs page. Data can still be loaded, as a paused Tune needs its data again after a server restart (P-0129).
 - A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
 - `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused, like the other config writes. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running, and still work while a Tune is paused. A script that loaded the next data during a training has to wait for its end (P-0129, #843).
 - A workspace write that a reset overtakes answers `409 WORKSPACE_RESET` and saves nothing. It used to write into the cleared workspace (P-0129).

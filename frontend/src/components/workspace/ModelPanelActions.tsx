@@ -32,7 +32,8 @@ import type { ConfigPreset } from "@/hooks/useConfigPresets";
 import { RawConfigDialog } from "./RawConfigDialog";
 
 export interface ModelPanelActionsProps {
-  running: boolean;
+  /** P-0129: what would change the config is off; reading it is not. */
+  locked: boolean;
   config: Record<string, unknown> | undefined;
   canUndo: boolean;
   canRedo: boolean;
@@ -52,7 +53,7 @@ export interface ModelPanelActionsProps {
 }
 
 export function ModelPanelActions({
-  running,
+  locked,
   config,
   canUndo,
   canRedo,
@@ -78,18 +79,13 @@ export function ModelPanelActions({
   };
 
   return (
-    <div
-      className={`shrink-0 border-t bg-background px-4 py-3${
-        running ? " pointer-events-none opacity-60" : ""
-      }`}
-      aria-disabled={running}
-    >
+    <div className="shrink-0 border-t bg-background px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           size="sm"
           onClick={() => fileInputRef.current?.click()}
-          disabled={running}
+          disabled={locked}
         >
           <FileUp className="mr-1 h-3 w-3" />
           Import YAML
@@ -114,7 +110,7 @@ export function ModelPanelActions({
               variant="outline"
               size="sm"
               onClick={onUndo}
-              disabled={!canUndo || writePending}
+              disabled={locked || !canUndo || writePending}
               aria-label="Undo"
             >
               <Undo2 className="h-3 w-3" />
@@ -128,7 +124,7 @@ export function ModelPanelActions({
               variant="outline"
               size="sm"
               onClick={onRedo}
-              disabled={!canRedo || writePending}
+              disabled={locked || !canRedo || writePending}
               aria-label="Redo"
             >
               <Redo2 className="h-3 w-3" />
@@ -152,7 +148,7 @@ export function ModelPanelActions({
           <LoadPresetMenu
             presets={presets}
             onLoadPreset={onLoadPreset}
-            disabled={writePending}
+            disabled={locked || writePending}
           />
         )}
         <RawConfigDialog
