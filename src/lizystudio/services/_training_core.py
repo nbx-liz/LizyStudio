@@ -430,6 +430,9 @@ def start_worker(
     wrote the terminal) and raises :class:`AdmissionRefused`. A failed join
     or thread start aborts the admission — back to ``paused`` for an
     unpause, ``cancelled`` with CANCEL, ``failed`` otherwise — and re-raises.
+
+    A launch that passed the gate points the workspace at its job before the
+    thread starts (P-0127), and leaves it there when the start fails.
     """
     try:
         join(ws)
@@ -440,6 +443,9 @@ def start_worker(
         if not job_store.start(token):
             raise AdmissionRefused(token.job_id, "revoked", None)
         thread = threading.Thread(target=run, daemon=True)
+        # P-0127: after the join, so the previous worker's completion cannot
+        # overwrite it; before the start, so this worker's own comes later.
+        ws.note_current_job(token.job_id, epoch=epoch)
         thread.start()
     except Exception as exc:
         effects = job_store.abort(token, f"{type(exc).__name__}: {exc}")

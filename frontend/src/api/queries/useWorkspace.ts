@@ -64,12 +64,20 @@ export function useColumns(options?: { enabled?: boolean }) {
  * the server already holds data + config from a previous session, so
  * the UI can rehydrate instead of forcing the user to re-enter the
  * CSV path on every reload.
+ *
+ * P-0127: every mount sends a request of its own, whose answer the page can
+ * tell from an older one by ``isSuccess && isFetchedAfterMount``. Reading
+ * ``signal`` is what makes that hold: TanStack Query then cancels the
+ * request when the page unmounts, so the next mount cannot share it or
+ * receive its answer. This relies on the page being the only observer of
+ * this query.
  */
 export function useWorkspaceStatus(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: queryKeys.workspaceStatus(),
-    queryFn: fetchWorkspaceStatus,
+    queryFn: ({ signal }) => fetchWorkspaceStatus({ signal }),
     enabled: options?.enabled !== false,
+    refetchOnMount: "always",
     retry: false,
   });
 }

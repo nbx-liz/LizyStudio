@@ -32,26 +32,14 @@ test.describe("Session Restore", () => {
     await request.post(`${API}/workspace/reset`);
   });
 
-  // @ci-flaky: GitHub Actions runners occasionally kill the backend
-  // subprocess with SIGTERM mid-fit (observed as
-  // "Subprocess exited with code -15"), which leaves
-  // ``ws.current_job_id`` unset even though the fit's POST return
-  // value came through.  Local runs pass deterministically.  Excluded
-  // from the blocking e2e-chromium job via
-  // ``--grep-invert=...|@ci-flaky`` until a dedicated investigation
-  // fixes the resource-pressure root cause. Tracked in #617; run
-  // nightly by the `e2e-ci-flaky` job (.github/workflows/nightly.yml).
-  test("API: /workspace/status surfaces current_job_id after fit completes @ci-flaky", async ({
+  test("API: /workspace/status surfaces current_job_id after fit completes", async ({
     request,
   }) => {
     test.setTimeout(120_000);
 
-    // The backend sets ws.current_job_id only when the subprocess /
-    // thread reports `finished` (see services/training.py). A reload
-    // during the run still works because the fit's job_id is returned
-    // synchronously from `POST /workspace/fit` and the frontend stores
-    // it locally; this test pins the post-completion contract that
-    // Issue #101's URL-hydration depends on for late reloads.
+    // The workspace names a job from its launch (P-0127), and the job's
+    // end keeps that id. This pins the state after the end, which a late
+    // reload depends on; reload-restore.spec.ts covers a running job.
     const csvPath = createTestCsv(100, tmp("status"));
     const jobId = await setupAndFit(request, csvPath);
     const finished = await waitForJobDone(request, jobId);

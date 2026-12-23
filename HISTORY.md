@@ -6244,3 +6244,102 @@ Gate-category: concurrency-ownership
 - Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
 - **Implementation（2026-12-23）:** PR #840（`afb4f77`、2026-12-23 merge、0.11.0 で release）で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。
+
+### P-0127: 学習を始めた時点で workspace の `current_job_id` をその job にする（Change Gate: 共有状態の不変条件、Issue #617）
+
+- 2026-12-23 起票、同日 **Accepted**。
+- **Related:** P-0102（reload 後の復元、INV-reload-2）、P-0114（reset より古い書き込みの fence）、P-0119（admission と start gate）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+#617 は、E2E の 3 本が不安定なのは runner のリソース不足（SIGTERM）のためだとしていた。Nightly の 12 晩を調べると、落ちていたのは「学習中の reload で Results に戻る」1 本だけで、原因は製品の不具合だった。
+
+- Fit と Tune（unpause を含む）は、通常の流れでは worker が終わったあとにだけ `current_job_id` を書く（`record_outcome`）。retune と resume は、worker の最初にも書く。ほかに id だけを書くのは、retune / resume の precheck の失敗、subprocess でデータがないときの中止、worker の crash の後始末（commit が通ったとき）である。reset は `null` に戻す。
+- 画面は、mount のあとに `GET /workspace/status` の `current_job_id` を 1 回だけ使って job に戻る（INV-reload-2）。
+
+失敗した 2 晩の trace では、6 回の試行のすべてで、job は `running`、`current_job_id` は `null` だった。ローカル（develop `4daa19e` と同じ code、本物の server と chromium）で再現した結果は次のとおり。
+
+| 学習中の操作 | 画面 |
+|---|---|
+| reload（前の job なし） | 「Results will appear here after running a job.」 |
+| reload（前に完了した job あり） | 前の job の結果が `Completed` として出る |
+| Jobs の画面へ移り、Workspace に戻る（同上） | 前の job の結果が `Completed` として出る |
+
+BLUEPRINT の「長時間学習中のリロードで進捗を見失わない」に反する。下の 2 行は、古い結果を今の学習の結果と読み違えるおそれがある。
+
+#### Purpose
+
+worker が動いている間、`current_job_id` はその job を指し、`?job_id=` なしで Workspace を開き直した画面はその job に戻る。reset と重なった起動などの例外は「覆えない範囲」に書く。
+
+#### 設計
+
+1. **書く時点（backend）:** `start_worker` が、前の worker の join と precheck と start gate を通ったあと、thread を始める直前に `ws.note_current_job(token.job_id, epoch=epoch)` を呼ぶ。Fit、Tune、unpause、retune、resume のすべてがここを通る。
+   - join のあとなので、前の job の遅い `record_completion` に上書きされない。
+   - thread の開始前なので、自分の完了の書き込みより必ず先になる。
+   - gate を通り、reset と重ならなかった起動では、`POST` の 200 が返った時点で `/workspace/status` がその job を指す（それまでに別の書き込みがなければ）。
+2. **reset:** P-0114 の fence をそのまま使う。reset より前に始めた起動の書き込みは捨てられ、先に書いた分は reset が消す。
+3. **始められなかったとき:** admission、join、precheck、start gate で止まった起動は、この書き込みをしない（retune / resume の precheck の失敗は、今と同じく呼び出し側が別に書き、200 を返す）。thread の開始に失敗したときは、その job を指したままにする。利用者が最後に始めようとした job だからである。job の状態は今と同じで、`failed`、unpause では `paused`（slot は持ったまま）、cancel を受け付けたあとなら `cancelled` になる。gate のあとに reset が run の token を取り消していれば、中止の処理は何も変えない。
+4. **完了の書き込みと、retune の worker の最初の書き込みは変えない。** 後者は同じ値をもう一度書くだけである。
+5. **画面（frontend）:** `useJobIdParam` に渡す `fallbackJobId` には、今回の mount のあとに**始めて**成功した `/workspace/status` の取得の答えだけを使う。今は、前に開いたときの cache の古い id を先に使い、1 回だけの復元を使い切る。前の mount で始まった取得が後から届いた答えも、古い id を持ちうるので使わない。
+   - 条件を付けるのは `fallbackJobId` だけである。Data Panel の復元と config の取得は、今と同じく cache の答えも使う。
+   - 前の mount の取得がまだ終わっていなくても、今回の mount のための取得を必ず始める。相乗りして答えを捨てるだけでは、画面が空のまま残る。
+   - 取得の答えが `null` なら、cache の id に戻らない。
+   - `?job_id=` の優先、mount ごとに 1 回だけの復元、`suppress` は変えない。
+
+#### 弱める不変条件
+
+`record_completion` は、job id と Fit / Tune の要約を、lock の下で 1 つの組として書く。起動時の書き込みは id だけを変え、前の要約を消さない。そのため、この変更のあと、学習の間は、`current_job_id` が動いている job を、`has_result` が前の Fit の要約の有無を指す。thread の開始に失敗したときは、次の job が終わるか reset するまで、このずれが残る。retune / resume と、id だけを書く失敗の経路では、今もそうなっている。`/workspace/status` は、2 つの値を lock を取らずに別々に読む（今と同じ）。要約を読むのは、この `has_result` だけで、frontend は `has_result` を使っていない。
+
+#### 覆えない範囲
+
+- **`running` になってから書くまで:** admission は join より前に job を `running` にする。前の worker を待つ間は、まだ古い id が返る。
+- **reset と重なった起動:** reset は、slot を空けたあとで workspace を消す。その間に始まった起動は 200 を返しても、id を消されるか、書き込みを捨てられることがある（P-0114 からある窓）。
+- **前の起動の遅い書き込み:** 次の 2 つの窓は今もあり、この変更では閉じない。
+  - 前の job が、`register_job_thread` より前に slot を放した場合。次の job の join は前の thread を見つけられず、前の job の完了の書き込みや thread の登録が後から来ることがある。
+  - retune / resume の precheck が失敗した場合。slot を放したあとで失敗した子の id を書くので、その間に始まった job の id を上書きすることがある。
+- **復帰した画面の操作の lock:** 学習中の job に戻った画面では、`running` の印が立たず、CV などの入力が有効のままになる（deep link で実測）。画面からの CV などの保存（`PUT` / `PATCH /config`）と Tune の設定の保存は、server が 409 で拒む。config の file の読み込み（`POST /config/upload`）とデータの読み込みには、この拒否がない（今と同じ）。#843 で扱う。
+- **古い `?job_id=`:** URL に id があれば、今と同じくそちらが勝つ。画面から始めた Fit と Tune は URL を書き換えない。
+- **消した job、server の再起動:** 指していた job を Jobs で消しても、id は残る。server を再起動すると、id は消える（どちらも今と同じ）。
+
+#### Alternatives
+
+- **worker の最初に書く（retune と同じ）:** 書く順序は守れるが、`POST` の 200 の直後に読むと、まだ古い id が返ることがある。
+- **admission の直後（join の前）に書く:** 前の job の遅い完了の書き込みに上書きされる。
+- **`/workspace/status` が `job_store.active_job_id` を返す:** slot は reset や強制解放で別の時点に動く。完了後の id と 2 つの出どころを持つことになる。
+- **frontend が Jobs の一覧から `running` を探す:** workspace と関係のない job も拾う。画面ごとに同じ判断が要る。
+
+#### Compatibility
+
+- API の形、共通型、保存の形式、`BackendAdapter`: 変更なし。
+- 動作の変化: `current_job_id` が、学習の間も `null` や前の id ではなく、動いている job の id になる（「覆えない範囲」の場合を除く）。
+
+#### Acceptance Criteria
+
+1. [ ] **学習中の id:** worker を入口で、worker 自身の書き込みより前に止める。`POST` のあと、`/workspace/status` がその job の id を返す。Fit、Tune、unpause を、thread と subprocess の両方で確かめる。どの場合も、起動の前の id は別の job のものにする（unpause では、paused の job が自分をすでに指しているため）。今の code では失敗する。そのうち 1 つの場合では、前の Fit と Tune の要約を入れておき、起動時の書き込みのあともどちらも残り、`has_result` が `true` のままであることを確かめる。
+2. [ ] **前の job との順序:** 登録ずみの前の job の thread を、slot を放したあと、完了の書き込みの直前で止める。次の job が本物の join に入ったことと、id がまだ書かれていないことを確かめてから、前の job の止めを外す。次の job が動いている間、id は次の job のままである。書き込みを join の前に移すと、この test は失敗する。
+3. [ ] **自分の完了との順序:** 起動時の書き込みが、worker の開始より前に起きたことを確かめる。起動の直後に終わる job でも、最後の id と要約はその job のものになる（前の job と見分けられる要約を使う）。
+4. [ ] **reset:** Fit、Tune、retune で確かめる。
+   - start gate を通ったあと、書き込みの前に reset を終わらせる。止めを外し、書き込みが試みられて捨てられたことを確かめる。id は `None` のままである。
+   - 新しい id が書かれたことを見てから、thread の開始の前に reset する。止めを外し、worker と thread の登録が終わったあとも、id は `None` のままである。
+   - P-0114 の既存の test は、変えずに通る。
+5. [ ] **始められなかった起動:** 起動の前の id は別の job のものにする。join の失敗と、start gate での拒否では、id は変わらない。thread の開始の失敗では、id はその job を指し、job は `failed`、unpause では `paused`、gate のあとに cancel を受け付けていれば `cancelled` である。
+6. [ ] **画面（`WorkspacePage` で確かめる）:** cache に古い id と `has_data` がある状態で開く。
+   - 取得を待つ間も、失敗したあとも、古い job は一度も選ばれない。その間も、Data Panel は cache から 1 回だけ復元される。
+   - 取得が成功すると新しい id に戻る。答えが `null` なら、何も選ばない。
+   - 前の mount で始まった取得が終わる前に開き直し、古い id で届かせる。古い job は選ばれない。続けて、今回の mount のために始まった取得に別の id を返させると、その job が選ばれる。
+   - 待つ間に画面で始めた job は、後から届いた答えに置き換えられない。
+   - `useJobIdParam` の既存の test は、変えずに通る。
+7. [ ] **E2E:** どちらの経路も URL に `job_id` を付けない。`Completed` では合格にしない。
+   - (a) 前の job を完了させ、長い Fit を始めて reload する。
+   - (b) 完了した job が出ている Workspace を開き、Jobs へ移ってから長い Fit を始め、ナビゲーションの Workspace で戻る。
+   - どちらも、Results がその Fit の id を読み、`Running` を表示する。そのあとも server がその job を `running` と返すことを確かめ、すでに終わっていれば失敗にする。
+8. [ ] **CI への復帰:** Nightly の 12 晩で毎回 1 度で通った 2 本（完了後の `current_job_id`、Pause / Resume）から `@ci-flaky` を外し、PR の E2E で実際に走って 1 度目で通ったことを確かめる。reload の spec は `@ci-flaky` のまま残す。merge 後の Nightly で、実際に走って 1 度目で通った回が 10 回続いてから外す。#617 はそれまで open にする。
+9. [ ] **古い説明:** 3 本の spec のコメント（SIGTERM 説、「完了時だけ書く」）、`workspace_status` の docstring、BLUEPRINT の Reload restoration を、この決定に合わせる（復元が 1 回だけなのは mount ごと、という実装も書く）。docstring が入る生成ずみの TypeScript schema も作り直す。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0127-critique-20261223T042615Z-6db3554a`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#617 comment 7980032039](https://github.com/nbx-liz/LizyStudio/issues/617#issuecomment-7980032039)）。
+- **Implementation（2026-12-23）:** `start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。

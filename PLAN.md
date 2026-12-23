@@ -1600,9 +1600,23 @@ HISTORY P-0126（2026-12-22 accepted）。子の標準入力を、server だけ�
 
 ---
 
+## Phase v3-33: P-0127 — 学習を始めた時点で workspace をその job に向ける（Issue #617）
+
+HISTORY P-0127（2026-12-23 accepted）。`current_job_id` を、job の終わりではなく worker の thread を始める直前に書く。学習中に Workspace を開き直した画面は、その job に戻る。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-33a | `start_worker` の起動時の書き込み、今回の mount の取得だけを使う復元、E2E 2 経路、安定していた 2 本の `@ci-flaky` の除去 | 🚧 実装済み、PR 待ち | — |
+
+**DoD:**
+- [ ] P-0127 の Acceptance Criteria 1〜9 を PR の CI で満たす
+- [ ] `reload-restore.spec.ts` の 2 本が Nightly で 10 回続けて 1 度目で通り、`@ci-flaky` を外す（#617 はそれまで open）
+
+---
+
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、次は `v3-33`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、次は `v3-34`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

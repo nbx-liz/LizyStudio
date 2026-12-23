@@ -198,9 +198,12 @@ class WorkspaceState:
 
         Fit / tune / retune launchers write three related fields when a
         job finishes: the fit summary, the tune summary, and the active
-        job id. Routing them through a single method guarantees readers
-        observe a consistent snapshot. Returns ``False`` without writing
-        when the workspace was reset after the launcher captured *epoch*.
+        job id. This method writes them together, under the workspace lock;
+        ``/workspace/status`` reads them one by one, without it. While a job
+        runs the three do not match: the id names that job, and the summaries
+        are still the previous job's (P-0127). Returns ``False`` without
+        writing when the workspace was reset after the launcher captured
+        *epoch*.
         """
         with self._lock:
             if self._is_stale_locked(epoch, kind="record_completion", job_id=job_id):
@@ -211,9 +214,10 @@ class WorkspaceState:
             return True
 
     def note_current_job(self, job_id: str, *, epoch: int) -> bool:
-        """Update only the current job id (early-failure and retune-start
-        paths). Returns ``False`` without writing when the workspace was
-        reset after the launcher captured *epoch*."""
+        """Update only the current job id: at every launch (P-0127), at the
+        start of a retune worker and on the early-failure paths. Returns
+        ``False`` without writing when the workspace was reset after the
+        launcher captured *epoch*."""
         with self._lock:
             if self._is_stale_locked(epoch, kind="note_current_job", job_id=job_id):
                 return False

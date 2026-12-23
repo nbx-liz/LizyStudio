@@ -135,9 +135,12 @@ def workspace_status(
 ) -> dict[str, Any]:
     """Return current workspace state summary.
 
-    Per BLUEPRINT §4.2.3: browser close = Results empty. Results are only
-    available from volatile memory (set by the background job thread), never
-    restored from disk.
+    ``current_job_id`` names the job the workspace launched last, from right
+    before its worker starts (P-0127); a page opened without ``?job_id=``
+    returns to that job. ``has_result`` tells whether a Fit summary is held.
+    A job writes its summary when it ends, so while one runs this is about an
+    earlier job. Both live in memory only: a reset or a server restart clears
+    them.
     """
     return {
         "has_data": ws.dataframe is not None,

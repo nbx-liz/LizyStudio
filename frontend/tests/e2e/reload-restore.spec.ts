@@ -3,10 +3,11 @@
  *
  * Verifies the user-visible parts of the v3-24a + v3-24b contract:
  *
- *  - INV-reload-2: reload mid-running fit re-attaches the
- *    ResultsPanel to the still-running job via
+ *  - INV-reload-2: a reload during a fit, or a return from the Jobs
+ *    page, re-attaches the ResultsPanel to the running job via
  *    ``workspaceStatus.current_job_id`` (no ``?job_id=`` query param,
- *    no manual click).
+ *    no manual click). The workspace names a job from its launch
+ *    (P-0127), so the previous job must not come back instead.
  *  - INV-reload-4: a manual ``beforeunload`` event with the funnel
  *    in-flight calls ``preventDefault()``; with a clean queue it does
  *    not. We probe the event handler directly (Playwright auto-
@@ -15,9 +16,22 @@
  *    ``returnValue`` assignment.
  */
 
-import { expect, test } from "@playwright/test";
+import {
+  type APIRequestContext,
+  expect,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { API, createTestCsv, setupAndFit, waitForJobDone } from "./helpers/api";
+import {
+  API,
+  cancelJob,
+  createTestCsv,
+  setupAndFit,
+  startLongFit,
+  waitForJobDone,
+} from "./helpers/api";
 import { openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { e2eTmpPath } from "./helpers/temp-root";
@@ -25,55 +39,106 @@ import { e2eTmpPath } from "./helpers/temp-root";
 const RUN_TAG = randomBytes(4).toString("hex");
 const tmp = (label: string) => e2eTmpPath(`e2e_reload_${RUN_TAG}_${label}.csv`);
 
+/** Open the Workspace with a completed job in Results; returns its id. */
+async function openWorkspaceOnCompletedJob(
+  page: Page,
+  request: APIRequestContext,
+  testInfo: TestInfo,
+): Promise<string> {
+  const jobId = await setupAndFit(request, createTestCsv(100, tmp("old")));
+  const finished = await waitForJobDone(request, jobId);
+  expect(finished.status).toBe("completed");
+
+  await dismissOnboarding(page);
+  await page.goto("/");
+  await openWorkspaceSectionIfMobile(page, testInfo, "results");
+  await expect(page.getByText("Completed", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  return jobId;
+}
+
+/** `reopen` brings the Workspace back on the fit `jobId`, still running. */
+async function expectRunningJobRestored(
+  page: Page,
+  request: APIRequestContext,
+  testInfo: TestInfo,
+  jobId: string,
+  reopen: () => Promise<unknown>,
+): Promise<void> {
+  const readsJob = page.waitForRequest(
+    (req) => new URL(req.url()).pathname === `/api/jobs/${jobId}`,
+    { timeout: 30_000 },
+  );
+  await reopen();
+  await openWorkspaceSectionIfMobile(page, testInfo, "results");
+  await readsJob;
+  await expect(page.getByText("Running", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByText("Completed", { exact: true })).toHaveCount(0);
+  expect(new URL(page.url()).search).toBe("");
+
+  // Read after the page: a fit that has already ended proves nothing.
+  const job = await (await request.get(`${API}/jobs/${jobId}`)).json();
+  expect(job.status).toBe("running");
+}
+
 test.describe("Reload restoration", () => {
   test.beforeEach(async ({ request }) => {
     await request.post(`${API}/workspace/reset`);
   });
 
-  // @ci-flaky: GitHub Actions runners occasionally kill the backend
-  // subprocess with SIGTERM mid-fit. The mid-running variant is more
-  // sensitive to that than the post-completion variant because it
-  // races the worker's status flip. Excluded from the blocking
-  // chromium job until the resource-pressure root cause is fixed;
-  // tracked in #617, run nightly by the `e2e-ci-flaky` job.
+  // @ci-flaky: until P-0127 the page came back without the running job,
+  // because the workspace named a job only once it had ended (#617). Both
+  // cases below keep the tag, so the Nightly `e2e-ci-flaky` job runs them
+  // and PR CI does not. Remove it after 10 consecutive Nightly runs in
+  // which both ran and passed on the first attempt (#617).
   test("UI: reload mid-running fit re-attaches Results panel @ci-flaky", async ({
     page,
     request,
   }, testInfo) => {
     test.setTimeout(120_000);
+    const oldJobId = await openWorkspaceOnCompletedJob(page, request, testInfo);
 
-    // Start the fit through the API so we control the timing — the
-    // reload must happen while ``status="running"``.
-    const csvPath = createTestCsv(200, tmp("running"));
-    const jobId = await setupAndFit(request, csvPath);
+    const jobId = await startLongFit(request, createTestCsv(20_000, tmp("long")));
+    try {
+      await expectRunningJobRestored(page, request, testInfo, jobId, () =>
+        page.reload(),
+      );
+    } finally {
+      await cancelJob(request, jobId);
+    }
+    expect(jobId).not.toBe(oldJobId);
+  });
 
-    // The Workspace page is empty on first navigation; mounting it
-    // before the reload ensures dismissOnboarding does not pollute
-    // the post-reload viewport with the welcome modal.
-    await dismissOnboarding(page);
-    await page.goto("/");
-    await page.waitForLoadState("networkidle");
+  test("UI: returning from Jobs mid-running fit re-attaches Results panel @ci-flaky", async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const oldJobId = await openWorkspaceOnCompletedJob(page, request, testInfo);
+    await page.getByRole("link", { name: "Jobs" }).click();
+    await expect(page).toHaveURL(/\/jobs$/);
 
-    // INV-reload-2: reload without ``?job_id=`` must hydrate the
-    // current job id from workspaceStatus. The Running indicator
-    // appears only after currentJobId is non-null AND JobDetail's
-    // status is "running" / "pending", so it pins the contract.
-    await page.reload();
-    await page.waitForLoadState("networkidle");
-    await openWorkspaceSectionIfMobile(page, testInfo, "results");
-
-    // Either the still-running job ("Running") OR the just-finished
-    // job ("Completed") proves re-attachment succeeded — the test is
-    // intentionally tolerant so a fast-finishing fit on CI does not
-    // flake on the timing window between reload and assertion.
-    const completedOrRunning = page.locator(
-      'text=/(Completed|Running|Progress)/',
-    );
-    await expect(completedOrRunning.first()).toBeVisible({ timeout: 30_000 });
-
-    // Waits for the worker so the next test starts from a clean slot.
-    const finished = await waitForJobDone(request, jobId);
-    expect(["completed", "failed"]).toContain(finished.status as string);
+    const jobId = await startLongFit(request, createTestCsv(20_000, tmp("long")));
+    try {
+      // A client-side route change: the page's query cache still holds the
+      // status that names the old job.
+      await expectRunningJobRestored(
+        page,
+        request,
+        testInfo,
+        jobId,
+        async () => {
+          await page.getByRole("link", { name: "Workspace" }).click();
+          await expect(page).toHaveURL(/:\d+\/$/);
+        },
+      );
+    } finally {
+      await cancelJob(request, jobId);
+    }
+    expect(jobId).not.toBe(oldJobId);
   });
 
   test("UI: reload after completion auto-restores Results without ?job_id=", async ({

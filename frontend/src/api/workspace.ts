@@ -98,8 +98,12 @@ export interface WorkspaceStatus {
   files_root: string;
 }
 
-export async function fetchWorkspaceStatus(): Promise<WorkspaceStatus> {
-  const { data } = await apiClient.GET("/api/workspace/status", {});
+export async function fetchWorkspaceStatus(opts?: {
+  signal?: AbortSignal;
+}): Promise<WorkspaceStatus> {
+  const { data } = await apiClient.GET("/api/workspace/status", {
+    signal: opts?.signal,
+  });
   // SSOT-EXEMPT: the generated WorkspaceStatusResponse type uses
   // optional fields where the runtime value is null; the local
   // interface normalises them to ``X | null`` for ergonomics.
