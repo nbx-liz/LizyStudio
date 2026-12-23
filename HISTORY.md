@@ -6445,3 +6445,130 @@ test は実 lizyml で走らせる。一時停止の要求は、狙った試行�
 
 - Codex critique: 2 round（`ls-p0128-critique-20261223T104730Z-d6d5f1d2`）、どちらも CHANGES_REQUESTED。重い指摘は 2 round とも Acceptance Criteria と test についてで、設計の誤りの指摘はない。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#719 comment 7990091522](https://github.com/nbx-liz/LizyStudio/issues/719#issuecomment-7990091522)）。あわせて起票した Issue: 重複した試行 = nbx-liz/LizyML#482、子 job の一時停止 = #848、最初の試行の前の 2 回の一時停止 = #849。
+
+### P-0129: 学習中の Workspace の lock を、開き直した画面と残りの書き込み口にも効かせる（Change Gate: API の拒否と応答・共有状態の不変条件、Issue #843）
+
+- 2026-12-23 起票（proposed）。owner の決定（同日）: paused の間もデータの読み込みは受け付ける。Fit / Tune の途中で config かデータが変わったら始めずに断る。Re-tune / Resume / 再開の途中のデータの変化は #851 で扱う。
+- **Related:** P-0089（running lock）、P-0086（Fit / Tune の body の config）、P-0099（paused）、P-0125（再開時のデータの一致）、P-0127（開き直しで job に戻る）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+P-0089 は「job が動いている間、workspace の config は変わらず、画面の入力は無効」と決めた。develop `b40bdd7` と同じ code を、本物の server と chromium で動かすと、次の抜けがあった。
+
+**画面:** lock の印（`running`）は、その画面から job を始めたときだけ立つ。
+
+| 開き方 | Folds、Import YAML、Fit | 学習中の表示 |
+|---|---|---|
+| job を始めた画面 | 無効 | あり |
+| 学習中に reload | 有効 | なし |
+| Jobs へ移って戻る | 有効 | なし |
+| `?job_id=` が完了した job、別の job が学習中 | 有効 | なし |
+| paused の Tune がある | 有効 | なし |
+
+- reload しただけで、画面が自動で保存を 1 回送り、409 と「Config is locked while a job is running」の通知が出る。
+- Folds を 5 から 7 に変えると、保存されないまま 7 と表示され続けた。
+- **metrics が空の config のとき、画面は `PUT /config` を止まらずに送り続ける。** 4 秒に 63〜64 回で、すべて 409 になり、同じ通知が積み上がる。Fit の欄の自動補完が、409、config の再取得、再度の補完を繰り返すためである。metrics のない config を学習中に Import すると、画面の操作だけで起きる。
+
+**server:** job が slot を持つ間（学習中と paused）の答え。
+
+| 書き込み口 | 今 |
+|---|---|
+| `PUT` / `PATCH /config`、`PUT /config/tuning-overrides` | 409 `WORKSPACE_LOCKED` |
+| `POST /config/upload` | 200。config が置き換わる |
+| `POST /fit` / `/tune` に `config` を付ける | 409 `JOB_CONFLICT` だが、**config は保存される** |
+| `POST /data/path`、`/data/upload` | 200。データが置き換わる |
+
+- 学習中に別のデータを読み込むと、データだけが新しくなり、config の `data.path` は前のまま残った。job が終わって reload すると、画面は前の path と新しいデータの行数を並べて表示した。Load ボタンは、job を始めた画面でも有効である。
+- subprocess の job は、読むデータの path を、worker が動き始めたときの workspace から取る。前の worker を待つ間に別のデータを読み込むと、学習の前の照合（P-0125）が `DATA_MISMATCH` で止め、**job は何も学習せずに `failed` になる**（本物の子 process で確認。Fit と Tune）。別のデータで学習した job はなかった。thread の Fit / Tune は、元のデータで完了する。
+
+#### Purpose
+
+- slot を持つ job がある間、workspace の config を変える経路をすべて閉じる。
+- 学習中は、データも変えられないようにする。
+- job は、検証した config とデータの組み合わせでだけ始まる。
+- どの開き方をした画面も、server と同じ基準で lock を表示し、lock の間は config を送らない。
+
+#### 設計
+
+**server（PR 1）**
+
+1. **lock の持ち主:** slot を持ち、終わっていない job。`GET /workspace/status` に、必須で null 可の `active_job`（`{job_id, status}`）を足して返す。書き込みの拒否も同じ判定を使う。job の行が読めないとき、動いている run があれば `running`、なければ `null`。
+2. **書き込みの拒否:** 持ち主の確認と書き込みを、間に job の開始が入らない 1 つの区間で行う。
+
+| 経路 | `pending` / `running` | `paused` |
+|---|---|---|
+| `PUT` / `PATCH /config`、`PUT /config/tuning-overrides`、`POST /config/upload` | 409 `WORKSPACE_LOCKED` | 409 `WORKSPACE_LOCKED` |
+| `POST /data/path`、`/data/upload` | 409 `WORKSPACE_LOCKED` | 受け付ける（owner の決定） |
+| `config` を付けた `/fit`、`/tune` | 409 `JOB_CONFLICT`、config は保存しない | 同左 |
+
+3. **処理の途中の reset:** 2 の書き込みの途中で workspace が reset されたら、何も書かずに 409 `WORKSPACE_RESET`（新しい code）。拒否した upload の一時 file は残さない。
+4. **途中で変わった起動（owner の決定）:** `/fit` と `/tune` は、検証した config、Tune の設定、データが、slot を取る時点でも同じかを確かめる。違えば job を作らず 409 `JOB_CONFLICT`。2 つの起動が競うと、あとに保存したほうだけが始まる。
+
+**画面（PR 2）**
+
+5. **lock の状態:** `active_job` があるとき、起動を送ってからその後の status の答えが来るまで、`WORKSPACE_LOCKED` を受けてから次の status の答えが来るまで、画面を開いてから最初の status の答えが来るまで。lock の間は 2 秒ごとに status を取り直し、失敗しても続ける。lock でなければ定期的には取り直さず、window に戻ったときに取り直す。
+6. **止めるもの:** Data、Model の欄の入力、Undo / Redo、Preset、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。キーボードでも動かない。paused の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export は止めない。
+7. **config の送信:** lock の間、自動の保存は送らず、通知も出さない。解けたら server の config を取り直して画面を合わせ、そのあとでまだ必要な補完だけを 1 回送る。lock の前に始まって送れなかった利用者の変更は、1 回だけ知らせる。
+8. **表示する job:** 画面で始めた job や選んだ job は、URL が変わるまで表示を保つ。今は、古い job の URL で開いた画面で Fit を始めると、終わったときに表示が古い job に戻る（hook の test で確認）。lock の間も、別の job へのリンクは開ける。
+9. **表示:**
+
+| 状態 | タイトルとボタン | 案内 |
+|---|---|---|
+| `pending` / `running`、起動の答え待ち | `Running...` | 今と同じ |
+| `paused` | 通常。ボタンは無効 | `A Tune is paused. Open it on the Jobs page to resume or cancel it. The configuration is locked until then.` |
+| 開いた直後 | 通常。ボタンは無効 | なし |
+
+#### 覆えない範囲
+
+- **データの読み込みと Re-tune / Resume / 再開の起動が重なるとき:** job は `DATA_MISMATCH` で失敗しうる。別のデータでは学習しない（P-0125）。#851 で扱う。
+- **paused の間に別のデータを読み込んだとき:** データだけが変わり、config の `data.path` は前のまま残る。再開は P-0125 が拒む。同じデータを読み込めば直る。
+- **ほかの tab や API から始めた job:** 開いている画面は、次の status の取り直しまで気づかない。その間の保存は server が拒む。
+- **`POST /workspace/reset`:** 今と同じく、学習中も受け付けて job を cancel する。
+- **推論と一時 file:** 推論は、学習用の upload と同じ一覧で一時 file を管理し、使い終えたら消す。この動作は変えない。
+- **Workspace での paused の job:** 結果の欄に再開のボタンはない。再開と cancel は Jobs の画面で行う。
+
+#### Alternatives
+
+- **表示中の job の status で lock する:** API を変えずにすむが、URL が古い job を指すと効かない。画面から始めた job は URL を書き換えないので、reload で普通に起きる。
+- **Jobs の一覧から動いている job を探す:** API を変えずにすむが、全 job の一覧を 2 秒ごとに取り直し、持ち主の判定を画面側にも持つことになる。
+- **server の拒否だけを足す:** 設定とデータは守れるが、入力できるのに保存されない状態と、止まらない要求が残る。
+- **paused の間もデータの読み込みを拒む / config の編集を許す:** 前者は再起動のあとに再開できなくなる。後者は P-0089 と P-0099 の決定を変える。
+
+#### Compatibility
+
+- `GET /workspace/status` に `active_job` が増える。ほかの値は変えない。
+- **200 から 409 `WORKSPACE_LOCKED`:** 学習中と paused の `POST /config/upload`、学習中の `POST /data/path` と `/data/upload`。学習中に次のデータを読み込んでいた script は、終わりを待つ必要がある。lock の間は、path や内容の検査より先に返す。
+- **409 `WORKSPACE_RESET` と、4 の 409 `JOB_CONFLICT`:** 今は、消した workspace に書き込み、検証していない組み合わせで始まることがある。
+- **`/fit` と `/tune` の保存:** 持ち主がいて断るときは保存しなくなる。`config` の検証で断ったときは今と同じく保存せず、データなしなど、保存のあとの理由で断ったときは今と同じく保存が残る。
+- job の行が読めず、動いている run もない slot は、今の 409 から書き込みを受け付ける動作に変わる。
+- 保存の形式、共通型、`BackendAdapter`、job の状態は変えない。
+
+#### Acceptance Criteria
+
+**server（PR 1）**
+
+1. [ ] 設計 2 の表の全部のマスで、答えが表のとおりになり、拒否したときは config、Tune の設定、データが変わらない。
+2. [ ] 検査を終えて書き込む前に job が始まると `WORKSPACE_LOCKED`、reset されると `WORKSPACE_RESET` になり、何も書かれず、一時 file も残らない。
+3. [ ] 起動の途中で config、Tune の設定、データのどれかが変わると `JOB_CONFLICT` になり、job は増えない。競う 2 つの起動は 1 つだけ始まり、job と workspace の config が一致する。
+4. [ ] `active_job` が、job の始まりから終わり、一時停止、server の再起動、reset のそれぞれで、書き込みの拒否と一致する。
+
+**画面（PR 2）**
+
+5. [ ] Motivation の表の 5 つの開き方と、最初の status が遅れるか失敗するときに、設計 6 の操作から要求が送られない。Export は使える。
+6. [ ] 完了、失敗、cancel で、操作なしで lock が解ける。起動の前後で一瞬も外れない。別の job の終わりや、失敗した cancel では解けない。
+7. [ ] lock の間、自動の保存と通知は 0 回。解けたあと、ほかで変えた値を上書きせず、必要な保存だけが 1 回送られる。
+8. [ ] status の定期的な取り直しは、lock の間だけ続く。
+9. [ ] 画面で始めた job の表示は、終わったあとも変わらない。URL を変えれば従う。P-0127 の test の期待は変えない。
+10. [ ] 本物の server で、Fit の途中の reload から、終わったあとの編集の保存までを確かめる。
+11. [ ] 本物の server で、再起動のあと、Workspace で同じデータを読み込み、Jobs から paused の Tune を再開して完了する。
+
+**両方**
+
+12. [ ] BLUEPRINT、CHANGELOG、OpenAPI と TypeScript の型を、それぞれの PR の変更に合わせる。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0129-critique-20261223T123527Z-63068aad`）、どちらも CHANGES_REQUESTED。relational の Loop 判定（`ls-p0129-critique-r3-20261223T131138Z-e729b496`）は `CONVERGING`、推奨は `redirect`。owner の決定で 3 round 目は行わず、test の手順と内部の処理順を実装の PR に移した。この版は 2 round 目の指摘を反映して縮小したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#843 comment 7993939267](https://github.com/nbx-liz/LizyStudio/issues/843#issuecomment-7993939267)）。関連して起票した Issue: 起動中のデータの変化 = #851。
