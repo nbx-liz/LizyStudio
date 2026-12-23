@@ -19,7 +19,11 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lizystudio.backends.base import BackendAdapter, ProgressCallback
+from lizystudio.backends.base import (
+    BackendAdapter,
+    ProgressCallback,
+    memory_budget_of,
+)
 from lizystudio.backends.types import FitSummary, TuningSummary
 from lizystudio.services._job_lifecycle_types import (
     AdmissionRefused,
@@ -28,6 +32,7 @@ from lizystudio.services._job_lifecycle_types import (
     SlotRule,
 )
 from lizystudio.services._job_sinks import OutcomeSink, ParentCommitSink, emit_effects
+from lizystudio.services._job_warnings import current_collector
 from lizystudio.services._training_core import (  # noqa: F401
     _JOIN_TIMEOUT,
     CancelledError,
@@ -44,6 +49,8 @@ from lizystudio.services._training_core import (  # noqa: F401
     record_outcome,
     start_worker,
 )
+from lizystudio.services._tune_refusals import tune_section
+from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore
 
 if TYPE_CHECKING:
@@ -67,6 +74,7 @@ def run_fit(
     """Execute a fit job synchronously; the outcome goes to *sink* (P-0119)."""
 
     def execute(cb: ProgressCallback) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, job.data_ref, training=True)
         model = backend.create_model(config, dataframe)
         fit_result: FitSummary = backend.fit(model, params=params, on_progress=cb)
         model_dir = str(job_store.path_for(job.job_id, "model"))
@@ -330,6 +338,7 @@ def run_tune(
     study_name = _build_optuna_study_name(job.job_id)
 
     def execute(cb: ProgressCallback) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, job.data_ref, training=True)
         # Issue #612: the config preparation and the pickle preflight run
         # inside the core, so an exception here fails the job and releases
         # the active slot instead of escaping before ``_run_job_core``.
@@ -343,15 +352,19 @@ def run_tune(
         # direct curl).
         _assert_inv_t3(tune_config, backend, job_id=job.job_id)
         model = backend.create_model(tune_config, dataframe)
-        tune_result: TuningSummary = backend.tune(
-            model,
-            on_progress=cb,
-            re_tune=re_tune,
-            checkpoint_dir=checkpoint_dir,
-            resume=resume_from_existing_study,
-            storage=storage_url,
-            study_name=study_name,
-        )
+        # P-0118: one warning for the trials this run stopped for memory.
+        with tune_section(
+            current_collector(), cb, budget=memory_budget_of(backend)
+        ) as tune_cb:
+            tune_result: TuningSummary = backend.tune(
+                model,
+                on_progress=tune_cb,
+                re_tune=re_tune,
+                checkpoint_dir=checkpoint_dir,
+                resume=resume_from_existing_study,
+                storage=storage_url,
+                study_name=study_name,
+            )
 
         # Capture tuning plot from the tune model before creating model2.
         # The exported model2 (fit with best params) loses tuning history.

@@ -33,7 +33,10 @@ from lizystudio.backends.exceptions import CancelledError
 from lizystudio.backends.types import DataRef
 from lizystudio.services import subprocess_runner
 from lizystudio.services._job_metadata import JobMetadataStore
+from lizystudio.services._job_outcome_file import read_outcome
+from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import JobStore
+from tests.data_seed import ref_of
 from tests.regression.p0119_harness import (
     CHILD_WAIT,
     Gate,
@@ -160,7 +163,10 @@ def test_the_subprocess_child_writes_no_meta_json(
     store = JobStore(tmp_path / "jobs")
     csv = tmp_path / "d.csv"
     csv.write_text("a,target\n1,0\n2,1\n")
-    job = store.create(backend_name="lizyml", config={}, data_ref=_REF, job_type="fit")
+    data_ref = ref_of(load_dataframe(str(csv)), csv)
+    job = store.create(
+        backend_name="lizyml", config={}, data_ref=data_ref, job_type="fit"
+    )
     token = admit_running(store, job)
     args = {
         "job_id": job.job_id,
@@ -171,6 +177,7 @@ def test_the_subprocess_child_writes_no_meta_json(
         "job_type": "fit",
         "mode": "job",
         "run_gen": token.run_gen,
+        "memory_budget_bytes": None,
     }
     args_path = tmp_path / "args.json"
     args_path.write_text(json.dumps(args))
@@ -190,6 +197,8 @@ def test_the_subprocess_child_writes_no_meta_json(
     monkeypatch.setattr(JobMetadataStore, "save_meta", save_meta)
     subprocess_runner._child_main(str(args_path), str(tmp_path / "progress.jsonl"))
     assert writes == []
+    child = read_outcome(store.job_dir(job.job_id) / "outcome.json")
+    assert child is not None and child.outcome.status == "completed"
     stored = store.get(job.job_id)
     assert stored is not None
     assert stored.status == "running"

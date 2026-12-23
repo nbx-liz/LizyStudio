@@ -40,6 +40,7 @@ from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.training import run_fit, run_tune
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -261,13 +262,7 @@ def test_inference_shap_plot_on_a_015_tuned_job_is_refused_as_refit_required(
 
 
 def _data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path=str(TUNE_FIXTURE / "data.csv"),
-        filename="data.csv",
-        fingerprint="fixture",
-        shape=(150, 6),
-    )
+    return ref_of(pd.read_csv(TUNE_FIXTURE / "data.csv"), TUNE_FIXTURE / "data.csv")
 
 
 def _tune_config() -> dict[str, Any]:

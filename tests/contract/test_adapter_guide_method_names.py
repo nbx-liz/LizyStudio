@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from lizystudio.backends.base import BackendAdapter
+from lizystudio.backends.base import BackendAdapter, BackendMemoryGuard
 
 pytestmark = pytest.mark.unit
 
@@ -72,12 +72,13 @@ def test_adapter_guide_exists() -> None:
 
 def test_every_method_name_in_doc_exists_on_protocol() -> None:
     """All ``def <name>`` from adapter-guide code blocks must be present on
-    BackendAdapter (or be in the excluded list of unrelated/example names)."""
+    BackendAdapter, or on the optional BackendMemoryGuard Protocol (P-0118),
+    or be in the excluded list of unrelated/example names."""
     text = _ADAPTER_GUIDE.read_text(encoding="utf-8")
     names = _extract_def_names(text)
     assert names, "adapter-guide.md should contain at least one def example"
 
-    protocol_attrs = set(dir(BackendAdapter))
+    protocol_attrs = set(dir(BackendAdapter)) | set(dir(BackendMemoryGuard))
     missing: list[str] = []
     for name in sorted(names - _EXCLUDED_NAMES):
         if name not in protocol_attrs:
@@ -85,9 +86,9 @@ def test_every_method_name_in_doc_exists_on_protocol() -> None:
 
     assert not missing, (
         "adapter-guide.md cites method name(s) that do not exist on the "
-        "BackendAdapter Protocol — either the doc has drifted (rename / "
-        "removed method) or this test's _EXCLUDED_NAMES needs an entry "
-        f"for an unrelated example: {missing}"
+        "BackendAdapter or BackendMemoryGuard Protocol — either the doc has "
+        "drifted (rename / removed method) or this test's _EXCLUDED_NAMES "
+        f"needs an entry for an unrelated example: {missing}"
     )
 
 

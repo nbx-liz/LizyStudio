@@ -29,7 +29,6 @@ from lizyml.tuning import read_study_lineage
 
 from lizystudio.backends.exceptions import CancelledError, StudyNotResumableError
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.training import (
     _build_optuna_storage_url,
@@ -41,6 +40,7 @@ from lizystudio.services.workspace import (
     absorb_legacy_tuning,
     materialize_tuning_for_job,
 )
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -94,13 +94,7 @@ def _new_job(job_store: JobStore, config: dict[str, Any]) -> Job:
     job = job_store.create_and_claim_active(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
-            source_type="path",
-            path=str(FIXTURE_DIR / "data.csv"),
-            filename="data.csv",
-            fingerprint="fixture",
-            shape=(150, 6),
-        ),
+        data_ref=ref_of(_dataframe(), FIXTURE_DIR / "data.csv"),
         job_type="tune",
     )
     assert job is not None

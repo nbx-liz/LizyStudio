@@ -19,17 +19,20 @@ job's thread only:
 - the ``tune.trial.memory_warning`` record to the job log only (its first
   occurrence in the tune is already the stored ``UserWarning``). It is
   matched exactly: level INFO, logger ``lizyml.core.resource_warning``,
-  and lizyml's unformatted template :data:`MEMORY_WARNING_TEMPLATE`. No
-  other record below WARNING is captured.
+  and lizyml's unformatted template :data:`MEMORY_WARNING_TEMPLATE`;
+- the ``tune.trial.memory_refused`` record (P-0118), matched as exactly, to
+  the job log and to the count that ``_tune_refusals`` stores as one warning
+  per Tune run. The FAIL record of the same trial goes to the job log only.
+  No other record below WARNING is captured.
 
 Hooks, installed once. :func:`install_job_warning_hooks` runs once per
 process at start: in the server's lifespan (``server.py``) and in the
 subprocess child before it runs the job (``subprocess_runner``). It puts
 one dispatcher into ``warnings.showwarning``, chained to the hook that was
 there at install time, adds one handler to the ``lizyml`` logger, and
-sets the ``lizyml.core.resource_warning`` logger to INFO (it inherits
-WARNING otherwise, and the trial record would not be created; it emits
-only this event, so the console sees it during a tune only). None of
+sets the two trial memory events' loggers to INFO (they inherit WARNING
+otherwise, and the records would not be created; each emits only its own
+event, so the console sees them during a tune only). None of
 these is undone. It is idempotent: the dispatcher is checked by identity,
 so a second call changes nothing.
 
@@ -106,6 +109,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, TextIO
 
+from lizystudio.services._tune_refusals import (
+    REFUSAL_LOGGER,
+    RefusalTally,
+    is_refusal,
+)
+
 if TYPE_CHECKING:
     from lizystudio.services._job_lifecycle_types import RunToken
     from lizystudio.services.jobs import Job, JobStore
@@ -120,7 +129,7 @@ MAX_WARNING_CHARS = 2000
 
 LIZYML_LOGGER = "lizyml"
 RESOURCE_LOGGER = "lizyml.core.resource_warning"
-#: lizyml v0.21.1 ``core/_resource_warning.py``: the later qualifying
+#: lizyml v0.24.0 ``core/_resource_warning.py``: the later qualifying
 #: trials' record, logged as ``_log.info(MEMORY_WARNING_TEMPLATE, text)``.
 MEMORY_WARNING_TEMPLATE = "event='tune.trial.memory_warning' %s"
 
@@ -198,6 +207,17 @@ class JobWarningCollector:
         # A resumed job keeps the warnings of its earlier run.
         self._seen: set[str] = set(job.warnings)
         self._cap_logged = False
+        #: The trials stopped for memory (P-0118); ``tune_section`` reads it.
+        self.refusals = RefusalTally()
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """The job's stored warnings, its earlier runs' included."""
+        return tuple(self._job.warnings)
+
+    def record_summary(self, text: str) -> None:
+        """Store one warning about the whole run, even at the cap (P-0118)."""
+        self._accept(logging.WARNING, "Tune", text, capped=False)
 
     def record_warning(self, text: str, category_name: str) -> None:
         """A ``warnings.warn`` the job's thread raised."""
@@ -206,21 +226,32 @@ class JobWarningCollector:
     def record_log(self, record: logging.LogRecord) -> None:
         """A ``lizyml`` log record the job's thread emitted."""
         self._accept(
-            record.levelno, f"{record.name} {record.levelname}", record.getMessage()
+            record.levelno,
+            f"{record.name} {record.levelname}",
+            record.getMessage(),
+            stored=not self.refusals.observe(record),
         )
 
-    def _accept(self, level: int, label: str, raw: str) -> None:
+    def _accept(
+        self,
+        level: int,
+        label: str,
+        raw: str,
+        *,
+        stored: bool = True,
+        capped: bool = True,
+    ) -> None:
         """The one entry: sanitize, log, and store from WARNING up."""
         text = sanitize_warning_text(raw)
         self._job_logger.log(level, "%s: %s", label, text)
-        if level >= logging.WARNING:
-            self._store(text)
+        if stored and level >= logging.WARNING:
+            self._store(text, capped=capped)
 
-    def _store(self, clean: str) -> None:
+    def _store(self, clean: str, *, capped: bool) -> None:
         text = _bounded(clean)
         if text in self._seen:
             return
-        if len(self._job.warnings) >= MAX_JOB_WARNINGS:
+        if capped and len(self._job.warnings) >= MAX_JOB_WARNINGS:
             if not self._cap_logged:
                 self._cap_logged = True
                 self._job_logger.warning(
@@ -260,8 +291,8 @@ class JobWarningCollector:
 
 
 def _is_captured(record: logging.LogRecord) -> bool:
-    """A record at WARNING or above, or exactly the trial memory event."""
-    if record.levelno >= logging.WARNING:
+    """A record at WARNING or above, or exactly one of the trial memory events."""
+    if record.levelno >= logging.WARNING or is_refusal(record):
         return True
     return (
         record.levelno == logging.INFO
@@ -340,9 +371,10 @@ class _CaptureRegistry:
             lizyml_logger = logging.getLogger(LIZYML_LOGGER)
             if _HANDLER not in lizyml_logger.handlers:
                 lizyml_logger.addHandler(_HANDLER)
-            resource = logging.getLogger(RESOURCE_LOGGER)
-            if resource.getEffectiveLevel() > logging.INFO:
-                resource.setLevel(logging.INFO)
+            for name in (RESOURCE_LOGGER, REFUSAL_LOGGER):
+                event_logger = logging.getLogger(name)
+                if event_logger.getEffectiveLevel() > logging.INFO:
+                    event_logger.setLevel(logging.INFO)
             self._installed = True
 
     def enter(self, collector: JobWarningCollector) -> int:
@@ -409,6 +441,11 @@ def install_job_warning_hooks() -> None:
     _registry.install()
 
 
+def current_collector() -> JobWarningCollector | None:
+    """The collector of the job this thread runs, if it runs one."""
+    return _registry.collector_for(threading.get_ident())
+
+
 @contextmanager
 def capture_job_warnings(collector: JobWarningCollector) -> Iterator[None]:
     """Capture the calling thread's warnings into *collector* (see module doc)."""
@@ -426,6 +463,7 @@ __all__ = [
     "PATH_PLACEHOLDER",
     "JobWarningCollector",
     "capture_job_warnings",
+    "current_collector",
     "install_job_warning_hooks",
     "sanitize_warning_text",
 ]

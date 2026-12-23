@@ -18,6 +18,7 @@ from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.services.jobs import JobStore
 from lizystudio.services.training import start_fit_async, start_tune_async
 from lizystudio.services.workspace import WorkspaceState
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import reserve_for_launch
 
 pytestmark = pytest.mark.unit
@@ -29,14 +30,8 @@ def job_store(tmp_path: Path) -> JobStore:
 
 
 @pytest.fixture()
-def sample_data_ref() -> DataRef:
-    return DataRef(
-        source_type="path",
-        path="/data/train.csv",
-        filename="train.csv",
-        fingerprint="abc123",
-        shape=(100, 10),
-    )
+def sample_data_ref(sample_df: pd.DataFrame) -> DataRef:
+    return ref_of(sample_df, "/data/train.csv")
 
 
 @pytest.fixture()

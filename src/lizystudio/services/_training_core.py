@@ -29,7 +29,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lizystudio.backends.base import BackendAdapter, ProgressCallback
+from lizystudio.backends.base import (
+    BackendAdapter,
+    ProgressCallback,
+    memory_budget_of,
+)
 from lizystudio.services import _child_barrier
 from lizystudio.services._job_lifecycle_types import (
     AdmissionRefused,
@@ -495,6 +499,8 @@ def _run_subprocess_job(
         backend_name=get_backend_name(ws),
         data_path=ws.data_ref.path,
         token=token,
+        # P-0118: the child applies this budget; it never reads the env.
+        memory_budget_bytes=memory_budget_of(ws.backend),
         **extra_kwargs,
     )
     record_outcome(ws, finished, epoch=epoch)

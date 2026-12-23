@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from pickle import PicklingError
 from typing import TYPE_CHECKING, Any
@@ -11,10 +13,17 @@ import pandas as pd
 
 from lizystudio.backends.base import ProgressCallback
 from lizystudio.backends.exceptions import SearchSpaceRefusedError, TuningFailedError
+from lizystudio.backends.memory_budget import (
+    PASS,
+    POINT_TUNE_ROUND,
+    UNASSESSABLE,
+    log_decision,
+)
 from lizystudio.backends.types import FitSummary, TuningSummary
 
 from .config_compat import parse_re_tune, strip_internal_keys
 from .error_mapping import maps_lizyml_refusals
+from .memory_guard import MemoryGuardMixin, RoundBudget
 from .serialization import serialize_tuning_result
 from .space_wire import catalog_key_for_wire_name, to_wire_config
 
@@ -24,9 +33,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _run_tune_round(model: Any, **kwargs: Any) -> Any:
-    """Run one ``model.tune`` round, reporting two lizyml failures as their own.
+def _counting(
+    ended: Counter[str], callback: Callable[[Any], None] | None
+) -> Callable[[Any], None]:
+    """*callback*, counting in *ended* the trials that end, by lizyml's state."""
 
+    def count(info: Any) -> None:
+        ended[info.latest_state] += 1
+        if callback is not None:
+            callback(info)
+
+    return count
+
+
+def _run_tune_round(model: Any, memory: RoundBudget | None, **kwargs: Any) -> Any:
+    """Run one ``model.tune`` round, reporting three lizyml failures as their own.
+
+    * A round the memory budget *memory* cannot be applied to becomes
+      :class:`TrainingMemoryRefusedError`. It is never retried without the
+      budget (P-0118).
     * ``TUNING_FAILED`` (every trial of a round failed) becomes
       :class:`TuningFailedError` (P-0116 D5, #691).
     * A ``CONFIG_INVALID`` about the search space, raised before the first
@@ -38,11 +63,26 @@ def _run_tune_round(model: Any, **kwargs: Any) -> Any:
     """
     from lizyml.core.exceptions import LizyMLError
 
+    outcome = PASS
+    ended: Counter[str] = Counter()
+    if memory is not None:
+        kwargs["memory_budget_bytes"] = memory.per_trial
+        kwargs["progress_callback"] = _counting(ended, kwargs.get("progress_callback"))
     try:
         return model.tune(**kwargs)
     except LizyMLError as exc:
         code = getattr(exc.code, "value", None)
+        if code == "CONFIG_INVALID":
+            outcome = "not_admitted"
+        if memory is not None and (refusal := memory.refusal(exc)) is not None:
+            outcome = UNASSESSABLE
+            raise refusal from exc
         if code == "TUNING_FAILED":
+            stopped = (
+                memory.no_trial_message(exc, ended) if memory is not None else None
+            )
+            if stopped is not None:
+                raise TuningFailedError(stopped) from exc
             message = exc.user_message
             first_error = (exc.context or {}).get("first_error")
             if first_error:
@@ -58,6 +98,14 @@ def _run_tune_round(model: Any, **kwargs: Any) -> Any:
             f"LizyML refused the search space{named}: {exc.user_message}",
             dims=dims,
         ) from exc
+    finally:
+        if memory is not None:
+            log_decision(
+                POINT_TUNE_ROUND,
+                outcome=outcome,
+                budget=memory.budget,
+                per_trial=memory.per_trial,
+            )
 
 
 # Where lizyml says a refused dim was declared: the config's space, or a
@@ -146,7 +194,7 @@ def _read_unpause_continuation(
     return continuation
 
 
-class LifecycleMixin:
+class LifecycleMixin(MemoryGuardMixin):
     """Model creation, fitting, and tuning.
 
     Expects to be composed with :class:`CheckpointMixin` in the final
@@ -172,6 +220,7 @@ class LifecycleMixin:
     ) -> FitSummary:
         if on_progress is not None:
             on_progress(current=0, total=0, message="Fitting model...")
+        self._require_fit_within_budget(model, params)
         fit_result = model.fit(params=params)
         if on_progress is not None:
             on_progress(current=1, total=1, message="Fit complete.")
@@ -332,8 +381,10 @@ class LifecycleMixin:
             # Every planned round closed before the pause: no trial runs.
             tune_result = model.restore_tuning(storage, study_name)
         else:
+            memory = self._round_budget(model)
             tune_result = _run_tune_round(
                 model,
+                memory,
                 progress_callback=lizyml_callback,
                 **storage_kwargs,
                 **_round_kwargs(first_round),
@@ -350,6 +401,7 @@ class LifecycleMixin:
                     )
                 tune_result = _run_tune_round(
                     model,
+                    memory,
                     progress_callback=lizyml_callback,
                     **storage_kwargs,
                     **_round_kwargs(round_idx),

@@ -278,6 +278,18 @@ class BackendUiSchemaProvider(Protocol):
 
 
 @runtime_checkable
+class BackendMemoryGuard(Protocol):
+    """学習をメモリの予算で止める任意 capability（P-0118）。BackendAdapter には含めない。"""
+
+    @property
+    def memory_budget_bytes(self) -> int | None: ...  # None = 検査しない（off）
+    def set_memory_budget(self, budget_bytes: int | None) -> None: ...
+    def estimate_fit_memory(
+        self, config: dict[str, Any], dataframe: pd.DataFrame
+    ) -> FitMemoryEstimate: ...  # estimate_bytes / path / remedy
+
+
+@runtime_checkable
 class BackendAdapter(
     BackendCore,
     BackendEvaluator,
@@ -294,6 +306,16 @@ class BackendAdapter(
 
 - `CancelledError`: 長時間実行のキャンセル要求シグナル。`services.training` および `services._training_core` が identity 互換のまま re-export する。
 - `CheckpointIncompatibleError`: `verify_checkpoint_compatibility` が互換性違反を検出した際に raise。旧 `backends.lizyml.PickleIncompatibleError` を置き換え、API / service 層は `backends.lizyml` を直接 import しない。
+
+- `TrainingMemoryRefusedError`: 学習を、メモリの予算のために始める前に止めた（P-0118、`BackendRefusalError` の子で code は `TRAINING_MEMORY_REFUSED`）。`reason` は `over_budget`・`estimate_failed`・`device_not_cpu` など。
+
+**学習のメモリの予算（P-0118）。** 予算は環境変数 `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`（§11.7）で決まり、server が起動時に 1 度だけ読んで adapter に渡す。subprocess の子は、親の bytes を起動の引数（`memory_budget_bytes`、null は `off`）で受け取る。key が無ければ子は動かない。capability は `memory_guard_of(backend)` で探し、持たない backend は検査なしで動く。
+
+- `POST /fit` は job を作る前に見積もり、予算を超えるか見積もれなければ 422 で拒否する（早い知らせ）。
+- adapter の `fit` は、学習の直前に、学習する model と params で同じ見積もりを確かめる（保証。自動 Fit も通る）。
+- adapter の `tune` は、`Model.tune` を呼ぶたびに `memory_budget_bytes = floor(予算 × n ÷ (n + 1))`（`n` は外側の fold の数）を渡し、超える試行だけを学習の前に止める。全 round が終わった study の restore では渡さない。
+- 見積もりに失敗したとき、予算なしで続ける経路はない。GPU に届きうる Tune は、`off` でない限り最初の試行の前に失敗する。
+- 判定は、通過も含めて server の log に `event='training_memory.decision'` で残す。判定点は `point=fit_request`・`worker_fit`・`tune_round`・`trial`。使った予算は `event='training_memory.budget'` に、server と子のそれぞれで残す。子の行は `event='training_memory.child'` として親が中継する。
 
 #### 3.3.3 Adapter 登録
 
@@ -383,6 +405,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-6**: subprocess crash recovery — 子 process が SIGKILL で死ぬと、親の reconcile が run token の commit として `failed`（CANCEL があれば `cancelled`）を書き、slot を release する（P-0119。専用 watchdog は audit の結果不要と判明）。
 - **INV-7**: WebSocket 切断は active slot を release **しない**。進行中 job は subscriber 数に依らず terminal まで走り、restart 越しに paused slot を復元する。
 - **INV-8**（subprocess 子の SIGTERM）: SIGTERM handler は single-shot。1 回目の SIGTERM は main thread に `KeyboardInterrupt` を入れ、2 回目は `SIG_DFL` に戻して SIGTERM を送り直し、process を終わらせる（no-op ではない）。親の `proc.kill()` は後ろ盾として残る（`subprocess_runner._install_sigterm_handler`、`tests/regression/test_reg_0153_sigterm_runs_finally.py`）。
+- **INV-9**（subprocess 子の寿命、P-0126）: 学習の子 process は、それを起動した server より長く生きない。親（`_supervise_child`）は子の標準入力を pipe にし、書く側を 1 人で持ち、何も書かない。server がどう終わっても（SIGTERM、SIGKILL、crash、`--reload`）OS がそれを閉じる。子の入口（`services/_child_entry.py`、`--exit-with-parent`）は、pandas などの import の前に見張りを始め、EOF になったら log も書かずに `os._exit(1)` で終わる。親が pipe を閉じるのは、子の終了を確かめたあとだけである。途中で例外が起きれば、先に kill して待ち、それでも終了を確かめられないときだけ、閉じて子を終わらせる。job の status は変えず、行は次の起動の `recover` が決める（INV-restart-1）。対象外: 子が作った孫の process、Windows（未測定）、子が GIL を放さない処理の中にいる間（`tests/integration/test_p0126_*.py`）。
 
 **Job lifecycle の不変条件（P-0119、Issue #613 / #697）:** job の status、cancel / pause flag、active slot、job ごとの run token（親の memory にある世代番号）、lifecycle の reset 世代は、親 process の 1 つの lock（`JobLifecycle.lock`）の下でだけ動く。
 
@@ -390,7 +413,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-2**: 終端は 1 度だけ書かれ、書き換えられない。終端の通知と metric は、その書き込みに従って 1 度だけ出る。起動時の `recover` が書いた終端も同じで、`recover` はその effects を返し、server の lifespan が broadcaster を作った直後に 1 度だけ出す（metric を 1 回数え、frame は P-0093 の replay cache に入るので、再接続した client に届く）。1 行の書き込みが失敗しても、その行だけを ERROR でログに残して非終端のまま残し（次の起動で再試行）、ほかの行の effects は返して出す。起動は止めない。`force_release` は `cancelled` の書き込みが公開されてから token を失効させ slot を解放する。書き込みが失敗すれば何も失効させず、run 自身の後の commit が終端を書ける。違反: 終端のあとに別の status が書かれる。あるいは、書かれなかった終端の通知、または 2 度目の通知が出る。
 - **INV-LC-3**: 親の slot を持てるのは次の 3 つだけである（thread / subprocess の両方）: `create_and_reserve` から受付までの `pending` の予約（同じ request の中）、受付を通った live な run、`paused` の job。違反: live な run の slot が空になる、または別の job が slot を持つ。例外は Q1 の force-release の後の thread だけである。
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
-- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、古い世代の outcome である。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
+- **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`WorkspaceState` の lock とは交わらない（どちらかを持ったまま他方を取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
@@ -398,6 +421,13 @@ paused  → failed       (複数 paused の recover)
 **reset の順序（P-0119、不変）:** (1) 1 つの lock 区間で lifecycle の reset 世代を進め、active な job を cancel する（live な token には CANCEL、token の無い `pending` / `paused` は settle で `cancelled`）→ (2) lock の外で slot の解放を待ち、解放されなければ `force_release`（token を失効させ、終端でなければ `cancelled` を書き、slot を解放。CANCEL は残す）→ (3) `ws.reset()` が P-0114 の workspace epoch を進める。2 つの世代は所有者・取得点・lock が別なので統合しない。
 
 **API の挙動（P-0119）:** 2 本目の並行 unpause は join を待たずに 400 `JOB_NOT_PAUSED`。reset より古い unpause、受付後の join の失敗は 409 `JOB_CONFLICT`（join の失敗後、job は `paused` に戻る）。retune / resume の受付で slot が他の job に取られていれば 409 `JOB_CONFLICT`（子は `failed` に settle）。token の無い `pending` への cancel は 200 で `cancelled`。準備中の job は `running` なので Pause を受け付け（最初の callback で止まる）、Delete は 400 `JOB_RUNNING` で拒否される。応答の形は変わらない。
+
+**データの照合（P-0125）:** job は、自分の `data_ref` が指すデータだけで学習する。照合は `services/data.py` の `matches_data_ref`（`shape` と fingerprint。path とファイル名は見ない。比べられないもの、hash できない値を含むものは不一致）が 1 か所で行い、次の 2 つの時点で呼ぶ。
+
+- **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
+- **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
+
+`n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
 #### 3.4.3 DataRef（データ参照）
 
@@ -408,7 +438,7 @@ class DataRef:
     source_type: Literal["path", "upload"]
     path: str                          # ローカルパス or アップロード先の一時パス
     filename: str                      # 元のファイル名
-    fingerprint: str                   # データのハッシュ（再現性追跡用）
+    fingerprint: str                   # データの hash。`n1:` + 16 桁は列名の並びと行（値とその種類、index）から、`n1:` なしは行だけから作る（P-0125）
     shape: tuple[int, int]             # (行数, 列数)
 ```
 
@@ -437,9 +467,9 @@ class DataRef:
 
 **H-0062 Phase B 追加ファイル:**
 - `model.pkl`: Tune 実行中に各 trial 完了毎に atomic rename で上書き保存される（クラッシュ耐性のための best-effort）。加えて `Model.tune()` が `self._study` をセットしてから `return` する前に、**確定版の最終 save を必ず 1 回実行する**。lizyml の `Model.tune()` は study を関数末尾でのみ内部フィールドに代入する契約のため、毎 trial save だけだと pickle に `_study=None` しか残らず、Re-tune / Resume で `load_checkpoint()` した Model が `lizyml: Cannot resume tuning: no previous tune() call` を発生させる（H-0062 Bugfix 2026-04-14）。再tune / resume 時はこの最終 save をソース・オブ・トゥルースとして `load_checkpoint()` でモデル状態（Optuna study 含む）を復元する。
-- `model_meta.json`: pickle schema version + saved_at + lizyml/lightgbm/optuna のバージョン記録。lizyml の major.minor が今の runtime と違うと、`PICKLE_INCOMPATIBLE` で load を拒否する（`pickle_compat.py`、`kind = "lizyml_version_mismatch"`）。たとえば lizyml 0.20 で作った Tune の retune は、lizyml 0.21 では拒否される（job の行は残る。P-0117 D1）。
+- `model_meta.json`: pickle schema version + saved_at + lizyml/lightgbm/optuna のバージョン記録。lizyml の major.minor が今の runtime と違うと、`PICKLE_INCOMPATIBLE` で load を拒否する（`pickle_compat.py`、`kind = "lizyml_version_mismatch"`）。たとえば lizyml 0.21 で作った Tune の retune は、lizyml 0.24 では拒否される（job の行は残る。P-0117 D1）。
 
-**`model/` の保存形式（lizyml の `format_version`）:** `model/` は lizyml が書き、形式は lizyml が持つ。lizyml 0.21 は `format_version` 5 で書き、lizyml 0.20 以前はそれを読めない（一方向）。0.21 は形式 1〜4 も読み、予測する。そのため、0.20 で作った job は 0.21 でも開け、推論・export-code・モデルの export ができる（`tests/fixtures/lizyml020/`、P-0117 D1）。ただし、0.21 でモデルを export すると形式 5 になり、0.20 以前では読めない。lizyml を上げる前に job の保存先をバックアップする。
+**`model/` の保存形式（lizyml の `format_version`）:** `model/` は lizyml が書き、形式は lizyml が持つ。lizyml 0.21〜0.24 は `format_version` 5 で書き、lizyml 0.20 以前はそれを読めない（一方向）。0.21 以降は形式 1〜4 も読み、予測する。そのため、0.20 や 0.21 で作った job は 0.24 でも開け、推論・export-code・モデルの export ができる（`tests/fixtures/lizyml020/`、P-0117 D1）。ただし、0.21 以降でモデルを export すると形式 5 になり、0.20 以前では読めない。lizyml を上げる前に job の保存先をバックアップする。
 - `meta.json.parent_job_id`: Re-tune / Resume の child job では parent の job_id を参照する。非 child job では `null`。
 - **`CANCEL` / `PAUSE`（P-0119）:** cancel / pause の flag file。立てるのも消すのも親の primitive だけである（子は読むだけ）。force-release した終端の job の dir には `CANCEL` が残る場合がある（子が読むため消さない）。終端の job の flag は誰も読まない。
 - **subprocess の子が準備中に死んだとき（P-0119、#697 窓1）:** 子の stdout / stderr は親が開いた `execution.log` に追記される。子が `_child_main` の準備（引数の読み込みからデータの読み込みまで）で終われば、`execution.log` にはそれまでに子が書いたもの（空のこともある）だけが残り、`--- captured Python logger records ---` の節は無い。job の status と `error` は親の reconcile の commit が書く（CANCEL があれば `cancelled`、無ければ `failed`、error は `Subprocess exited with code N without persisting a terminal status`）。
@@ -452,7 +482,8 @@ class DataRef:
   - 同じ場所の同じ警告は Python の `default` の動作で 2 回目が抑止されうるが、学習 job は 1 つの `JobStore` で同時に 1 つしか走らない（active slot）ので、別の job の警告の陰に隠れることはない。
   - 文面だけを保存する。`warnings.warn` の file と行は保存しない。文面の中の絶対パス（POSIX、Windows のドライブと UNC、`file://` URI）は `<path>` に置き換える。置き換えは取り込みの入口で 1 回だけ行うので、`execution.log`・`meta.json`・API・WebSocket は同じ文面になる。
   - 同じ文面は 1 回だけ保存し、最大 50 件、1 件 2000 文字までとする。上限に達したことは job のログに 1 回書く。新しい文面を保存するたびに `meta.json` を書き直す。
-  - `execution.log` には、出るたびにすべて残す。Tune の 2 つ目以降の該当 trial の記録（lizyml の `lizyml.core.resource_warning` logger の INFO、`event='tune.trial.memory_warning'`）は、ログだけに残し、警告には加えない（最初の trial の `UserWarning` が既に入っている）。ほかの INFO は取り込まない。
+  - `execution.log` には、出るたびにすべて残す。Tune の 2 つ目以降の該当 trial の記録（lizyml の `lizyml.core.resource_warning` logger の INFO、`event='tune.trial.memory_warning'`）は、ログだけに残し、警告には加えない（最初の trial の `UserWarning` が既に入っている）。メモリの予算で止めた試行の記録（`lizyml.core.tune_budget` logger の INFO、`event='tune.trial.memory_refused'`、P-0118）もログに残し、その試行の `trial.failed` もログだけに残す。ほかの INFO は取り込まない。
+  - メモリの予算で止めた試行は、Tune の 1 回の実行（完了・失敗・一時停止・キャンセルまで。unpause の後は新しい実行）ごとに、理由別の件数を 1 件の警告にまとめる（`Memory budget, report N: ...`、P-0118）。保存の上限に達していても、この 1 件は保存する。
   - 追加のみの項目である。この項目を持たない `meta.json` は `[]` として読む。リストでない値や文字列でない要素は、ログに書いて `[]` として読む。`format_version` は変えない。
 
 **format_version と legacy 保護（P-0103 / v3-25 / R-4.1）:** ディスク上の `meta.json` 等は `storage/versions.py` 経由で読み書きし、`STUDIO_FORMAT_VERSION`（現行 `2` — P-0099 v3-20a で `1`→`2`）の値を `format_version` キーに記録する。
@@ -2518,7 +2549,7 @@ Workspace の揮発状態を管理する。
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行 |
+| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118） |
 | POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行 |
 
 レスポンス（共通）: `{ "job_id": "job_042" }`
@@ -2584,9 +2615,9 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | GET | `/api/jobs/{job_id}/log` | 実行ログ取得（H-0006） |
 | POST | `/api/jobs/{job_id}/cancel` | Running / Paused / Pending ジョブのキャンセル（H-0011 / P-0099 v3-20c / P-0119）。live な run には CANCEL を立てて 200（その run の終端は `cancelled`）、token の無い `pending` / `paused` は即座に `cancelled` に settle して 200、終端は 400 `JOB_NOT_RUNNING`、CANCEL file を書けなければ 500 `CANCEL_NOT_PERSISTED`（受け付けない） |
 | POST | `/api/jobs/{job_id}/pause` | Running Tune を paused に遷移（次の trial 完了時）。Fit ジョブは `JOB_NOT_PAUSEABLE`、live な run が無い（`pending` / `paused` / 終端）か cancel が保留中なら `JOB_NOT_RUNNING`（P-0099 v3-20d / P-0119）。準備中の job も live な run なので受け付け、最初の callback で止まる |
-| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
-| POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062） |
-| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る） |
+| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。job のデータと違うデータが読み込まれていれば、ほかの検査のあとに 409 `DATA_MISMATCH` で拒否し、job は paused のまま（P-0125）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
+| POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062）。親と違うデータが読み込まれていれば、子を作る前に 409 `DATA_MISMATCH`（P-0125） |
+| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る）。親と違うデータの扱いは `retune` と同じ（P-0125） |
 | GET | `/api/jobs/{job_id}/lineage` | ジョブ系譜のサブツリー（H-0062） |
 | DELETE | `/api/jobs/{job_id}` | ジョブを削除（query: `cascade=true` で子孫も削除） |
 
@@ -3008,11 +3039,13 @@ lizystudio_active_jobs 0.0
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
 | `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`） | 409 |
+| `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
 | `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |
 | `BACKEND_ERROR` | バックエンドライブラリの内部エラー | 500 |
 | `BACKEND_INPUT_REJECTED` | バックエンドが利用者のデータを拒否した（P-0117 D2）。例: export-code が書けない列名、保存できないカテゴリ値。`details` は `backend_code`（lizyml の code）、`reason`、`recovery_hint`、`context`（許可した key だけ） | 400 |
+| `TRAINING_MEMORY_REFUSED` | 学習を、メモリの予算のために始める前に止めた（P-0118）。見積もりが予算を超えた、見積もれなかった、または GPU に届きうる Tune だった。job の error と WebSocket の `error.code` だけに出る（`POST /fit` は 422 `VALIDATION_ERROR` で答える） | — |
 | `MODEL_ARTIFACT_INVALID` | 保存されたモデルをバックエンドが読めない（P-0117 D2）。例: 未知の `category_identity_version`、壊れた `identity_columns`、unpickle できない `analysis_context.pkl`（P-0121）。`details` は `BACKEND_INPUT_REJECTED` と同じ形。message は固定の文言で、ローカルのパスを含まない | 409 |
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
@@ -3074,13 +3107,13 @@ lizystudio_active_jobs 0.0
 
 ### 6.2 バックエンドエラーの伝播
 
-バックエンドライブラリのエラー（例: LizyML の `LizyMLError`）は、adapter の 1 つの分類表（`backends/lizyml/error_mapping.py` の `RULES`）で 3 つに分ける（P-0117 D2）。表は code と `context` の形の両方で判定し、最初に合った行を使う。`analysis_context` の行（P-0121）だけは、`user_message` が固定の literal `"Failed to load analysis_context: "` で始まることも見る（`Rule.message_prefix`。`context` が `path` だけの他の raise 箇所と形で区別できないため）。
+バックエンドライブラリのエラー（例: LizyML の `LizyMLError`）は、adapter の 1 つの分類表（`backends/lizyml/error_mapping.py` の `RULES`）で 3 つに分ける（P-0117 D2）。表は code と `context` の形の両方で判定し、最初に合った行を使う。lizyml の文言（`user_message`）は判定に使わない。
 
 | 区分 | 条件（lizyml の code と `context`） | Studio の例外 | API | job |
 |---|---|---|---|---|
-| 入力の誤り | `SERIALIZATION_FAILED` で `surface == "export_code"`（列名）、`column` を持つ（保存できないカテゴリ値）、または `type` と `reason`/`where` を持つ（値）。`DATA_SCHEMA_INVALID` で `column` を持つ | `BackendInputError` | 400 `BACKEND_INPUT_REJECTED` | error code `BACKEND_INPUT_REJECTED` |
-| 成果物の破損 | `DESERIALIZATION_FAILED` で、lizyml 0.21.1 の実際の raise 箇所の形に合うもの: `category_identity_version` を持つ（未知の identity version）、`identity_columns` を持つ（壊れた identity_columns）、`file`・`expected`・`actual` をすべて持つ（pickle の SHA-256 が記録と違う。`persistence/loader.py` `_verify_and_read_pkl`）、`format_version`・`supported` をすべて持つ（読めない format_version。`persistence/loader.py` `load`）、code が `DESERIALIZATION_FAILED`・`context` の key がちょうど `{"path"}`・`user_message` が `"Failed to load analysis_context: "` で始まる（unpickle できない `analysis_context.pkl`、reason `unreadable_analysis_context`。`persistence/loader.py` `load`、P-0121） | `BackendArtifactError` | 409 `MODEL_ARTIFACT_INVALID` | error code `MODEL_ARTIFACT_INVALID` |
-| それ以外 | 上のどれにも合わないもの。未知の code、未知の `context` の形、`context` が `path` だけのもの（無いディレクトリ、無い・parse できない `metadata.json`、無い・unpickle できない `fit_result.pkl` と `refit_model.pkl`。`analysis_context` の行に合うものを除く）や `file` だけのもの（pickle を読む I/O の失敗）、`MODEL_NOT_FIT`、`CONFIG_INVALID` を含む | 元の例外のまま | 500 `BACKEND_ERROR`（`details.type` だけ） | 今までどおり |
+| 入力の誤り | `SERIALIZATION_FAILED` で `surface == "export_code"`（列名）、`column` を持つ（保存できないカテゴリ値。`reason` が `empty_feature_name`・`line_break_in_feature_name`・`equals_sign_at_feature_names_edge` のものは、保存できない列名として列名の変更を案内する、#829）、または `type` と `reason`/`where` を持つ（値）。`DATA_SCHEMA_INVALID` で `column` を持つ | `BackendInputError` | 400 `BACKEND_INPUT_REJECTED` | error code `BACKEND_INPUT_REJECTED` |
+| 成果物の破損 | `DESERIALIZATION_FAILED` で、lizyml 0.24.0 の実際の raise 箇所の形に合うもの: `category_identity_version` を持つ（未知の identity version）、`identity_columns` を持つ（壊れた identity_columns）、`file`・`expected`・`actual` をすべて持つ（pickle の SHA-256 が記録と違う。`persistence/loader.py` `_verify_and_read_pkl`）、`format_version`・`supported` をすべて持つ（読めない format_version。`persistence/loader.py` `load`）、`reason == "unreadable_pickle"` かつ `file == "analysis_context.pkl"`（unpickle できない `analysis_context.pkl`、Studio の reason は `unreadable_analysis_context`。P-0121 (D)、#829） | `BackendArtifactError` | 409 `MODEL_ARTIFACT_INVALID` | error code `MODEL_ARTIFACT_INVALID` |
+| それ以外 | 上のどれにも合わないもの。未知の code、未知の `context` の形、`context` が `path` だけのもの（無いディレクトリ、無い・parse できない `metadata.json`）、無い・unpickle できない `fit_result.pkl` と `refit_model.pkl`、 `file` だけのもの（pickle を読む I/O の失敗）、`MODEL_NOT_FIT`、`CONFIG_INVALID` を含む | 元の例外のまま | 500 `BACKEND_ERROR`（`details.type` だけ） | 今までどおり |
 
 - 保存モデルを読む全経路は、`backend_error_from` か export の `except BackendRefusalError` で、この表の 409 を返す。export（model と report）の分類されない失敗は `BACKEND_ERROR` ではなく、固定の message の 500 `EXPORT_ERROR`（§6.1）になる。入力の誤りの 400 は、この保証の明示の例外で、利用者が読み込ませたデータの値を `error.details.context`（許可した key、200 文字まで）と `error.message`（lizyml の message、上限なし）で返す。
 - 入力の誤りの規則は、`context` に `path` があれば使わない（lizyml の message をそのまま渡すため）。
@@ -3325,6 +3358,7 @@ LizyStudio/
 │   │   ├── training.py        # Fit/Tune スレッドオーケストレーション
 │   │   ├── training_retune.py # Re-tune / Resume 実行 (H-0062)
 │   │   ├── subprocess_runner.py # Fit/Tune サブプロセス実行 (H-0036)
+│   │   ├── _child_entry.py    # 子 process の入口と、server の終了の見張り (P-0126)
 │   │   ├── openmp_detect.py   # OpenMP ランタイム検出 (H-0036)
 │   │   ├── inference.py       # 推論実行 + 永続化
 │   │   └── export.py          # Model/Report/Code Export
@@ -3428,6 +3462,13 @@ Phase B では `{jobs_dir}/{job_id}/model.pkl` に cloudpickle で Tune Job の�
 - **API 経路**: pickle ファイルは HTTP リクエスト経由でアップロード/参照されない。`POST /api/jobs/{id}/retune` と `POST /api/jobs/{id}/resume` は `job_id` をパスから受け取り、`validate_path_within` で `jobs_dir` 内に解決されることを保証してから、その配下の `model.pkl` を `cloudpickle.load()` する。
 - **DoS 観点**: lineage tree / cascade delete の幅は無制限だが、子作成は per-parent 排他ロックで直列化されるため self-DoS のみが現実的なリスク。BLUEPRINT §11.5 と同じく、ローカル前提に基づき rate limiting は導入しない。
 - **エラー情報**: `PARENT_LOCKED` / `PARENT_HAS_ACTIVE_CHILDREN` のレスポンスには他 child の `job_id` を含めるが、シングルユーザー前提のもと意図的な情報露出として扱う。
+
+### 11.7 学習のメモリの予算（P-0118）
+
+- `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`: 0.1 以上 1,000,000 以下の数（GiB）、または `off`。未設定なら 4。bytes は `floor(値 × 2^30)`。
+- ほかの値（空文字、`OFF`、0、負、`nan`、`inf`、範囲の外など）では server を起動しない。
+- `off` は検査をすべて切る。GPU で学習する場合と、メモリの多い環境のための明示の出口である。
+- データ自体、isotonic の較正、process の基礎のメモリは見積もりに入らない。予算内の job が OOM にならない保証ではない。
 
 ---
 

@@ -20,10 +20,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from lizystudio.backends.base import BackendAdapter, ProgressCallback
+from lizystudio.backends.base import (
+    BackendAdapter,
+    ProgressCallback,
+    memory_budget_of,
+)
+from lizystudio.backends.exceptions import CancelledError
 from lizystudio.backends.types import FitSummary, TuningSummary
 from lizystudio.services._job_lifecycle_types import AdmissionRefused, RunToken
 from lizystudio.services._job_sinks import OutcomeSink, ParentCommitSink, emit_effects
+from lizystudio.services._job_warnings import current_collector
 from lizystudio.services._training_core import (
     _fail_escaped_job,
     _join_previous_thread,
@@ -35,6 +41,8 @@ from lizystudio.services._training_core import (
     record_outcome,
     start_worker,
 )
+from lizystudio.services._tune_refusals import tune_section
+from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore
 
 if TYPE_CHECKING:
@@ -75,15 +83,28 @@ def run_retune(
     ``backend.tune`` with a ``re_tune`` override so the Optuna study is
     continued for the requested n_trials. Subsequent trials are saved
     back to the child's own checkpoint via the standard bridge callback.
+
+    P-0125: *dataframe* is compared with the reference the child inherited
+    before the checkpoint is copied and before any trial; the trials train on
+    the parent's data, which the checkpoint holds, and the final Fit on
+    *dataframe*. The copy and the preflight run inside the core, so a failure
+    there also reaches the job from a subprocess child. A Reset and a Delete
+    can run before the copy, so it is made only while the run is still live.
     """
     parent_dir = job_store.job_dir(parent_job.job_id)
     child_dir = job_store.job_dir(child_job.job_id)
-    _copy_checkpoint_to_child(parent_dir, child_dir)
-    _run_pickle_preflight(backend, child_dir)
 
     def execute(
         cb: ProgressCallback,
     ) -> tuple[FitSummary, TuningSummary | None, str]:
+        require_job_data(dataframe, child_job.data_ref, training=True)
+        if not job_store.write_files_if_live(
+            child_job.job_id,
+            sink.token,
+            lambda: _copy_checkpoint_to_child(parent_dir, child_dir),
+        ):
+            raise CancelledError
+        _run_pickle_preflight(backend, child_dir)
         # CRITICAL-1: constrain cloudpickle deserialization to the
         # studio's own jobs directory so a compromised checkpoint file
         # elsewhere on disk cannot trigger arbitrary code execution.
@@ -101,13 +122,17 @@ def run_retune(
         if boundary_threshold is not None:
             re_tune_block["boundary_threshold"] = boundary_threshold
 
-        tune_result: TuningSummary = backend.tune(
-            model,
-            on_progress=cb,
-            re_tune=re_tune_block,
-            checkpoint_dir=child_dir,
-            resume=True,
-        )
+        # P-0118: one warning for the trials this run stopped for memory.
+        with tune_section(
+            current_collector(), cb, budget=memory_budget_of(backend)
+        ) as tune_cb:
+            tune_result: TuningSummary = backend.tune(
+                model,
+                on_progress=tune_cb,
+                re_tune=re_tune_block,
+                checkpoint_dir=child_dir,
+                resume=True,
+            )
 
         _save_tuning_plot(backend, model, child_dir)
 

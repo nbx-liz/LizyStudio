@@ -410,6 +410,8 @@ class _StubWsWithData:
 
     def __init__(self) -> None:
         self.data_ref = _StubWsWithData._DR()
+        # P-0118: the launcher reads the budget; this backend has no guard.
+        self.backend = object()
         self.noted: list[str] = []
         self.completions: list[dict[str, object]] = []
 

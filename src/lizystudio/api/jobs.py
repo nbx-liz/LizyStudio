@@ -11,6 +11,7 @@ import re
 from dataclasses import asdict
 from typing import Any, Literal  # noqa: UP035
 
+import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -56,6 +57,7 @@ from lizystudio.backends.exceptions import (
 from lizystudio.services._job_control_flags import FlagNotPersistedError
 from lizystudio.services._job_lifecycle_types import AdmissionRefused
 from lizystudio.services._job_sinks import emit_effects
+from lizystudio.services.data import require_job_data
 from lizystudio.services.export import export_code_as_zip, export_model, export_report
 from lizystudio.services.jobs import (
     Job,
@@ -359,14 +361,14 @@ def unpause_job(
     """
     reset_gen = job_store.capture_reset_gen()
     job = _get_job_or_404(job_id, job_store)
-    _require_unpausable(job, ws, job_store)
+    dataframe = _require_unpausable(job, ws, job_store)
     try:
         start_tune_async(
             ws=ws,
             job_store=job_store,
             broadcaster=broadcaster,
             config=job.config,
-            dataframe=ws.dataframe,
+            dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
             resume_from_existing_study=True,
@@ -378,8 +380,14 @@ def unpause_job(
     return {"status": "unpause_started", "job_id": job_id}
 
 
-def _require_unpausable(job: Job, ws: WorkspaceState, job_store: JobStore) -> None:
-    """The unpause preconditions checked before admission (400s)."""
+def _require_unpausable(
+    job: Job, ws: WorkspaceState, job_store: JobStore
+) -> pd.DataFrame:
+    """The unpause preconditions checked before admission.
+
+    400s, then 409 ``DATA_MISMATCH`` when the loaded data is not the job's
+    (P-0125). Returns the frame that was compared, for the launch.
+    """
     if job.job_type != "tune":
         raise StudioError(
             "JOB_NOT_PAUSEABLE",
@@ -392,7 +400,8 @@ def _require_unpausable(job: Job, ws: WorkspaceState, job_store: JobStore) -> No
             f"Unpause requires a paused job (status: {job.status})",
             400,
         )
-    if ws.dataframe is None or ws.data_ref is None:
+    dataframe = ws.dataframe
+    if dataframe is None or ws.data_ref is None:
         raise WorkspaceNoDataError()
     # P-0116 D5: the /fit and /tune config gate also applies to a relaunch.
     from lizystudio.api.workspace import require_relaunchable_config
@@ -404,6 +413,8 @@ def _require_unpausable(job: Job, ws: WorkspaceState, job_store: JobStore) -> No
         verify_unpause_study(backend=ws.backend, job_store=job_store, job=job)
     except CheckpointIncompatibleError as exc:
         raise pickle_incompatible_from(job.job_id, exc) from exc
+    require_job_data(dataframe, job.data_ref)
+    return dataframe
 
 
 # --- Result viewing ---

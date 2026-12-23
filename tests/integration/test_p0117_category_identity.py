@@ -28,11 +28,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.backends.types import DataRef
 from lizystudio.server import create_app
 from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import JobStore
 from lizystudio.services.training import run_fit
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admitted_sink
 
 pytestmark = pytest.mark.integration
@@ -88,13 +88,7 @@ def fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str
     job = job_store.create_and_claim_active(
         backend_name="lizyml",
         config=config,
-        data_ref=DataRef(
-            source_type="path",
-            path=str(train_path),
-            filename=train_path.name,
-            fingerprint="decimal-train",
-            shape=train.shape,
-        ),
+        data_ref=ref_of(train, train_path),
         job_type="fit",
     )
     assert job is not None

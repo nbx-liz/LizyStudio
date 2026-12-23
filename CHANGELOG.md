@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
+A job-safety release: a training whose estimated memory is over a budget is stopped before it starts (P-0118), a job is not continued when the loaded data does not match the fingerprint it recorded (P-0125), and a training process ends with its server (P-0126). lizyml moves to 0.24. The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+
+### Upgrade notes
+
+- **Training now has a memory budget, 4 GiB by default (P-0118, #729).** A Fit whose estimated memory is over it answers `422` instead of starting. With Auto Num Leaves on, that is a Max Depth of about 13 or more under the default settings. A Fit whose memory cannot be estimated also answers `422`. A Tune stops only the trials that are over the budget or cannot be estimated. The whole Tune fails before its first trial when the memory of its config cannot be estimated, or when its space or config can use a GPU, because the estimate is for CPU training. Set `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` to another number of GiB (0.1 to 1,000,000), or to `off` for no check. Any other value stops the server from starting.
+- **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be unpaused, re-tuned or resumed: the request is refused with `400 PICKLE_INCOMPATIBLE`, whatever data is loaded, and the job stays as it was. Finish a paused Tune before you upgrade, or start a new one.
+- **A Fit or Tune on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the job again.
+- **Unpause, Re-tune and Resume now need the job's own data (P-0125, #625).** With other data loaded, Re-tune and Resume used to run and mix two datasets, and an Unpause ended the job as `failed`. All three now answer `409 DATA_MISMATCH`, and a paused job stays paused. Load the original file and send the request again; a copy or a new upload of it also works. This does not help against `PICKLE_INCOMPATIBLE` above, which is checked first.
+
+### Added
+
+- **A training whose estimated memory is over the budget is stopped before it starts (P-0118, #729).** LightGBM allocates memory for every configured leaf, so a deep Max Depth could end the process, and the server with it.
+  - `POST /fit` answers `422 VALIDATION_ERROR`; for a Fit over the budget, with the estimate, the budget and the setting to lower. The worker checks again just before training, the Fit after a Tune included; such a job fails with `TRAINING_MEMORY_REFUSED`.
+  - A Tune stops the trials whose estimate is over the budget or cannot be made, and goes on with the others. Each run that stopped trials adds one warning with their number to the job, in place of one per trial, so a Tune that was paused and unpaused can show two. When a Tune fails because a round completed no trial, and at least one trial of that round was stopped for memory in this run, the `TUNING_FAILED` message says how many. A trial may use a little less than the whole budget (5/6 with 5 folds), so that the final Fit of the same parameters fits too.
+  - The estimate leaves out the data itself, isotonic calibration and the process's own memory.
+
+### Changed
+
+- The data fingerprint covers the column names as well as the rows, and starts with `n1:` (P-0125, #625). Saved jobs keep theirs and can still be compared, but for them data that differs only in its column names, or in numbers that have the same bits (`1.0` and `4607182418800017408`), is not noticed.
+- An unreadable `analysis_context.pkl` is recognised by the file name and reason lizyml 0.24 reports, not by the wording of its message. The answer is unchanged: 409 `MODEL_ARTIFACT_INVALID` with reason `unreadable_analysis_context` (P-0121, #829).
+- A Fit or Tune refused because of such a column name fails with `BACKEND_INPUT_REJECTED` and advice to rename the column (#829).
+
+### Fixed
+
+- Unpause, Re-tune and Resume no longer run when the loaded data does not match the job's fingerprint (P-0125, #625). Under Changed is what the fingerprint of an older job cannot notice.
+  - An unpause with other data ended a paused Tune as `failed`, and it could not be unpaused again. It is now refused with `409 DATA_MISMATCH`, and the job stays paused.
+  - Every Fit and Tune checks its data once more just before training. A training that runs in its own process reads the file again. When the file was overwritten after it was loaded and the data now read from it does not match, the job fails with `DATA_MISMATCH` instead of training on it. A training inside the server uses the data that was loaded.
+  - The three buttons show the server's message, which names the file to load, instead of only the HTTP status.
+- A training process no longer outlives its server (P-0126, #621). When the server stopped, was killed or crashed during a job that ran in its own process, the training went on to its end, took CPU and memory from the next job, and wrote a model into the directory of a job already marked `failed`. It now ends with the server. The job's status after a restart is unchanged.
+- Cancelling the selected job reports its end once. It ran the end-of-job handling twice, which sent two background notifications while the tab was not focused (#616).
+
 ## [0.10.0] - 2026-12-22
 
 A config-consistency release: a successful `PUT /config`, `PATCH /config` or `POST /config/upload` answers with the stored config view (P-0124), and the Tune tab's Re-tune setting reaches the Tune job (P-0122). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.21.1,<0.22.0`.

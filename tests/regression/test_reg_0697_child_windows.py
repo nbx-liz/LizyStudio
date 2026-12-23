@@ -8,7 +8,7 @@ Acceptance items pinned here (P-0119 Acceptance Criteria):
 - Race A and Race B, subprocess halves;
 - 窓4: a killed child, cancel before the reconcile and inside it.
 
-Each test launches a real ``python -m lizystudio.services.subprocess_runner``
+Each test launches a real ``python -m lizystudio.services._child_entry``
 child on a 60-row CSV with the real lizyml backend. The child is held with
 the test-only file barrier (``services/_child_barrier.py``), the parent with
 event gates; every wait is bounded by a timeout.
@@ -27,7 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.api import workspace as ws_api
-from lizystudio.services import subprocess_runner, training
+from lizystudio.services import _child_entry, subprocess_runner, training
 from lizystudio.services._child_barrier import ENV_VAR
 from tests.regression.p0119_harness import (
     CHILD_WAIT,
@@ -110,7 +110,7 @@ class ChildEnv:
 
         def popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
             proc = original(*args, **kwargs)
-            if "lizystudio.services.subprocess_runner" in str(args[0]):
+            if _child_entry.MODULE in args[0]:
                 self.children.append(proc)
             return proc
 

@@ -19,6 +19,7 @@ import traceback
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from lizystudio.api.errors import DataMismatchError
 from lizystudio.backends.base import ProgressCallback
 from lizystudio.backends.exceptions import (
     BackendRefusalError,
@@ -57,6 +58,8 @@ def execute_outcome(
         )
     except BackendRefusalError as exc:
         return refusal_outcome(job, exc)
+    except DataMismatchError as exc:
+        return _refused(job, exc, code=exc.code, text=f"{exc.code}: {exc.message}")
     except Exception as exc:  # noqa: BLE001 — mapped to a failed outcome
         return failure_outcome(exc)
     job.fit_result = fit_result
@@ -107,8 +110,11 @@ def refusal_outcome(job: Job, exc: BackendRefusalError) -> Outcome:
     traceback goes to the job's logger, which ``_capture_job_logs`` persists
     into ``execution.log`` in both worker modes.
     """
-    text = refusal_error_text(exc)
+    return _refused(job, exc, code=exc.code, text=refusal_error_text(exc))
+
+
+def _refused(job: Job, exc: Exception, *, code: str, text: str) -> Outcome:
     logging.getLogger(f"lizystudio.training.{job.job_id}").error(
         "Job failed: %s", text, exc_info=exc
     )
-    return Outcome(status="failed", error=text, code=exc.code, message=text)
+    return Outcome(status="failed", error=text, code=code, message=text)

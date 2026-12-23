@@ -5631,6 +5631,7 @@ develop `77f8eda`、lizyml 0.21.1（`uv.lock:593`）での観察。再現は Pyt
 - 2026-11-26 **Accepted — (A)**（owner）。判別は code `DESERIALIZATION_FAILED` + `context` の key がちょうど `{"path"}` + `user_message` の固定の前方一致で、`analysis_context` の unpickle の失敗だけを 409 にする。(B) は採らない。上流 LizyML に構造の判別子を依頼する Issue（(D)）を実装と同時に起こす。Codex critique: 3 round（`lizystudio-p0121-critique-20261126`）+ 1 round の delta check（`lizystudio-p0121-delta-20261126`）で APPROVE。
 - 2026-11-27 実装: `error_mapping.py` の `Rule.message_prefix` と `unreadable_analysis_context` の行、`ExportError` の固定文言（`api/jobs.py` の export handler）、BLUEPRINT §6.1 / §6.2、`docs/api.md`、CHANGELOG、`tests/integration/test_p0121_unreadable_analysis_context.py` と `tests/test_p0117_error_mapping.py`。上流 LizyML への構造の判別子の Issue（(D)）は nbx-liz/LizyML#435 として起票済み。lizyml の対応版が出たら、本行を `context` の判別に置き換える（その lizyml の bump の PR で行う）。
 - **2026-11-27 shipped in 0.9.0**: PR #784（develop `4d5296a`）。v0.9.0 で release。Issue #777 は close 済み。
+- 2026-12-22 **(D) を適用**（#829、lizyml 0.24 への追従の PR）: lizyml 0.24.0 は、unpickle できない pickle の `context` に `file` と `reason = "unreadable_pickle"` を付ける。そのため、上の Decision のとおり、本行の判別を `reason == "unreadable_pickle"` かつ `file == "analysis_context.pkl"` に置き換え、`Rule.message_prefix` を消した。古い形（key が `{"path"}` だけ + 前方一致）は、対応する版の範囲（`>=0.24.0,<0.25.0`）では出ないので残さない。API の答え（12 case の 409、reason `unreadable_analysis_context`、空の `context`）と (A) の範囲は変わらない。`fit_result.pkl` と `refit_model.pkl` の unpickle の失敗は、今も分類しない（(B) は採らない）。
 
 
 ### P-0122: Tune タブの Re-tune 設定（`tuning.re_tune`）を保存して Tune job に届ける（Change Gate: workspace の tuning のデータの流れ、Issue #734）
@@ -5924,3 +5925,322 @@ guard を変えないので、skip / select などの条件は足さない。`Fi
   - **1 つの PR:** 本案と #734 の最小の変更（`e527b65` / `0470900`、preset の読み込みと undo / redo の `tuning: null`）は 1 つの PR で入れ、squash merge する。release の tag は、develop から main への release merge からだけ切る。縮めた P-0122 の Decision を、本案の Decision と同じ時に記録する。
   - **#783 が先:** #783（`c6320a1`）を先に merge する。本案の実装はその上に rebase する（同じ遅れて走る検証、`handleImport`、funnel の hold を触るため）。#783 は PR #801 で develop `ec71b15` に merge 済み。
 - **Implementation（2026-11-29）:** PR #803（`8d0c360`、2026-11-29 merge、0.10.0 で release）で、P-0122 と 1 つの PR として実装した。develop `ba2cf1d`（#783 の `ec71b15` を含む）の上で行った。上の決定は変えない。
+
+
+### P-0118: 学習のメモリの見積もりが予算を超える Fit と、Tune の試行を、学習の前に止める（Change Gate: 任意の capability Protocol・API が受け付ける設定、Issue #729）
+
+- **Date:** 2026-12-22 起票、同日採択。2026-11-20 の草案（未採択、2 回の critique のあと上流待ち）を、lizyml 0.24 の公開 API を前提に書き直した。
+- **Issue:** #729
+- **Related:** `backends/base.py`、`backends/lizyml/lifecycle_mixin.py`（`fit` / `tune`）、`services/training.py`、`services/training_retune.py`、`api/workspace.py`（`/fit`）、P-0117 D4、P-0121、nbx-liz/LizyML#423（H-0150）
+
+Gate-category: state-machine
+
+状態の種類と、遷移を行う primitive（P-0119）は変えない。変わるのは遷移の条件である。予算を超える Fit は `pending` の行を作る前に拒否され、予算を超える自動 Fit は `running` の job を `failed` にする（P-0117 D3 と同じ分類）。unpause、retune、resume の受け付けの条件は変えない。
+
+#### Motivation
+
+LightGBM のメモリは、設定された葉の数、round 数、class 数、同時に保持する booster の数に比例して増える。`auto_num_leaves` が true（Studio の既定）のとき、葉の数は `max_depth` から導かれ、最大 131072 になる。
+
+lizyml 0.24 の `Model.estimate_memory()` による、既定の Fit の設定の見積もり（二値分類、300 行、5 列）:
+
+| Max Depth | 葉の数 | 見積もり |
+|---|---|---|
+| 13 | 8192 | 5.68 GiB |
+| 16 | 65536 | 45.42 GiB |
+| 17、30、-1 | 131072 | 90.84 GiB |
+
+いま Studio は、これらをどれも受け付ける。#729 では、深さ 17 以上の Fit が 11.8 GB に達して SIGKILL された。thread mode では server の process ごと落ちうる。
+
+#### Purpose
+
+予算を超える学習を、LightGBM がメモリを確保する前に、原因の項目を名指しした理由つきで止める。根本の原因（LightGBM が設定された葉の数だけ確保すること）は Studio では直せないので、これは結果を止める対策である。
+
+#### 決まっていること（owner、2026-11-20）
+
+- 基準は葉の数ではなく、lizyml の見積もりが予算を超えるかどうかとする。
+- 予算の既定は 4 GiB で、環境変数で変えられる。
+- lizyml の見積もりの入力を Studio で組み立て直さない。公開 API を呼ぶ。
+- 見積もりは任意の capability Protocol とし、`BackendCore` には足さない。
+
+#### 測って分かったこと（lizyml 0.24.0、Studio の既定の設定）
+
+| task | class | 行 × 列 | Fit | Tune の探索範囲の最大 | Tune の見積もりの時間 |
+|---|---|---|---|---|---|
+| binary | 2 | 2,000 × 20 | 0.03 GiB | 0.46 GiB | 0.03 秒 |
+| binary | 2 | 100,000 × 200 | 0.07 GiB | 1.16 GiB | 10.7 秒 |
+| regression | — | 2,000 × 20 | 0.03 GiB | 0.46 GiB | 0.03 秒 |
+| multiclass | 4 | 2,000 × 20 | 0.09 GiB | 1.60 GiB | 0.04 秒 |
+| multiclass | 10 | 2,000 × 20 | 0.22 GiB | 3.89 GiB | 0.04 秒 |
+| multiclass | 30 | 3,000 × 20 | 0.65 GiB | 11.52 GiB | 0.05 秒 |
+
+1. **既定の Tune の見積もりは、上の 6 行すべてで `incomplete` だった。** 未解決の次元はどれも `min_data_in_bin_ratio` だけである。lizyml の `memory_role` がこの名前を知らないためで、似た `min_data_in_leaf_ratio` は登録されている。漏れかどうかは上流に確かめる。`incomplete` を拒否すると、既定の Tune をすべて拒否する。
+2. **30 class の既定の Tune には、11.52 GiB の候補点がある。** 予算を超える候補が 1 つでもあれば拒否する方針なら、この Tune は始められない。sampler がその点を選ぶことは示さない。
+3. **`Model.tune(memory_budget_bytes=)` は、予算を超える試行だけを学習の前に止める。** lizyml を直接呼んだ確認では、4 fold、深さ 3〜9 で、深さ 6 の Fit の見積もりを予算とみなし、その 4/5 を `memory_budget_bytes` に渡した。6 試行のうち、深さ 8 の試行だけが FAIL になった。`lightgbm.train` に渡った葉の数は 8、16、32 だけだった。全試行が超えると `TUNING_FAILED` になり、context の `memory_refused_this_call` に件数が入る。
+4. **自動 Fit は試行より booster が 1 つ多い**（5 fold なら 6 と 5）。試行が予算内でも、その best params の自動 Fit は予算を超えうる。
+5. **fold の数は公開 API から取れる。** `Model.estimate_memory().n_boosters` は外側の fold の数 + 1 である（4 fold で 5、`group_kfold` の 3 fold で 4、checkpoint と同じ形で保存して読み直した model でも 5）。同じ設定の Tune の見積もりは、4 fold で 4、3 fold で 3 だった。
+6. **GPU に届きうる round は、予算つきでは書き込みの前に拒否される**（reason は `memory_budget_device_not_cpu`）。`device_type: cpu` を明示した場合は動く。
+
+#### 設計
+
+##### 1. 予算
+
+- 環境変数 `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`。0.1 以上 1,000,000 以下の数、または `off` を受け付ける。未設定なら 4 とする。bytes は `floor(値 × 2^30)` で、この範囲なら lizyml の上限（2^63 - 1）を超えず、fold の数で絞っても 1 byte 以上になる。
+- ほかの値では server を起動しない。値は起動時に 1 度だけ読む。subprocess の子は、親が決めた bytes を起動の引数で受け取り、環境変数を読み直さない。
+- `off` は検査をすべて切る。GPU で学習する人と、メモリの多い環境のための明示の出口である。
+- 任意の capability Protocol `BackendMemoryGuard` を足す。adapter に予算を渡す入口と、`estimate_fit_memory(config, dataframe)` を持つ。持たない backend は今までどおり動く。
+- `BackendAdapter.tune` と `fit` の signature は変えない。adapter が渡された予算を使う。
+
+##### 2. Fit: job を作る前に拒否する
+
+- `POST /fit` は、既存の検証のあと、`create_and_reserve` の前に見積もる。予算を超えたら（等しい場合は通す）422 `VALIDATION_ERROR` で、`path` は次に直す候補を指す。
+  - `cause == "derived"`: `model.params.max_depth`（message は Max Depth を名指しする）
+  - `cause == "explicit"`: `model.params.num_leaves`
+  - `cause == "default"`: `model.params.n_estimators`
+- message は見積もりと予算を GiB で述べ、環境変数の名前を示す。
+- **この確認は早く知らせるためのもので、保証は設計 4 が持つ。** 見積もりの途中で config やデータが変わった場合、reset された場合の扱いは今の検証と同じで、新しい排他は足さない。すり抜けた Fit は、学習の直前に設計 4 が止める。
+- `body.config` は、今と同じく検証を通った時点で workspace に入る。予算で拒否されても残る。利用者はその設定を直して再実行できる。
+- `PUT /config` では見積もらない。編集の途中の設定を保存できるようにするためである（P-0108 の探索範囲の検査と同じ）。
+- 見積もりが例外になった場合も、理由つきの error で拒否し、job は作らない。
+
+##### 3. Tune: 予算を超える試行だけを止める
+
+- adapter の `tune` は、lizyml の `Model.tune` を呼ぶたびに `memory_budget_bytes = floor(予算 × n ÷ (n + 1))` を渡す。`n` は `Model.estimate_memory().n_boosters - 1` とする（Studio で config から数えない）。この見積もりが失敗したら、予算なしで続けず、job を理由つきで `failed` にする。
+- 見積もりは「histogram の分 H + booster の数 × 木の分 T」である。試行の `H + nT` が絞った値以下なら、同じデータと設定の Fit の `H + (n + 1)T` は予算以下になる。試行の booster の数が `n` であることは lizyml の約束で（`estimate_tune_memory` の docstring と、測定 5）、contract test で守る。崩れても、設計 4 が予算を超える Fit を止める。代わりに、試行の上限は予算より低くなる（5 fold なら 4 GiB の 5/6 で 3.33 GiB）。
+- 経路ごとの扱い:
+
+| 経路 | lizyml の呼び出し | 予算 |
+|---|---|---|
+| `/tune` の 1 round 目と 2 round 目以降 | `Model.tune`（2 round 目以降は `resume=True`） | 毎回渡す |
+| retune、resume（子の job） | checkpoint を読み、`resume=True` で 1 round | 渡す |
+| unpause（study がまだない、途中の round、残りの round） | `resume=True`。`optuna.db` がなければ 1 round 目から | 毎回渡す |
+| unpause（全 round が終わっている） | `restore_tuning`。試行は走らない | 試行がないので渡さない。自動 Fit は設計 4 が確かめる |
+
+- 途中で広がった範囲と、study に記録された範囲の試行も、同じ仕組みで止まる。開始前に新しい見積もりはしない。今ある開始前の検査（checkpoint の版、unpause の系譜、`require_relaunchable_config`）と、途中の round に記録された試行数と拡張の設定は変えない。
+- **飛ばした試行の知らせ:** lizyml は止めた試行を INFO の event（`event='tune.trial.memory_refused'`、理由は `over_budget` / `assessment_failed` / `device_not_cpu`）で出す。P-0117 D4 の収集に、この event を logger 名と template の完全一致で足す。Tune の区間が終わるとき（完了、失敗、一時停止のどれでも）、その区間の件数を理由ごとに job の警告 1 件にまとめる。unpause の後は新しい区間として数え直す。普通の FAIL と、前の区間の試行は数えない。thread と subprocess の両方で、この logger の INFO を有効にする。
+- **完了した試行がない round:** adapter は `TUNING_FAILED` の context の `memory_refused_this_call` が 1 以上なら、「N 試行のうち M 件をメモリの予算のために止めた」と、予算、下げるべき項目（Max Depth、Num Leaves、n_estimators）を message に入れる。ほかの理由の FAIL が混ざる場合は、最初の試行の error も今と同じく残す。
+
+##### 4. 学習の直前の確認
+
+adapter の `fit` は、学習に使う model と `params` で同じ見積もりを確かめる。超えていれば、また見積もり自体が失敗すれば、学習の前に理由つきの例外を上げる。実際に学習するデータを読み込んだあとの確認なので、子の process が読み直したデータでも効く。job は既存の経路で `failed` になり、slot は解放される。自動 Fit は元の config に best params を重ねて model を作り直すので（`_training_core.py` の `_prepare_autofit_config`）、設計 3 だけでは保証できない。違う予算で走った study を restore した場合も、ここで止まる。
+
+このとき Tune の結果は job に残らない。今の自動 Fit の失敗と同じである。checkpoint は残る。
+
+##### 5. GPU と、覆えない範囲
+
+- **GPU:** 見積もりは CPU のものである。GPU に届きうる Tune の round は、試行を走らせる場合、予算を切らない限り最初の試行の前に `failed` になる。message は、GPU では予算を確かめられないことと、`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB=off` で検査を切れることを示す。予算なしの自動の再実行はしない。CPU と GPU を混ぜた探索範囲で、CPU の重い試行を通してしまうためである。GPU の Fit には CPU の見積もりをそのまま当てる。Studio の画面に `device_type` の項目はなく、`model.params` などに直接書いた場合だけが該当する。
+- **見積もりに入らない分:** データ自体、isotonic の較正、process の基礎のメモリ。予算内の job が OOM にならない保証ではない。
+
+#### Alternatives
+
+- **探索範囲の最大で Tune の job ごと拒否する（退けた）:** 開始前に分かる。しかし、予算を超える候補が 1 つでもあれば拒否するので、30 class の既定の Tune を始められない。`incomplete` の扱いを別に決める必要があり、2 round 目以降は round ごとに見積もり直さないと覆えない。
+- **葉の数の上限:** 深さ 13 は 16384 葉の上限の内側だが、6.1 GB を使った。owner が退けた。
+- **画面だけで Max Depth を制限する:** API を直接呼ぶ利用者と、保存済みの設定を止めない。
+- **空きメモリから予算を自動で決める:** 同じ job が時によって通ったり拒否されたりする。
+
+#### Compatibility
+
+- **API:** 応答の形は変わらない。見積もりが予算を超える Fit は 422 になる（意図した変化）。
+- **Tune:** 予算を超える試行は FAIL になる。FAIL の試行は今もありうる状態である。`device_type` に GPU を書いた Tune は、`off` を指定しない限り失敗するようになる。
+- **Protocol:** 任意の capability の追加だけで、既存の backend は変更なしで動く。
+- **保存形式:** 変更なし。予算は study にも job にも保存しない。
+
+Firing rate: unmeasurable before implementation (182 of the 189 local stored jobs no longer have their data file, and the estimate needs the data for feature bins and class counts, so no replay covers the population; measurable when the server log records every decision at the four points below, passes included)
+
+発火を数える判定点は 4 つで、分母はそれぞれの判定の回数である: (a) `/fit` の要求、(b) worker の Fit（自動 Fit を含む）、(c) Tune の round の受け付け、(d) 試行。どれも「予算超え」と「確かめられない」を分けて数える。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 1. backend が capability を持つ（`LIZYSTUDIO_BACKEND` で選ぶ） | yes | not measured: the capability is new; the one shipped backend (lizyml) will declare it | V, W: deferred: no backend declares it before this change; acceptance item 8 | 学習の開始。`safe`: 読み込めない backend では server が起動しない。capability のない backend には、今も検査がなく、失う保護はない |
+| 2. 予算が有効（`off` でない正しい値） | yes | not measured: the variable does not exist before this change, so every machine takes the default | V, W: deferred: the variable is new; acceptance item 8 | 学習の開始。`safe`: 読めない値、形式の誤り、範囲の外では server が起動しない。未設定は誤りではなく、既定の 4 GiB で検査する |
+| 3. (a)(b) Fit の見積もりが取れる | no | measured separately: 6/6 of the stored Fit jobs whose data still exists, by the public estimate on 0.24.0 | — | — |
+| 4. (a)(b) Fit の見積もりが予算を超える | no | measured separately: 0/6 of the same jobs (largest 0.022 GiB) | — | — |
+| 5. (c) round が試行を走らせる | no | not measured: the replay did not read round plans | — | — |
+| 6. (c) round が CPU だけに届く | no | not measured: the replay did not judge the device | — | — |
+| 7. (d) 試行の見積もりが取れ、絞った予算を超える | no | not measured: the one stored Tune job with data gives an `incomplete` candidate maximum (0.384 GiB), which bounds nothing | — | — |
+
+データや study が読めない、壊れている場合は、今と同じく job が始まる前か学習の前に失敗する。見積もれない場合と、GPU に届きうる round は、学習を通さずに拒否する。手元の job は小さなデータの E2E が中心である。発火しうる入力があることは、上の 2 つの表の値で示した。
+
+#### Acceptance Criteria
+
+1. [ ] **Fit の拒否:** `auto_num_leaves` on で、深さ `-1`、13、16、17、30 はすべて 422 になる。`path` は `model.params.max_depth`、message は Max Depth、見積もり、予算、環境変数の名前を含む。job の行は作られず、slot は取られず、`lightgbm.train` は呼ばれない。`auto_num_leaves` off で葉の数が既定なら、同じ深さを受け付ける。予算を `off` にすると、拒否した設定をそのまま受け付ける。大きな `num_leaves` を明示すると `model.params.num_leaves`、既定の葉の数で round 数だけが大きいと `model.params.n_estimators` を指す。
+2. [ ] **境界:** 予算と等しい見積もりは受け付け、1 byte 超えると拒否する。Fit と試行の両方で確かめる。
+3. [ ] **見積もれない場合:** `/fit` では理由つきで拒否し、job を作らない。worker の Fit と、Tune の fold の数を取る見積もりでは、job が理由つきで `failed` になり、slot が解放される。どれも学習は 0 回である。
+4. [ ] **すり抜けた Fit:** `/fit` の確認の後にデータを重いものに差し替えても、worker が学習の前に止める。同じ設定の `PUT /config` は保存でき、見積もりは呼ばれない。
+5. [ ] **Tune:** 試行の点を固定し、重い試行だけが学習されず、軽い試行は学習される。job は完了し、警告が止めた件数と一致する。理由の違う 2 件、2 つの round、一時停止と unpause をまたぐ場合を含め、普通の FAIL と前の区間の試行は数えない。thread と subprocess の両方で確かめる。
+6. [ ] **完了した試行がない場合:** 全試行を止めたときは、学習は 0 回で、job は `TUNING_FAILED` で `failed` になり、message の件数が実際の FAIL の数と一致する。ほかの理由の FAIL が混ざるときは、件数を分けて述べる。
+7. [ ] **経路ごとの予算:** 設計 3 の表の各行で、`Model.tune` の呼び出しの回数が今と同じで、渡る値が `floor(予算 × n ÷ (n + 1))` と一致する。`n_splits` を持つ分割と、持たない `blocked_group_kfold` の両方で確かめる。restore では `Model.tune` が呼ばれない。
+8. [ ] **予算の設定:** 未設定、正しい値、`off`、境界の値を、bytes で確かめる。文字、0、負、小さすぎる値、大きすぎる値、`nan`、`inf` では起動しない。子の process が同じ bytes を使う。V と W のそれぞれで、起動した server と子の両方が使った値を 1 度記録する。
+9. [ ] **自動 Fit と worker 側の Fit:** 最後の config が予算を超える場合、学習の前に `failed` になり、slot が解放される。`/tune`、retune の子、試行を走らせる unpause、restore した unpause（違う予算で走った study）、直接の Fit を、thread と subprocess のそれぞれで確かめる。
+10. [ ] **既定の設定:** binary、regression、4 class、30 class の既定の Tune が、予算つきの worker で少なくとも 1 試行を学習する。要求の中で探索範囲の見積もりは呼ばれない。retune、resume、unpause の今の検査は変わらない。
+11. [ ] **capability のない backend** は、今までどおり Fit と Tune を実行できる。
+12. [ ] **device:** GPU を固定した Tune と、CPU と GPU を混ぜた Tune は、GPU では予算を確かめられないことと `off` を述べて失敗する。試行は 0 件、予算なしの呼び出しは 0 回である。`device_type: cpu` では重い試行だけが止まる。`off` では予算を渡さない。
+
+#### 上流への依頼
+
+nbx-liz/LizyML#475（`memory_role` に `min_data_in_bin_ratio` を足す）。この Proposal は、その修正を待たない。
+
+#### Decision
+
+- 2026-12-22 **Accepted**（owner、[#729 comment 7936610515](https://github.com/nbx-liz/LizyStudio/issues/729#issuecomment-7936610515)）。Codex critique: 2 round（`ls-p0118-critique-0-24-20261222T033820Z-01ac57d9`）、どちらも CHANGES_REQUESTED。採択した版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+  - **Tune は job ごと拒否せず、予算を超える試行だけを止める。** 全試行が重すぎる場合に job が始まってから失敗すること、試行の上限が自動 Fit のために予算より低くなることを受け入れる。
+  - これは 2026-11-20 の決定のうち、Tune の job ごとの拒否、retune / resume / unpause の開始前の見積もり、unpause での記録済みの範囲の確認を置き換える。
+- **Implementation（2026-12-22）:** PR #838（`3596cbe`、2026-12-22 merge、0.11.0 で release）で実装した。worker が学習を止めた job の code は `TRAINING_MEMORY_REFUSED`。止めた試行は、件数の警告 1 件にまとめ、試行ごとの `trial.failed` は job の log だけに残す。GPU に届きうる Tune を拒否したとき、study と試行は書かれないが、lizyml が空の `optuna.db` を先に作る（測定 6 の「書き込みの前」は study と試行についていう）。受け入れ条件 8 の記録は、V では 2026-12-22 に取った（Issue #729）。W ではまだ取っていない。上の決定は変えない。
+
+### P-0125: job が記録したデータと違うデータでの unpause・retune・resume を、始める前に拒否する（Change Gate: API の拒否・job とデータの不変条件、Issue #625）
+
+- 2026-12-22 起票、同日 Accepted。
+- **Related:** P-0116 D4 / P-0117 D3（続けられない study の開始前の拒否）、P-0119（job の遷移）、P-0118（学習の直前の確認）
+
+Gate-category: state-machine, shared-state-invariant
+
+#### Motivation
+
+再現（develop `8a978eb`、lizyml 0.24.0、[#625 comment 7936273482](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936273482)）:
+
+| 操作の前に読み込んだデータ | `POST /unpause` | `POST /retune` |
+|---|---|---|
+| 同じファイル | 200、`completed` | 未測定 |
+| 値が違う、列は同じ | 200 のあと job が `failed`。二度と unpause できない | 200、`completed`。試行は親のデータ（checkpoint の中）、最後の Fit は今のデータで学習する |
+| 値は同じ、列名が違う | 200 のあと job が `failed` | 未測定 |
+
+retune は error なしで、1 つの job に別々のデータの結果を混ぜる。thread mode で、200 行の親に 1000 行のファイルを読み込んだとき、`lightgbm.train` に渡った行数は、試行で 137〜140、最後の Fit で 688〜860 だった。subprocess mode と resume は測っていないが、同じ `run_retune` を通る。
+
+#### Purpose
+
+job は、自分の `data_ref` が指すデータだけで学習する。違うデータなら、job を作る前、または paused のまま拒否する。
+
+#### 設計
+
+1. **fingerprint に列名を含める。** 今の `make_data_ref` は値だけを hash するので、列名が違っても同じ値になる（測定済み）。新しい形式は `n1:` に 16 桁の hash を続けたもので、列名の並びと値から作る。列名は JSON の配列として符号化し、`["a,b", "c"]` と `["a", "b,c"]` を区別する。dtype の名前は含めない。
+2. **照合の関数を 1 つにする。** `matches_data_ref(dataframe, ref)` は、`ref.fingerprint` が `n1:` で始まれば新しい方法で、そうでなければ今の式（値と index）で dataframe の fingerprint を計算し直し、`shape` とともに比べる。だから、保存済みの job も照合できる。`DataRef` の項目は変えない。
+3. **API での拒否:** unpause・retune・resume は、今の検査（status、checkpoint と study の互換性、config）がすべて通ったあと、workspace の dataframe と、job（retune と resume では親）の `data_ref` を照合する。違えば 409 `DATA_MISMATCH` を返す。
+   - 位置は、unpause では admission の前、retune と resume では親の lock を取る前である。状態、印、checkpoint、study、lock、子の job、slot のどれにも触らない。paused の job は paused のまま残る。
+   - 今の検査で拒否される job（0.21 の checkpoint など）は、今と同じ error になる。
+   - message は、元のファイル名と行数・列数を示し、それを読み込み直すよう案内する。
+   - データが読み込まれていない場合の動作は変えない（unpause は 400、retune と resume は子の job が `failed`）。
+4. **画面:** Unpause・Re-tune・Resume の 3 つのボタンは、今は失敗の通知に HTTP status しか出さない。既存の `errors.ts` の取り出しを使い、server の message を出す。
+5. **worker での確認:** 上の検査のあとでデータが差し替わる場合と、subprocess の子が読み直したファイルの中身が変わっている場合がある。そこで worker は、実際に使う dataframe を job の `data_ref` と照合する。Fit、Tune、retune、resume、unpause のすべてで、thread と subprocess の両方で行う。
+   - 位置は、最初の学習の前である。retune と resume では、最後の Fit に渡す dataframe を、子の job が親から受け継いだ `data_ref` と比べる。checkpoint を複写する前、試行の前に確かめる。最後の Fit の直前では、試行が先に走ってしまう。
+   - 違えば学習せず、普通の失敗と同じ経路で、理由つきで job を `failed` にする。
+   - Fit と Tune も対象にするのは、読み込んだあとにファイルが上書きされると、記録と違うデータで学習するためである。
+6. **費用:** 今の fingerprint の計算は、10 万行 × 200 列で 0.09 秒、100 万行 × 50 列で 0.2 秒だった（どちらも文字列の列を 1 つ足して測った）。
+
+#### 覆えない範囲
+
+- `n1:` のない job と、それを親にした子では、列名だけが違うデータを見分けられない。再現した unpause（study の途中で止めた job）では lizyml が拒否し、今と同じく job が `failed` になった。study が始まる前に止めた job の unpause、retune、resume では、学習が進む。
+- 同じく `n1:` のない job とその子では、値が違っても bit が同じ数値や日時の列（例: `0.0, 1.0` と `0, 4607182418800017408`）を見分けられない。記録に行の hash と `shape` しかないためである（owner、2026-12-23、[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）。
+- unpause の検査を通ったあと、読み込み直さずにファイルが上書きされていた場合、subprocess mode では job は worker の確認で `failed` になる。学習はしない。
+- 値が同じで dtype だけが違うデータは、見分けないことがある（文字列と category で同じ値になった）。
+- 過去の checkpoint が、記録と違うデータで作られていた場合は分からない。
+- pandas の版が変わると、同じファイルでも読み方や hash が変わり、拒否する可能性がある。
+
+#### Firing rate
+
+対象外とする。この照合は、違うデータでの実行を止める fail-closed の検査で、仕事を省く条件ではない（P-0119 の遷移の検査と同じ扱い）。`data_ref` が読めない job は、今と同じく照合の前に読み込みで失敗する。
+
+#### Alternatives
+
+- **元のファイルを自動で読み込み直す:** ファイルが消えた場合、中身が変わった場合、upload の一時ファイルの場合の扱いが別に要る。owner が退けた（2026-12-22）。
+- **`DataRef` に列名の hash の項目を足す:** 古い版の Studio は知らない項目のある `meta.json` を読めず、戻したときに job が開けなくなる。
+- **lizyml の拒否に任せる:** unpause では job が `failed` になる。retune は拒否されない。
+- **ファイルの path で比べる:** 同じ path で中身が変わった場合を見逃し、同じデータの upload し直しを拒否する。
+
+#### Compatibility
+
+- `BackendAdapter` Protocol、共通型の項目、OpenAPI の型、`format_version`: 変更なし。`fingerprint` の文字列だけが `n1:` つきになる。対象は、新しい job、データの読み込みの答え、推論の記録である。
+- 古い版の Studio に戻しても、job は読める（今の読み手は fingerprint の中身を解釈しない）。
+- 新しい拒否は 409 `DATA_MISMATCH` である。今まで通っていた、違うデータでの retune と resume は拒否になる。
+
+#### Acceptance Criteria
+
+1. [ ] **unpause の拒否:** 値、列名、行数が違うデータのそれぞれで、409 `DATA_MISMATCH` になり、message に元のファイル名、行数・列数、読み込み直しの案内がある。admission と launcher は 0 回呼ばれ、status、印、`outcome.json`、checkpoint、study は変わらず、slot は job が持ち続ける。元のファイルを読み込み直すと `completed` まで進む。
+2. [ ] **retune と resume の拒否:** 同じ 3 種類で同じ 409 と message になる。親の lock、子の job の作成、slot の取得、launcher は、どれも 0 回である。元のファイルを読み込み直すと `completed` まで進む。
+3. [ ] **同じデータ:** 別名の複写を path で読み込む場合と、upload し直す場合の両方で、CSV と parquet のどちらでも、unpause・retune・resume が `completed` まで進む。学習の直前の照合が正しいデータを通すことを、Fit、Tune、retune、resume、unpause の thread と subprocess の両方で確かめる。
+4. [ ] **保存済みの job:** `n1:` のない 0.24 の job は、3 つの経路のどれでも、元のデータなら `completed` まで進み、値が違えば 409 になる。0.21 の fixture は、独立に読み込んだ元のデータと違うデータの両方について、照合の関数では一致と不一致になり、API ではどちらも今と同じ 400 `PICKLE_INCOMPATIBLE` になる。
+5. [ ] **worker の確認:** 次のそれぞれで、学習は 0 回になる。回数は、学習が走るはずの process の中で数える。読み直した job は照合の理由つきで `failed` で、slot が解放される。retune と resume では、試行も checkpoint の複写も 0 回で、親の lock も解放される。
+   - thread の Fit、Tune、unpause: 違う dataframe を渡す。
+   - thread の retune、resume: API の検査のあとで workspace のデータを差し替える。
+   - subprocess の 5 経路: 読み込んだあと、子が読む前にファイルを上書きする。
+6. [ ] **fingerprint:** 列名の変更、列の入れ替え、同じ形での値の変更で変わる。値の同じ 2 列の名前を入れ替えた場合も変わる。`["a,b", "c"]` と `["a", "b,c"]` で違う値になる。固定したデータの `n1:` つきの値を test で固定する。
+7. [ ] **画面:** 409 `DATA_MISMATCH` のとき、3 つのボタンのそれぞれの通知に、server の message（元のファイル名、行数・列数、読み込み直しの案内）が出る。
+8. [ ] #625 の再現（別のデータでの unpause と retune）が、1 と 2 の確認を持つ regression test になっている。今のコードでは失敗する。
+
+#### Decision
+
+- 方針（始める前に拒否する）: 2026-12-22、owner（[#625 comment 7936610876](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7936610876)）。
+- Codex critique: 2 round（`ls-p0125-critique-20261222T041355Z-c15de013`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-22 **Accepted**（owner、[#625 comment 7937080295](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7937080295)）。保存済みの job で列名だけの違いを見分けられないことを受け入れる。
+- 2026-12-23 owner の判断（[#625 comment 7958881085](https://github.com/nbx-liz/LizyStudio/issues/625#issuecomment-7958881085)）: 保存済みの job で、bit が同じ別の数値を見分けられないことも受け入れる。基準 4 はこの限界つきで読む。動作は変えない。
+- **Implementation（2026-12-22）:** PR #839（`61e8a66`、2026-12-23 merge、0.11.0 で release）で実装した。`n1:` の hash は、今の式と同じく行の index も含む。pandas は数値と日時の bit を hash するので、`1.0` と `4607182418800017408` が同じ値になる。そこで `n1:` は、列と index ごとに値の種類（整数、符号なし整数、浮動小数、日時とその単位など）も含む。数値は 64 bit に広げてから hash するので、幅だけの違いは区別しない。計算時間は、文字列の列を 1 つ足した 10 万行 × 200 列で 0.08 秒、100 万行 × 50 列で 0.2 秒だった。hash できない値（dict や list）を含むデータは、不一致として扱う。retune / resume の checkpoint の複写と pickle の検査は、照合の後に置くため実行の本体（core）の中に移した。そこでの失敗も、普通の失敗と同じ経路で job に理由が残る。複写の前に Reset と Delete が入りうるので、複写は、run の token・cancel・job の有無を lifecycle lock の下で確かめてから、同じ lock の中で行う。上の決定は変えない。
+
+### P-0126: server が終わったら、学習の子 process も終わらせる（Change Gate: 子 process の所有、Issue #621）
+
+- 2026-12-22 起票、同日 **Accepted**。
+- **Related:** P-0119（子は status を書かず、run generation つきの `outcome.json` だけを書く）、P-0099 v3-22a（起動時の後始末）
+
+Gate-category: concurrency-ownership
+
+#### Motivation
+
+#621 の 3 つの症状を、develop `8a978eb` で確かめた（subprocess mode、本物の server、CPU 1 thread の長い Fit）。
+
+| 症状 | 今 |
+|---|---|
+| server を止めても子が学習を続ける | **残っている。** 再起動のあとも、学習が終わるまで 30〜34 秒動いていた。SIGTERM でも SIGKILL でも同じ |
+| 再起動で `failed` にした job を、子が `completed` に書き戻す | P-0119 で直った。再起動後に子が終わっても `failed` のままだった |
+| 子がファイルを書く | **残っている。** 子が終わったあと、`failed` の job の directory に `model` と `outcome.json` があった |
+
+残った子は、次の job と CPU とメモリを取り合う。P-0118 の予算は 1 つの job のもので、残った子の分は数えない。
+
+#### Purpose
+
+学習の子 process は、それを起動した server より長く生きない。
+
+#### 設計
+
+1. **親:** `_supervise_child` は、子の標準入力を pipe にする（`stdin=subprocess.PIPE`）。書く側は supervisor だけが持ち、何も書かない。閉じるのは、子の終了を確かめたあとだけにする。supervisor の途中で例外が起きた場合は、閉じる前に子を止める（kill して待つ）。それでも終了を確かめられなければ、閉じて子を終わらせる。
+2. **子:** 軽い入口の module を足し、`python -m` の対象をそれに変える。起動の引数に `--exit-with-parent` があれば、pandas などの import より前に 2 つのことをする。まず、標準入力がすでに EOF かを待たずに確かめ、EOF ならすぐ終わる。次に、標準入力を読む daemon thread を始める。そのあとで今の `subprocess_runner` を呼ぶ。
+3. **EOF になったら、すぐ `os._exit` で終わる。** 先に log を書かない。log の lock や file I/O で止まると、終われなくなるためである。子の側には終了の理由は残らない。次の起動の後始末は、行を `failed` にしたことだけを log に書く。
+4. **なぜ効くか:** server の process がどう終わっても（正常終了、SIGTERM、SIGKILL、crash、`--reload`）、OS が pipe の書く側を閉じ、子の `read` が EOF になる。書く側を持つのは、子を起動した server の process だけである（`--reload` では、入れ替わる側の process）。Python の `Popen` は、exec のあとの子に書く側を渡さない。fork から exec までの間だけ、別の子が写しを持つ。
+5. **job の状態は変えない。** 次の起動の後始末は今と同じで、走っていた行は `failed`、終わっていない行に cancel の印があれば `cancelled` になる。いちばん新しい paused の行は残り、終わった行は変わらない。子が終わる直前に `outcome.json` を書いていても、後始末は使わない。
+6. **一時停止と cancel の手順は変えない。**
+
+試作の測定（Linux、`lightgbm.train` を呼ぶ子を 2 つ同時に、10 ms ごとに確認）: 親が終わってから両方の子が消えるまで、SIGTERM で約 0.01 秒、SIGKILL で約 0.03 秒だった。Studio の本物の runner では、まだ測っていない。
+
+#### 覆えない範囲
+
+- thread mode の学習は server の process の中で動くので、今も server とともに終わる。
+- 子が GIL を放さない処理の中にいる間は、その処理が終わるまで待つ。
+- interpreter の起動から最初の確認までは、子が残る。その後の EOF は、見張りの thread が動いた時点で効く。どちらの間も EOF は失われない。
+- 子が作った孫の process（`n_jobs` など）は、対象にしない。
+- 強制終了と同じく、書きかけのファイル（進捗、log、plot、`model` の directory、一時ファイル）が残りうる。`outcome.json`、checkpoint、その sidecar は一時ファイルからの置き換えなので、1 つずつは壊れない。ただし checkpoint と sidecar が別の回の保存になることと、retune の複写が途中で終わることはある。
+- `/resume` で続けられるのは、続きの状態を持ち、版の合う checkpoint がすでに保存されていた場合だけである（今と同じ）。
+- Windows では測っていない。CI にも Windows はない。
+
+#### Alternatives
+
+- **server の終了処理で子を止める（Issue の案）:** SIGKILL と crash では動かない。子の一覧も新しく要る。
+- **`prctl(PR_SET_PDEATHSIG)`:** Linux だけで使える。親の process ではなく、子を起動した thread の終わりで発火する。
+- **子が親の pid を定期的に見る:** 効くが、間隔の分だけ遅れ、Windows では親が消えても pid が変わらない。
+- **boot nonce で書き込みを拒む（Issue の案）:** status の書き戻しは P-0119 の run generation で防いだ。子が続くことは防げない。
+
+#### Compatibility
+
+- API、共通型、保存の形式、`BackendAdapter`: 変更なし。
+- 動作の変化: server を止めると、学習中の job は必ず止まる。今までも結果は捨てられていた（再起動後は `failed`）。
+
+#### Acceptance Criteria
+
+1. [ ] **server の終了:** subprocess mode を強制した本物の server で、子が学習中の決まった点で止まっていることを確かめてから、server だけに SIGTERM、SIGKILL を送る。同じ子が、server の終了から 5 秒以内に消える。Fit、Tune、retune、resume、unpause で確かめる。見張りを無効にすると、この test は失敗する。
+2. [ ] **起動中の終了:** 同じ子を、重い import の前と途中の決まった点で止め、server を終わらせる。止めを外すと、子は 5 秒以内に、学習を始めずに消える。
+3. [ ] **再起動のあと:** 走っていた job は `failed` になる。server が落ちた時点で `running` で cancel の印があったことを確かめた job は `cancelled` になる。paused の job は残る。元の子が server の終了から 5 秒以内に消え、後始末の書き込みのあと、job の directory の中身（`model.pkl` と `optuna.db` を含む）が変わらない。
+4. [ ] **server が動いている間:** Fit、Tune、retune は `completed` になる。pause で子が消え、unpause は同じ job と study を新しい子で続ける。cancel は `cancelled` になり、子が残らない。成功、失敗、cancel、supervisor の例外のどれでも、子が残らず、pipe の fd も残らない。成功と pause では、子の exit code が 0 である（親が早く閉じて子を終わらせていない）。
+5. [ ] **子どうし:** 1 つの process から、本番の起動の経路で 2 つの子を同時に動かす。どちらの子も、自分と相手のどちらの pipe の書く側も持っていない（Linux の `/proc/<pid>/fd` で確かめる）。
+6. [ ] **印の有無:** 書く側がすでに閉じた pipe を標準入力にして入口を起動する。`--exit-with-parent` がなければ学習を終えて outcome を書き、あれば学習を始める前に終わる。
+7. [ ] **続行:** 続きを持つ checkpoint が保存されたあと、Tune の子が動いている間（自動 Fit の途中など）に server を終わらせる。再起動後の `/resume` の job が `completed` になり、前の試行を残したまま試行が増える。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
+- **Implementation（2026-12-23）:** PR #840（`afb4f77`、2026-12-23 merge、0.11.0 で release）で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。

@@ -62,6 +62,7 @@ from lizystudio.services.data import (
     make_data_ref,
 )
 from lizystudio.services.jobs import JobStore, get_job_store
+from lizystudio.services.memory_guard import fit_memory_errors
 from lizystudio.services.training import (
     start_fit_async,
     start_tune_async,
@@ -656,6 +657,11 @@ def workspace_fit(
     blocking = _blocking_errors(errors)
     if blocking:
         raise ValidationError(blocking)
+    # P-0118: refuse a Fit over the memory budget before any job exists. The
+    # worker checks again just before training, on the data it loaded.
+    too_heavy = fit_memory_errors(ws.backend, ws.config, ws.dataframe)
+    if too_heavy:
+        raise ValidationError(too_heavy)
     # CRITICAL-2: atomically claim the active slot and create the job
     # metadata in a single critical section so two concurrent
     # /fit requests cannot race past the has_active_job check and

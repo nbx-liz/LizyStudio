@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from lizystudio.backends.types import FitSummary, TuningSummary
+from lizystudio.backends.types import FitMemoryEstimate, FitSummary, TuningSummary
 from lizystudio.services._job_active_slot import ActiveJobSlot
 from lizystudio.services._job_metadata import (
     Job,
@@ -115,6 +115,12 @@ class FakeTrainer:
             "verify_study_continuable",
         ):
             monkeypatch.setattr(backend, name, lambda *a, **k: None)
+        # P-0118: ``POST /fit`` estimates; the fake model needs no memory.
+        monkeypatch.setattr(
+            backend,
+            "estimate_fit_memory",
+            lambda *a, **k: FitMemoryEstimate(0, "model.params", "Lower it"),
+        )
         monkeypatch.setattr(backend, "export_model", self._export)
         monkeypatch.setattr(backend, "plot", self._plot)
         monkeypatch.setattr(backend, "tune", self.tune)

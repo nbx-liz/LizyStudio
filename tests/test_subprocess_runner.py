@@ -24,6 +24,7 @@ from lizystudio.services.subprocess_runner import (
     _forward_progress,
     run_job_in_subprocess,
 )
+from tests.data_seed import ref_of
 from tests.lifecycle_seed import admit_running
 
 pytestmark = pytest.mark.unit
@@ -111,13 +112,7 @@ class TestRunJobInSubprocess:
 
     @staticmethod
     def _make_data_ref(csv_path: Path) -> DataRef:
-        return DataRef(
-            source_type="path",
-            path=str(csv_path),
-            filename="data.csv",
-            fingerprint="test123",
-            shape=(10, 2),
-        )
+        return ref_of(pd.read_csv(csv_path), csv_path)
 
     def test_fit_completes_via_subprocess(
         self,
@@ -442,6 +437,7 @@ class TestRetuneArgValidation:
 
         class _OkProc:
             returncode = 0
+            stdin = None
             stderr = None
 
             def poll(self) -> int:
@@ -503,6 +499,7 @@ class _FakeProcTimeoutThenExit:
 
     def __init__(self, returncode: int = 0, stderr_bytes: bytes = b"") -> None:
         self.returncode = returncode
+        self.stdin = None
         self._wait_calls = 0
         self._terminated = False
         self._killed = False
@@ -810,6 +807,8 @@ class TestFileBroadcaster:
 def _write_args(tmp_path: Path, payload: dict[str, Any]) -> tuple[str, str]:
     args_path = tmp_path / "args.json"
     progress_path = tmp_path / "progress.jsonl"
+    # P-0118: the parent always writes the budget; null is ``off``.
+    payload = {"memory_budget_bytes": None, **payload}
     args_path.write_text(json.dumps(payload), encoding="utf-8")
     return str(args_path), str(progress_path)
 
