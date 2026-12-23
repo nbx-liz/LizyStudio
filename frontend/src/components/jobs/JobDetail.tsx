@@ -162,6 +162,12 @@ export function JobDetailPanel({
   const isPaused = job.status === "paused";
   // P-0128: a Re-tune / Resume child can neither be paused nor continued.
   const isChildJob = job.parent_job_id != null;
+  let cancelQuestion = "Are you sure you want to cancel this running job?";
+  if (isPaused) {
+    cancelQuestion = isChildJob
+      ? "Are you sure you want to cancel this paused job? Its original job is kept."
+      : "Are you sure you want to cancel this paused job? The saved Optuna study will be discarded.";
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -383,11 +389,7 @@ export function JobDetailPanel({
           <DialogHeader>
             <DialogTitle>Cancel job?</DialogTitle>
           </DialogHeader>
-          <p className="text-sm">
-            {isPaused
-              ? "Are you sure you want to cancel this paused job? The saved Optuna study will be discarded."
-              : "Are you sure you want to cancel this running job?"}
-          </p>
+          <p className="text-sm">{cancelQuestion}</p>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setCancelConfirm(false)}>
               No

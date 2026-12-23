@@ -30,6 +30,7 @@ from tests.p0118_support import (
     binary_frame,
     fit_bytes,
     new_job,
+    record_statuses,
     reloaded,
     run_job,
     study_of,
@@ -147,8 +148,9 @@ def test_a_pause_stops_at_the_next_trial_and_an_unpause_runs_the_rest(
     paused = tune.run(mode, pause_in=1, broadcaster=first)
 
     assert paused.status == "paused", paused.error
-    # Seen here in thread mode only; a child warns in its own process.
+    # A child warns in its own process, into the job's log.
     assert [str(w.message) for w in recwarn if _SWALLOWED in str(w.message)] == []
+    assert _SWALLOWED not in tune.store.get_log(paused.job_id)
     before = _kept(tune.trials)
     assert len(before) == 2
     assert tune.rounds == [(8, 2, "open")]
@@ -239,17 +241,21 @@ def test_an_unpause_has_only_the_time_that_is_left(tune: Tune) -> None:
     assert len(before) == 2
     left = 6.0 - _seconds(before)
 
+    given: list[float | None] = []
+    real_optimize = optuna.Study.optimize
+
+    def optimize(self: Any, *args: Any, **kwargs: Any) -> None:
+        given.append(kwargs["timeout"])
+        real_optimize(self, *args, **kwargs)
+
+    tune.patch.setattr(optuna.Study, "optimize", optimize)
+
     done = tune.run("thread")
 
     assert done.status == "completed", done.error
-    added = tune.trials[2:]
-    assert added
-    # No trial starts after the deadline; a timeout started again would have
-    # started trials for 6 s.
-    assert added[-1].datetime_start is not None
-    assert added[0].datetime_start is not None
-    span = added[-1].datetime_start - added[0].datetime_start
-    assert span.total_seconds() <= left
+    assert 0 < left < 5
+    assert given == [pytest.approx(left, abs=0.01)]
+    assert 2 < len(tune.trials) < 50
 
 
 def test_a_round_out_of_time_is_closed_without_a_trial(tune: Tune) -> None:
@@ -356,10 +362,12 @@ def test_a_cancel_wins_over_a_pause(also_pause: bool, tune: Tune) -> None:
 
     _during_trial(tune.patch, 1, click)
     frames = Broadcaster()
+    written = record_statuses(tune.patch)
 
     done = tune.run("thread", broadcaster=frames)
 
     assert done.status == "cancelled"
+    assert written == ["running", "cancelled"]
     assert len(tune.trials) == 2
     assert frames.of("paused") == []
 
@@ -378,11 +386,13 @@ def test_a_cancel_after_the_worker_stopped_for_a_pause_wins(tune: Tune) -> None:
 
     tune.patch.setattr(ParentCommitSink, "commit", commit)
     frames = Broadcaster()
+    written = record_statuses(tune.patch)
 
     done = tune.run("thread", pause_in=1, broadcaster=frames)
 
     assert seen == ["paused"]
     assert done.status == "cancelled"
+    assert written == ["running", "cancelled"]
     assert len(tune.trials) == 2
     assert frames.of("paused") == []
 
@@ -392,6 +402,13 @@ def test_a_cancel_after_the_worker_stopped_for_a_pause_wins(tune: Tune) -> None:
 
 _HEAVY_AND_LIGHT = {"max_depth": {"type": "int", "low": 3, "high": 9}}
 _BUDGET = fit_bytes(6)
+
+
+def _assert_stopped(warning: str, ran: list[optuna.trial.TrialState]) -> None:
+    """*warning* counts the stopped trials of *ran*, all over the budget."""
+    stopped = Counter(ran)[_FAIL]
+    assert f"{stopped} of the {len(ran)} Tune trials" in warning
+    assert f"(over the budget: {stopped})" in warning
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -413,7 +430,7 @@ def test_a_pause_reports_every_stopped_trial_up_to_it(
     assert ran == states[: pause_in + 1]
     first = summaries(paused)
     assert len(first) == 1, paused.warnings
-    assert f"{Counter(ran)[_FAIL]} of the {len(ran)} Tune trials" in first[0]
+    _assert_stopped(first[0], ran)
 
     done = tune.run(mode, budget=_BUDGET)
 
@@ -424,4 +441,4 @@ def test_a_pause_reports_every_stopped_trial_up_to_it(
     second = summaries(done)
     assert len(second) == 2, done.warnings
     assert second[0] == first[0]
-    assert f"{Counter(rest)[_FAIL]} of the {len(rest)} Tune trials" in second[1]
+    _assert_stopped(second[1], rest)

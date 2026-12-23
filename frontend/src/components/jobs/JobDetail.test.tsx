@@ -337,7 +337,11 @@ describe("JobDetailPanel", () => {
     expect(
       screen.queryByRole("button", { name: /Resume paused tuning/i }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Cancel$/ })).toBeVisible();
+    // It has no study of its own to discard.
+    await userEvent.click(screen.getByRole("button", { name: /^Cancel$/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/Its original job is kept/);
+    expect(dialog).not.toHaveTextContent(/Optuna study/);
   });
 
   it("does NOT show Pause on a running fit job", async () => {

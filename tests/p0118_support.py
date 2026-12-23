@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
+from lizystudio.services._job_lifecycle import JobLifecycle
 from lizystudio.services.data import load_dataframe, make_data_ref
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.services.subprocess_runner import run_job_in_subprocess
@@ -224,6 +225,19 @@ def assert_names_the_cause(message: str, cause: str) -> None:
     """*message* is one printable line that names *cause*."""
     assert f"could not be estimated: {cause}" in message
     assert message.isprintable()
+
+
+def record_statuses(patch: pytest.MonkeyPatch) -> list[str]:
+    """Every status the primitive writes from now on, in order (P-0119)."""
+    written: list[str] = []
+    real = JobLifecycle._write_status_locked
+
+    def write(self: JobLifecycle, job_id: str, status: str, **kwargs: Any) -> None:
+        written.append(status)
+        real(self, job_id, status, **kwargs)
+
+    patch.setattr(JobLifecycle, "_write_status_locked", write)
+    return written
 
 
 def study_url(store: JobStore, job: Job) -> str:

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { E2E_JOBS_DIR, e2eTmpPath } from "./helpers/temp-root";
 
 const API = "http://localhost:8501/api";
+const WS = "ws://localhost:8501/ws";
 
 /**
  * P-0099 v3-20g: end-to-end pause / unpause flow against the real
@@ -44,40 +45,57 @@ function createTestCsv(): string {
 const N_TRIALS = 12;
 
 interface Study {
-  /** Trial numbers per state, e.g. `{ COMPLETE: [0, 1] }`. */
-  trials: Record<string, number[]>;
-  /** Whether the only round has no end record, i.e. trials are left. */
-  open: boolean;
+  /** Every trial as stored: number, state and both times. */
+  trials: Record<string, unknown>[];
+  /** Whether the round was started, and whether it was ended. */
+  started: boolean;
+  ended: boolean;
 }
 
-/** Read the job's study; `null` before the worker created it. */
-function readStudy(jobId: string): Study | null {
+/** Read the job's study from the file the worker wrote. */
+function readStudy(jobId: string): Study {
   const file = path.join(E2E_JOBS_DIR, jobId, "optuna.db");
-  if (!fs.existsSync(file)) return null;
   const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   try {
-    const tables = db
+    const trials = db
       .prepare(
-        "SELECT name FROM sqlite_master WHERE name IN ('trials', 'study_user_attributes')",
+        "SELECT trial_id, number, state, datetime_start, datetime_complete FROM trials ORDER BY number",
       )
       .all();
-    if (tables.length < 2) return null;
-    const trials: Record<string, number[]> = {};
-    for (const row of db
-      .prepare("SELECT number, state FROM trials ORDER BY number")
-      .all()) {
-      const state = String(row.state);
-      trials[state] = [...(trials[state] ?? []), Number(row.number)];
-    }
-    const ended = db
-      .prepare(
-        "SELECT 1 FROM study_user_attributes WHERE key = 'lizyml:round:1:end'",
-      )
-      .get();
-    return { trials, open: ended === undefined };
+    const keys = db
+      .prepare("SELECT key FROM study_user_attributes")
+      .all()
+      .map((row) => String(row.key));
+    return {
+      trials: trials.map((row) => ({ ...row })),
+      started: keys.includes("lizyml:round:1"),
+      ended: keys.includes("lizyml:round:1:end"),
+    };
   } finally {
     db.close();
   }
+}
+
+/** Resolve at the first progress frame that carries a finished trial. */
+function firstTrialFrame(jobId: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${WS}/jobs/${jobId}/progress`);
+    const timer = setTimeout(() => {
+      ws.close();
+      reject(new Error("no trial frame within 60 s"));
+    }, 60_000);
+    ws.onmessage = (event) => {
+      const frame = JSON.parse(String(event.data));
+      if (frame.type !== "progress" || !frame.trial_results?.length) return;
+      clearTimeout(timer);
+      ws.close();
+      resolve();
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("the progress socket failed"));
+    };
+  });
 }
 
 async function pollJobUntilStatus(
@@ -165,12 +183,7 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
     // P-0119: the job is "running" from the /tune request on, so a pause sent
     // at once would land during setup and stop it before any trial. Wait for
     // the first trial, so that the pause lands inside the round.
-    await expect
-      .poll(() => readStudy(jobId)?.trials.COMPLETE?.length ?? 0, {
-        timeout: 60_000,
-        intervals: [50],
-      })
-      .toBeGreaterThan(0);
+    await firstTrialFrame(jobId);
 
     // ---- Pause ------------------------------------------------------------
     const pauseRes = await request.post(`${API}/jobs/${jobId}/pause`);
@@ -195,11 +208,13 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
 
     // P-0128: it stopped inside the round, with trials left to run.
     const paused = readStudy(jobId);
-    expect(paused?.open).toBe(true);
-    expect(Object.keys(paused?.trials ?? {})).toEqual(["COMPLETE"]);
-    const before = paused?.trials.COMPLETE ?? [];
-    expect(before.length).toBeGreaterThan(0);
-    expect(before.length).toBeLessThan(N_TRIALS);
+    expect([paused.started, paused.ended]).toEqual([true, false]);
+    const before = paused.trials.length;
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(N_TRIALS);
+    expect(paused.trials.map((t) => t.state)).toEqual(
+      Array(before).fill("COMPLETE"),
+    );
 
     // INV-pause-1: the workspace status must report the paused job as
     // the active slot owner — a /tune attempt while paused must be
@@ -232,11 +247,15 @@ test.describe("Tune pause / unpause flow (P-0099 v3-20g)", () => {
     expect(tuneResult).toBeTruthy();
     const trials = tuneResult.trials as unknown[];
     expect(Array.isArray(trials)).toBe(true);
-    // INV-4: the same study went on. A restarted one would hold more or
-    // fewer trials than the budget.
     expect(trials.length).toBe(N_TRIALS);
-    const all = Array.from({ length: N_TRIALS }, (_, i) => i);
-    expect(readStudy(jobId)).toEqual({ trials: { COMPLETE: all }, open: false });
+    // INV-4: the same study went on. The paused trials are the same rows, and
+    // only the rest was added.
+    const final = readStudy(jobId);
+    expect(final.ended).toBe(true);
+    expect(final.trials.slice(0, before)).toEqual(paused.trials);
+    expect(final.trials.map((t) => [t.number, t.state])).toEqual(
+      Array.from({ length: N_TRIALS }, (_, i) => [i, "COMPLETE"]),
+    );
   });
 
   test("API: pause on fit job is rejected with JOB_NOT_PAUSEABLE", async ({

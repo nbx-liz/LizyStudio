@@ -24,6 +24,7 @@ from lizystudio.services.jobs import JobStore
 from lizystudio.services.training import _build_optuna_study_name
 from tests.lifecycle_seed import seed_status
 from tests.p0118_support import (
+    record_statuses,
     reloaded,
     study_of,
     study_url,
@@ -64,6 +65,15 @@ class App:
 
     def status(self, client: TestClient, job_id: str) -> str:
         return str(client.get(f"/api/jobs/{job_id}").json()["status"])
+
+    def kept(self, client: TestClient, job_id: str) -> list[tuple[Any, ...]]:
+        """The stored trials; their numbers are consecutive."""
+        found = self.trials(client, job_id)
+        assert [t.number for t in found] == list(range(len(found)))
+        return [
+            (t.state, t.params, t.values, t.datetime_start, t.datetime_complete)
+            for t in found
+        ]
 
     def trials(self, client: TestClient, job_id: str) -> list[Any]:
         store = store_of(client)
@@ -107,7 +117,8 @@ def test_a_paused_tune_goes_on_after_a_restart_and_a_second_pause(app: App) -> N
         app.hold_in_trial(5)
         job_id = app.start(client, config)
         app.pause_held(client, job_id)
-        first = [(t.params, t.values) for t in app.trials(client, job_id)]
+        first = app.kept(client, job_id)
+        assert len(first) == 5
         assert app.rounds(client, job_id) == [(3, 3, "completed"), (5, 2, "open")]
 
     with app.env.app("subprocess") as client:
@@ -122,14 +133,17 @@ def test_a_paused_tune_goes_on_after_a_restart_and_a_second_pause(app: App) -> N
             (5, 5, "completed"),
             (5, 2, "open"),
         ]
+        second = app.kept(client, job_id)
+        assert len(second) == 10
+        assert second[:5] == first
 
         done = finish(client, client.post(f"/api/jobs/{job_id}/unpause"))
 
         assert done["status"] == "completed", done["error"]
-        trials = app.trials(client, job_id)
-        assert [t.number for t in trials] == list(range(13))
-        assert {t.state for t in trials} == {_COMPLETE}
-        assert [(t.params, t.values) for t in trials[:5]] == first
+        last = app.kept(client, job_id)
+        assert len(last) == 13
+        assert last[:10] == second
+        assert {state for state, *_ in last} == {_COMPLETE}
         assert len(done["tune_result"]["trials"]) == 13
 
 
@@ -142,6 +156,7 @@ class _Watch:
     def __init__(self, app: App, client: TestClient) -> None:
         self.outcomes: list[str | None] = []
         self.paused_frames = 0
+        self.statuses = record_statuses(app.patch)
         #: Called with the outcome read, before the parent commits it.
         self.before_commit: Any = lambda: None
         real_read = subprocess_runner.read_outcome
@@ -184,6 +199,7 @@ def test_the_child_itself_ends_as_cancelled(
     assert watch.outcomes == ["cancelled"]
     assert app.status(client, job_id) == "cancelled"
     assert len(app.trials(client, job_id)) == 2
+    assert watch.statuses == ["running", "cancelled"]
     assert watch.paused_frames == 0
 
 
@@ -204,6 +220,7 @@ def test_a_cancel_after_the_child_stopped_for_a_pause_wins(
     assert watch.outcomes == ["paused"]
     assert app.status(client, job_id) == "cancelled"
     assert len(app.trials(client, job_id)) == 2
+    assert watch.statuses == ["running", "cancelled"]
     assert watch.paused_frames == 0
 
 
@@ -217,6 +234,7 @@ def test_a_sigterm_without_a_cancel_still_ends_as_cancelled(
 
     assert watch.outcomes == ["cancelled"]
     assert app.status(client, job_id) == "cancelled"
+    assert watch.statuses == ["running", "cancelled"]
     assert watch.paused_frames == 0
 
 
