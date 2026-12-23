@@ -355,7 +355,8 @@ class BackendAdapter(
 - `workspace_result` は現セッション中にWorkspaceからfitした場合のみセットされる
 - ブラウザ再アクセス時は `workspace_result = None`（右パネル空）
 - 過去のJob結果は表示しない（混乱防止）
-- **Active job lock (P-0089)**: `active_job_id` がセットされている間、`PUT /api/workspace/config` および `PATCH /api/workspace/config` は 409 `WORKSPACE_LOCKED` を返す。これは UI 上の cross-hook race（CV strategy 切り替え / target 変更等）が走行中ジョブの config を後から書き換えるのを構造的に防ぐ。INV: `meta.json` に保存される config は `claim_active` 直前の workspace config と完全一致する
+- **Active job lock (P-0089、P-0129)**: slot を持ち、終わっていない job（`pending` / `running` / `paused`）がある間、config を変える route（`PUT` / `PATCH /config`、`PUT /config/tuning-overrides`、`POST /config/upload`）はすべて 409 `WORKSPACE_LOCKED` を返す。`POST /data/path` と `/data/upload` も `pending` / `running` の間は同じ。`paused` の間は受け付ける（server の再起動のあと、データを読み込み直さないと再開できないため）。その job は `GET /api/workspace/status` の `active_job`（`{job_id, status}`、なければ `null`）で分かり、拒否と同じ判定を使う。job の行が読めないときは、live な run があれば `running`、なければ `null`。これは UI 上の cross-hook race（CV strategy 切り替え / target 変更等）が走行中ジョブの config を後から書き換えるのを構造的に防ぐ。INV: job は、起動の request が検証した config・Tune の設定・データでだけ始まる。slot を取る lock 区間で workspace のものと比べ、違えば job を作らず 409 `JOB_CONFLICT`（P-0129。Re-tune / Resume / unpause の途中のデータの変化は #851）。Tune の job の config は、それに実効の `tuning` を足したもの
+- **書き込みの区間 (P-0129)**: 上の route と、`/fit` / `/tune` の body の `config` の保存は、slot の持ち主の確認、reset の確認、書き込みを `JobLifecycle.lock` の 1 つの区間で行う（`api/_workspace_lock.py`）。間に job の開始も reset も入らない。request の途中で reset されていれば、何も書かずに 409 `WORKSPACE_RESET`。file の読み込みと検証は区間の外で行う
 - **Startup reconciliation (P-0099 v3-22a / R-1.5b、P-0119 Q6)**: `active_job_id` はインメモリだが、サーバ再起動時に `JobStore.recover()`（旧名 `reconcile_at_startup()` は 1 リリースの間 alias）が on-disk `meta.json` をスキャンして再構築する。下の INV-restart-1〜3 を満たす。`recover` は lifespan の起動時、API と launcher が動き出す前にだけ通り、直後の `mark_started()` 以降の呼び出しは `RecoverRefusedError` で拒否される。起動時に `event='server.worker_mode'` の INFO で worker の mode（thread / subprocess）を 1 行出す。
   - **INV-restart-1**: CANCEL file のある `running` / `pending` / `paused` の行は `cancelled` にする（再起動の前に 200 で受け付けた cancel は失われない、INV-LC-4）。CANCEL の無い `running` / `pending` の行は `failed` にする（worker thread / subprocess は前プロセスと共に消えている）。違反: cancel を受け付けた job が再起動で `failed` になる。
   - **INV-restart-2**: CANCEL の無い `paused` の生き残りは高々 1 つ（`created_at` の新しいもの）で、token の無い slot の保持として `active_job_id` に戻る（INV-7）。ほかの `paused` は `failed`。
@@ -416,7 +417,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
 
-**lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`WorkspaceState` の lock とは交わらない（どちらかを持ったまま他方を取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
+**lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`JobLifecycle.lock` → `WorkspaceState` の lock（葉。workspace の書き込みの区間、P-0129。逆の順では取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
 
 **reset の順序（P-0119、不変）:** (1) 1 つの lock 区間で lifecycle の reset 世代を進め、active な job を cancel する（live な token には CANCEL、token の無い `pending` / `paused` は settle で `cancelled`）→ (2) lock の外で slot の解放を待ち、解放されなければ `force_release`（token を失効させ、終端でなければ `cancelled` を書き、slot を解放。CANCEL は残す）→ (3) `ws.reset()` が P-0114 の workspace epoch を進める。2 つの世代は所有者・取得点・lock が別なので統合しない。
 
@@ -2484,7 +2485,7 @@ Workspace の揮発状態を管理する。
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| GET | `/api/workspace/status` | Workspace の現在状態（data, config, result の有無）+ `files_root: str` で `/api/files` がアクセス可能なルートディレクトリも返す（P-0088 / Issue #256） |
+| GET | `/api/workspace/status` | Workspace の現在状態（data, config, result の有無）+ `files_root: str` で `/api/files` がアクセス可能なルートディレクトリも返す（P-0088 / Issue #256）。`active_job` は workspace を lock している job で、なければ `null`（P-0129、§3.4） |
 | POST | `/api/workspace/reset` | Workspace 状態をリセット |
 
 #### Config
@@ -2497,7 +2498,7 @@ Workspace の揮発状態を管理する。
 | PUT | `/api/workspace/config` | Config を更新（バリデーション付き）。保存できたら 200 `{config, validation_errors}`（`validation_errors` は warning / info だけ）、blocking なエラーがあれば保存せず 422 Problem Details（P-0110、§6.1.1）。body 内の `tuning` block は `absorb_legacy_tuning` 経由で `ws.tuning_overrides` に吸収される (P-0109 PR-4b 互換 shim)。`tuning` key の無い body は overrides と保存済みの `re_tune` を保ち、`tuning` key の有る body は両方を置き換える（`re_tune` は dict のときだけ残る。P-0122）。200 の `config` は body ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124 INV-W1）。`validation_errors` は送られた body の検証結果 |
 | PATCH | `/api/workspace/config` | Config を部分更新（指定キーのみマージ）（H-0037）。200 の `config` は保存の view で、次の `GET /api/workspace/config` と等しい（P-0124） |
 | POST | `/api/workspace/config/validate` | Config dict をバリデーションのみ行う |
-| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。running-lock の検査は無いので 409 は返さない。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
+| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。job が slot を持つ間は 409 `WORKSPACE_LOCKED`（P-0129）。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
 | GET | `/api/workspace/config/download` | 現在の Config を YAML でダウンロード |
 | GET | `/api/workspace/config/tuning-snapshot` | Tune タブ用の effective + defaults 同梱応答 `{tuning_effective, tuning_defaults}`（P-0109 PR-4a / SSOT 読み path） |
 | PUT | `/api/workspace/config/tuning-overrides` | sparse `TuningOverrides` を `ws.tuning_overrides` に outright replace。新 effective を echo（P-0109 PR-4a / SSOT 書き path） |
@@ -2557,7 +2558,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 
 **Optional `config` body (P-0086 / Issue #251):** `/fit` `/tune` のリクエストボディに `{"config": {...}}` を含めると、`/config` PUT を待たずに fit/tune と同じトランザクション内で workspace config を atomic に上書きしてから実行できる。これは Frontend 側の保留中 PUT と POST `/fit` 間の race window を閉じるためで、body が省略された場合は従来通り workspace の現行 config が使われる（後方互換）。
 
-**Active-job lock (P-0089 / Issue #279):** ジョブが running 中は `PUT /api/workspace/config` / `PATCH /api/workspace/config` が `WORKSPACE_LOCKED` (409) を返す。詳細は §3.4。
+**Active-job lock (P-0089 / Issue #279):** ジョブが slot を持つ間は、config を変える route がすべて `WORKSPACE_LOCKED` (409) を返す。`pending` / `running` の間はデータの読み込みも同じ（P-0129）。詳細は §3.4。
 
 #### Validate response envelope (P-0100 / P-0101 / Issue #394)
 
@@ -3035,10 +3036,11 @@ lizystudio_active_jobs 0.0
 |--------|------|---------------|
 | `WORKSPACE_NO_CONFIG` | Workspace に Config 未設定 | 400 |
 | `WORKSPACE_NO_DATA` | Workspace にデータ未読込 | 400 |
-| `WORKSPACE_LOCKED` | Job が running 中の Config 書き込み試行を拒否（P-0089 / Issue #279） | 409 |
+| `WORKSPACE_LOCKED` | Job が slot を持つ間の Config の書き込みと、`pending` / `running` の間のデータの読み込みを拒否（P-0089 / Issue #279、P-0129） | 409 |
+| `WORKSPACE_RESET` | request の途中で workspace が reset された。何も書いていない（P-0129） | 409 |
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
-| `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`） | 409 |
+| `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`）。`/fit` / `/tune` では、検証したあとに config・Tune の設定・データが変わったときも（P-0129、job は作らない） | 409 |
 | `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
@@ -3078,7 +3080,7 @@ lizystudio_active_jobs 0.0
 - `/api/workspace/**` が 2xx を返したら、副作用（config の保存など）は確定している（INV-API-1）。本文に `saved` は無い。
 - Problem Details の member は常にすべて送る: `type`（常に `"about:blank"`）、`title`（HTTP の reason phrase）、`status`、`detail`（旧 `message`）、`code`（§6.1 のコード）、`details`（旧 `details`。`job_id`、`recovery_hint` など）、`validation_errors`（`VALIDATION_ERROR` では entry の配列、それ以外は `null`）。OpenAPI の component は `ProblemDetails`。
 - blocking な validation（`severity == "error"` の entry が 1 つ以上）は 422 `VALIDATION_ERROR`。`PUT /api/workspace/config`、`POST /api/workspace/config/upload`、`POST /api/workspace/fit`、`POST /api/workspace/tune` が返す。warning / info だけなら 200 で、entry は 200 本文の `validation_errors` に入る（P-0100 の severity 契約は変えない）。entry の型は OpenAPI の `ValidationEntry`（`path` / `message` / `severity` / `suggested_fix`）。
-- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。その後の拒否（400 `WORKSPACE_NO_DATA`、409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
+- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
 - 409 `WORKSPACE_LOCKED` も Problem Details で、`details.job_id` を持つ。
 - request body が parse できない（FastAPI の `RequestValidationError`）422 は、`/api/workspace/**` でも従来の envelope のまま（INV-API-4 の「別途 422」）。OpenAPI では、変換した 4 route の 422 に `application/problem+json`（`ProblemDetails`）と `application/json`（`LegacyErrorEnvelope`）の両方を載せる。
 - 同じ `ValidationError` でも、job の relaunch gate（`POST /api/jobs/{id}/unpause`、retune / resume。P-0116 D5）が返すものは `/api/jobs/**` なので従来の envelope（`error.details.errors`）のまま。

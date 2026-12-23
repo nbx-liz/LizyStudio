@@ -12,6 +12,7 @@ import builtins
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
 from lizystudio.backends.types import DataRef
@@ -21,6 +22,7 @@ from lizystudio.services._job_lifecycle_types import (
     LifecycleEffects,
     Outcome,
     RunToken,
+    SlotHolder,
     SlotRule,
 )
 
@@ -53,6 +55,14 @@ class JobStoreLifecycle:
         """See :meth:`JobLifecycle.capture_reset_gen`."""
         return self._lc.capture_reset_gen()
 
+    def slot_holder(self) -> SlotHolder | None:
+        """See :meth:`JobLifecycle.slot_holder`."""
+        return self._lc.slot_holder()
+
+    def slot_gate(self) -> AbstractContextManager[SlotHolder | None]:
+        """See :meth:`JobLifecycle.slot_gate`."""
+        return self._lc.slot_gate()
+
     def create_and_reserve(
         self,
         *,
@@ -61,10 +71,12 @@ class JobStoreLifecycle:
         data_ref: DataRef,
         job_type: Literal["fit", "tune"],
         parent_job_id: str | None = None,
+        check: Callable[[], None] | None = None,
     ) -> tuple[Job, int] | None:
         """Create a ``pending`` job holding the slot, plus the request's reset
         generation. See :meth:`JobLifecycle.create_and_reserve`."""
         return self._lc.create_and_reserve(
+            check=check,
             backend_name=backend_name,
             config=config,
             data_ref=data_ref,

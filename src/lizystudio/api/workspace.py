@@ -18,6 +18,13 @@ from pydantic import BaseModel  # noqa: F401
 
 import lizystudio.security as security
 from lizystudio.api._lifecycle_http import launch_reserved, teardown_active_job
+from lizystudio.api._workspace_lock import (
+    launch_write,
+    require_config_unlocked,
+    require_data_unlocked,
+    require_same_inputs,
+    workspace_write,
+)
 from lizystudio.api.deps import get_broadcaster
 from lizystudio.api.errors import (
     ConfigImportError,
@@ -26,7 +33,6 @@ from lizystudio.api.errors import (
     JobConflictError,
     PathNotFoundError,
     ValidationError,
-    WorkspaceLockedError,
     WorkspaceNoConfigError,
     WorkspaceNoDataError,
 )
@@ -132,6 +138,7 @@ def require_relaunchable_config(ws: WorkspaceState, config: dict[str, Any]) -> N
 @router.get("/status", response_model=WorkspaceStatusResponse)
 def workspace_status(
     ws: WorkspaceState = Depends(get_workspace),
+    job_store: JobStore = Depends(get_job_store),
 ) -> dict[str, Any]:
     """Return current workspace state summary.
 
@@ -141,7 +148,12 @@ def workspace_status(
     A job writes its summary when it ends, so while one runs this is about an
     earlier job. Both live in memory only: a reset or a server restart clears
     them.
+
+    ``active_job`` is the job that locks the workspace, whatever launched it
+    (P-0129): the writes below refuse for exactly this job. It is ``null``
+    once the job has ended, and a paused Tune keeps it over a restart.
     """
+    holder = job_store.slot_holder()
     return {
         "has_data": ws.dataframe is not None,
         "has_config": bool(ws.config),
@@ -153,6 +165,7 @@ def workspace_status(
         if ws.data_ref
         else None,
         "current_job_id": ws.current_job_id,
+        "active_job": None if holder is None else asdict(holder),
         "files_root": str(security.ALLOWED_FILES_ROOT),
     }
 
@@ -193,7 +206,10 @@ def workspace_reset(
         timeout=_RESET_WAIT_TIMEOUT,
         interval=_RESET_WAIT_INTERVAL,
     )
-    ws.reset()
+    # P-0129: under the lifecycle lock, like every workspace write, so a
+    # request either wrote before this and is cleared, or sees the new epoch.
+    with job_store.lifecycle_lock:
+        ws.reset()
     return {"status": "ok"}
 
 
@@ -204,10 +220,13 @@ class DataPathRequest(BaseModel):
     path: str
 
 
-@router.post("/data/path", response_model=DataLoadResponse)
+@router.post(
+    "/data/path", response_model=DataLoadResponse, responses=problem_responses(409)
+)
 def data_load_path(
     body: DataPathRequest,
     ws: WorkspaceState = Depends(get_workspace),
+    job_store: JobStore = Depends(get_job_store),
 ) -> dict[str, Any]:
     """Load data from a local file path.
 
@@ -215,7 +234,12 @@ def data_load_path(
     subsequent exists / read operations so a symlink swap between the
     allow-list check and the actual load cannot redirect to a file
     outside ``ALLOWED_FILES_ROOT``.
+
+    P-0129: refused with 409 ``WORKSPACE_LOCKED`` while a job is pending or
+    running. A paused Tune admits it, because it needs the data to resume.
     """
+    epoch = ws.current_epoch()
+    require_data_unlocked(job_store)
     try:
         resolved = validate_path_within(Path(body.path), security.ALLOWED_FILES_ROOT)
     except ValueError as exc:
@@ -234,16 +258,22 @@ def data_load_path(
     data_ref = make_data_ref(
         df, source_type="path", path=str(resolved), filename=resolved.name
     )
-    ws.set_data(df, data_ref)
+    with workspace_write(ws, job_store, epoch=epoch, data=True):
+        ws.set_data(df, data_ref)
     return {"data_ref": asdict(data_ref), "memory_usage_bytes": memory_usage_bytes}
 
 
-@router.post("/data/upload", response_model=DataLoadResponse)
+@router.post(
+    "/data/upload", response_model=DataLoadResponse, responses=problem_responses(409)
+)
 async def data_upload(
     file: UploadFile,
     ws: WorkspaceState = Depends(get_workspace),
+    job_store: JobStore = Depends(get_job_store),
 ) -> dict[str, Any]:
-    """Upload a CSV/Parquet file."""
+    """Upload a CSV/Parquet file. Locked like ``POST /data/path`` (P-0129)."""
+    epoch = ws.current_epoch()
+    require_data_unlocked(job_store)
     filename = file.filename or "upload"
     suffix = Path(filename).suffix
     if suffix not in (".csv", ".parquet"):
@@ -258,18 +288,21 @@ async def data_upload(
         tmp.write(content)
         tmp_name = tmp.name
     try:
-        df = load_dataframe(tmp_name)
-    except Exception as exc:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise FileInvalidError(str(exc)) from exc
-    try:
+        try:
+            df = load_dataframe(tmp_name)
+        except Exception as exc:
+            raise FileInvalidError(str(exc)) from exc
         memory_usage_bytes = check_dataframe_memory(df)
-    except FileInvalidError:
+        data_ref = make_data_ref(
+            df, source_type="upload", path=tmp_name, filename=filename
+        )
+        with workspace_write(ws, job_store, epoch=epoch, data=True):
+            ws.set_data(df, data_ref)
+            ws.track_temp_file(tmp_name)
+    except BaseException:
+        # Refused or failed: the workspace does not own the staged file.
         Path(tmp_name).unlink(missing_ok=True)
         raise
-    data_ref = make_data_ref(df, source_type="upload", path=tmp_name, filename=filename)
-    ws.set_data(df, data_ref)
-    ws.track_temp_file(tmp_name)
     return {"data_ref": asdict(data_ref), "memory_usage_bytes": memory_usage_bytes}
 
 
@@ -398,36 +431,6 @@ def config_get(
     return get_legacy_config_view(ws)
 
 
-def _check_workspace_lock(job_store: JobStore) -> None:
-    """Raise ``WorkspaceLockedError`` iff a non-terminal job holds the slot.
-
-    P-0089 / Issue #279: the config must be immutable while a fit/tune
-    job is actively running, but **only while it is actively running**.
-    Once a job transitions to a terminal status (``completed`` /
-    ``failed`` / ``cancelled``), the workspace must accept config
-    writes again — even if the runner's ``finally`` block has not yet
-    called ``release_active`` to drop the slot.
-
-    Without this terminal-status carve-out, the post-fit re-fit flow
-    (``waitForJobDone`` returns the moment status flips, but
-    ``release_active`` lags by an arbitrary number of microseconds)
-    races against the lock and produces spurious 409s for clients
-    that did the right thing — see the ``jobs-refit.spec.ts`` E2E
-    failure that surfaced this.
-    """
-    holder = job_store.active_job_id
-    if holder is None:
-        return
-    holder_job = job_store.get(holder)
-    if holder_job is not None and holder_job.status in (
-        "completed",
-        "failed",
-        "cancelled",
-    ):
-        return
-    raise WorkspaceLockedError(holder)
-
-
 @router.put(
     "/config",
     response_model=ConfigUpdateResponse,
@@ -449,11 +452,12 @@ def config_update(
     RadioGroup) used to land mid-run and silently corrupt the config
     the job's checkpoint and ``meta.json`` were based on. Reject such
     writes with 409 ``WORKSPACE_LOCKED`` so the frontend can surface a
-    clear toast and re-sync. See ``_check_workspace_lock`` for the
-    terminal-status carve-out that lets the post-fit re-fit flow
-    proceed without racing against the runner's slot release.
+    clear toast and re-sync. A job that has ended locks nothing, even
+    before the runner frees its slot, so a re-fit right after a fit is
+    not refused.
     """
-    _check_workspace_lock(job_store)
+    epoch = ws.current_epoch()
+    require_config_unlocked(job_store)
     errors = validate_config(ws, body)
     _raise_if_blocking(errors)
     # P-0109 PR-4b: legacy PUT /config payloads still carry the
@@ -461,8 +465,8 @@ def config_update(
     # into ``ws.tuning_overrides`` so the storage rename stays
     # consistent, then store the stripped config so the workspace
     # never holds two copies of the same intent.
-    stripped = absorb_legacy_tuning(ws, body)
-    ws.set_config(stripped)
+    with workspace_write(ws, job_store, epoch=epoch):
+        ws.set_config(absorb_legacy_tuning(ws, body))
     # P-0124 (INV-W1): answer with the stored view, the same function
     # GET /config uses, never the request body. ``validation_errors``
     # stays the result for the submitted body, computed before absorb.
@@ -483,18 +487,21 @@ def config_patch(
     P-0089 / Issue #279: same running-lock semantics as
     ``config_update``. Patches against a locked workspace return 409
     so the frontend can drop the in-flight edit and re-fetch.
+
+    P-0129: the config is read and written in one step, so a patch cannot
+    undo another write that lands between the two.
     """
-    _check_workspace_lock(job_store)
-    if not ws.config:
-        raise WorkspaceNoConfigError()
-    ops = body.get("ops", [])
-    if not isinstance(ops, list):
-        raise InvalidPatchError("'ops' must be a list")
-    try:
-        patched = apply_config_patch(ws.config, ops)
-    except ValueError as exc:
-        raise InvalidPatchError(str(exc)) from exc
-    ws.set_config(patched)
+    with workspace_write(ws, job_store, epoch=ws.current_epoch()):
+        if not ws.config:
+            raise WorkspaceNoConfigError()
+        ops = body.get("ops", [])
+        if not isinstance(ops, list):
+            raise InvalidPatchError("'ops' must be a list")
+        try:
+            patched = apply_config_patch(ws.config, ops)
+        except ValueError as exc:
+            raise InvalidPatchError(str(exc)) from exc
+        ws.set_config(patched)
     # P-0124 (INV-W1): the stored view, as GET /config returns it.
     return {"config": get_legacy_config_view(ws)}
 
@@ -537,8 +544,8 @@ def config_tuning_overrides_update(
     sparse form. The same workspace-lock semantics as PUT /config apply:
     a tune job that is still running blocks the write with 409 (P-0089).
     """
-    _check_workspace_lock(job_store)
-    return update_tuning_overrides(ws, body)
+    with workspace_write(ws, job_store, epoch=ws.current_epoch()):
+        return update_tuning_overrides(ws, body)
 
 
 @router.post("/config/validate", response_model=ValidationResponse)
@@ -560,17 +567,23 @@ def config_validate(
 @router.post(
     "/config/upload",
     response_model=ConfigUpdateResponse,
-    responses=problem_responses(400, 422),
+    responses=problem_responses(400, 409, 422),
 )
 async def config_upload(
     file: UploadFile,
     ws: WorkspaceState = Depends(get_workspace),
+    job_store: JobStore = Depends(get_job_store),
 ) -> dict[str, Any]:
     """Load config from an uploaded YAML/JSON file.
 
     P-0124: a 2xx answers ``config`` with the stored view
     (:func:`get_legacy_config_view`), equal to the next ``GET /config``.
+
+    P-0129: refused with 409 ``WORKSPACE_LOCKED`` under a job, like
+    ``PUT /config``.
     """
+    epoch = ws.current_epoch()
+    require_config_unlocked(job_store)
     try:
         content = await read_upload_checked(file)
     except ValueError as exc:
@@ -582,7 +595,8 @@ async def config_upload(
         raise ConfigImportError(str(exc)) from exc
     errors = validate_config(ws, config)
     _raise_if_blocking(errors)
-    ws.set_config(config)
+    with workspace_write(ws, job_store, epoch=epoch):
+        ws.set_config(config)
     # P-0124 (INV-W1): the stored view, as GET /config returns it;
     # ``validation_errors`` is the result for the file that was read.
     return {"config": get_legacy_config_view(ws), "validation_errors": errors}
@@ -632,7 +646,13 @@ def workspace_fit(
     worker. A reset or a cancel between the two, or a failed wait,
     answers 409 ``JOB_CONFLICT``; the job is then ``cancelled`` or
     ``failed``.
+
+    P-0129: ``body.config`` is saved only while no job holds the slot. The
+    job starts only with the config, the Tune settings and the data this
+    request validated; when one of them changed since, the answer is 409
+    ``JOB_CONFLICT`` and no job is created.
     """
+    epoch = ws.current_epoch()
     # P-0086: apply body.config first so validate runs against what the
     # caller actually wants to fit, and so ws.config ends up matching
     # the config recorded in the job's meta.json.
@@ -651,18 +671,22 @@ def workspace_fit(
         # ``tuning`` block in the body into ``ws.tuning_overrides`` so
         # the storage rename stays consistent through every config-set
         # entry point.
-        ws.set_config(absorb_legacy_tuning(ws, candidate))
-    if not ws.config:
+        with launch_write(ws, job_store, epoch=epoch):
+            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            view = ws.launch_view()
+    else:
+        view = ws.launch_view()
+    if not view.config:
         raise WorkspaceNoConfigError()
-    if ws.dataframe is None or ws.data_ref is None:
+    if view.dataframe is None or view.data_ref is None:
         raise WorkspaceNoDataError()
-    errors = validate_config(ws, ws.config)
+    errors = validate_config(view, view.config)
     blocking = _blocking_errors(errors)
     if blocking:
         raise ValidationError(blocking)
     # P-0118: refuse a Fit over the memory budget before any job exists. The
     # worker checks again just before training, on the data it loaded.
-    too_heavy = fit_memory_errors(ws.backend, ws.config, ws.dataframe)
+    too_heavy = fit_memory_errors(view.backend, view.config, view.dataframe)
     if too_heavy:
         raise ValidationError(too_heavy)
     # CRITICAL-2: atomically claim the active slot and create the job
@@ -673,14 +697,15 @@ def workspace_fit(
     # are taken in one lock section; the launcher admits with them.
     reservation = job_store.create_and_reserve(
         backend_name=get_backend_name(ws),
-        config=ws.config,
-        data_ref=ws.data_ref,
+        config=view.config,
+        data_ref=view.data_ref,
         job_type="fit",
+        check=lambda: require_same_inputs(ws, view),
     )
     if reservation is None:
         raise JobConflictError(job_store.active_job_id or "unknown")
     job, reset_gen = reservation
-    dataframe = ws.dataframe
+    dataframe = view.dataframe
     job_id = launch_reserved(
         job_store,
         broadcaster,
@@ -689,7 +714,7 @@ def workspace_fit(
             ws=ws,
             job_store=job_store,
             broadcaster=broadcaster,
-            config=ws.config,
+            config=view.config,
             dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
@@ -715,9 +740,10 @@ def workspace_tune(
     overwrite ``ws.config`` at tune time. See ``workspace_fit`` above
     for the rationale behind the ``WorkspaceTuneRequest()`` default.
 
-    P-0119: admission and the 409 ``JOB_CONFLICT`` answers are the same
-    as for ``POST /fit``.
+    P-0119, P-0129: admission and the 409 ``JOB_CONFLICT`` answers are the
+    same as for ``POST /fit``.
     """
+    epoch = ws.current_epoch()
     # P-0086: same semantics as workspace_fit — body.config wins and
     # updates ws.config before tuning injection / validation runs.
     if body.config is not None:
@@ -730,10 +756,14 @@ def workspace_tune(
             raise ValidationError(blocking)
         # P-0109 PR-4b: divert any ``tuning`` block into
         # ``ws.tuning_overrides``; same compat shim as workspace_fit.
-        ws.set_config(absorb_legacy_tuning(ws, candidate))
-    if not ws.config:
+        with launch_write(ws, job_store, epoch=epoch):
+            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            view = ws.launch_view()
+    else:
+        view = ws.launch_view()
+    if not view.config:
         raise WorkspaceNoConfigError()
-    if ws.dataframe is None or ws.data_ref is None:
+    if view.dataframe is None or view.data_ref is None:
         raise WorkspaceNoDataError()
     # P-0109 PR-4b / INV-T6: materialize the effective Tune config from
     # ``ws.tuning_overrides`` into the per-job config snapshot at
@@ -743,8 +773,8 @@ def workspace_tune(
     # tuning injection (was inlined as a hardcoded ``{n_trials: 50,
     # timeout: None, space: {}}``); direction is now resolved through
     # the adapter (INV-T3) instead of via the hardcoded maximize set.
-    job_config = materialize_tuning_for_job(ws)
-    errors = validate_config(ws, job_config)
+    job_config = materialize_tuning_for_job(view)
+    errors = validate_config(view, job_config)
     blocking = _blocking_errors(errors)
     if blocking:
         raise ValidationError(blocking)
@@ -752,7 +782,7 @@ def workspace_tune(
     # tuning.optuna.space entries (inverted Range, log+low<=0). Kept out
     # of ``validate_config`` so the save gate (``PUT /config``) stays
     # permissive for WIP edits — see services.workspace docstring.
-    space_errors = validate_search_space_for_tune(ws, job_config)
+    space_errors = validate_search_space_for_tune(view, job_config)
     if space_errors:
         raise ValidationError(space_errors)
     # CRITICAL-2: atomic create + slot claim, see workspace_fit above.
@@ -761,13 +791,14 @@ def workspace_tune(
     reservation = job_store.create_and_reserve(
         backend_name=get_backend_name(ws),
         config=job_config,
-        data_ref=ws.data_ref,
+        data_ref=view.data_ref,
         job_type="tune",
+        check=lambda: require_same_inputs(ws, view),
     )
     if reservation is None:
         raise JobConflictError(job_store.active_job_id or "unknown")
     job, reset_gen = reservation
-    dataframe = ws.dataframe
+    dataframe = view.dataframe
     job_id = launch_reserved(
         job_store,
         broadcaster,

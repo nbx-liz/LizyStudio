@@ -1620,16 +1620,31 @@ HISTORY P-0128（2026-12-23 accepted）。一時停止は、実行中の round �
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-34a | adapter の中の一時停止、子 job の Pause / Resume の拒否、再開後の試行の番号 | 🚧 実装済み、PR 待ち | — |
+| v3-34a | adapter の中の一時停止、子 job の Pause / Resume の拒否、再開後の試行の番号 | ✅ merged 2026-12-23（`b40bdd7`） | #850 |
 
 **DoD:**
-- [ ] P-0128 の Acceptance Criteria 1〜12 を PR の CI で満たす
+- [x] P-0128 の Acceptance Criteria 1〜12 を PR の CI で満たす
+
+---
+
+## Phase v3-35: P-0129 — 学習中の Workspace の lock（Issue #843）
+
+HISTORY P-0129（2026-12-23 accepted）。学習中と一時停止中は、開き直した画面でも、残りの書き込み口でも、config を変えられないようにする。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | 🚧 実装済み、PR 待ち | — |
+| v3-35b | 画面: `active_job` による lock、lock の間の config の送信の停止、表示する job の維持 | ⬜ 未着手 | — |
+
+**DoD:**
+- [ ] v3-35a が P-0129 の Acceptance Criteria 1〜4 と 12 を満たす
+- [ ] v3-35b が Acceptance Criteria 5〜12 を満たす
 
 ---
 
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、次は `v3-35`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、次は `v3-36`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

@@ -93,12 +93,21 @@ class StatusDataRef(BaseModel):
     shape: list[int]
 
 
+class ActiveJobModel(BaseModel):
+    """The job that locks the workspace (P-0129)."""
+
+    job_id: str
+    status: Literal["pending", "running", "paused"]
+
+
 class WorkspaceStatusResponse(BaseModel):
     has_data: bool
     has_config: bool
     has_result: bool
     data_ref: StatusDataRef | None = None
     current_job_id: str | None = None
+    # P-0129: required, so a client can tell "no lock" from an old server.
+    active_job: ActiveJobModel | None
     # P-0088 / Issue #256: expose the active files root so E2E harnesses
     # (and anyone else running automated traffic) can fingerprint the
     # backend env and bail out on mismatch instead of attacking a dev

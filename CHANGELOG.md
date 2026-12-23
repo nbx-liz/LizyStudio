@@ -13,10 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pausing a Tune stops it at the next trial that ends (P-0128, #719). Until now the rest of the running round ran first, so a Tune of one round ran every trial before it was paused. Resume runs the trials that are left. A trial that is running is not cut short.
   - After an early pause, the first resumed trials can repeat trials that already ran, because lizyml starts its random phase again (nbx-liz/LizyML#482). In a Tune of 20 trials paused after 4, 4 trials were repeated; paused after 13, none.
 - The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
+- A config import and a data load no longer change the workspace under a job, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
+- `/fit` and `/tune` start a job only with the config, the Tune settings and the data they validated. When one of them changes while the job is starting, the answer is `409 JOB_CONFLICT` and no job is created; of two launches at once, the one that saved its config last can start (P-0129).
+- A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
+
+### Added
+
+- `GET /api/workspace/status` has `active_job`: the pending, running or paused job that locks the workspace, or `null` (P-0129, #843).
 
 ### Changed
 
 - A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
+- `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused, like the other config writes. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running, and still work while a Tune is paused. A script that loaded the next data during a training has to wait for its end (P-0129, #843).
+- A workspace write that a reset overtakes answers `409 WORKSPACE_RESET` and saves nothing. It used to write into the cleared workspace (P-0129).
 
 ## [0.11.0] - 2026-12-23
 

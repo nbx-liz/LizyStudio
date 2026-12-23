@@ -134,6 +134,28 @@ class WorkspaceState:
         with self._lock:
             self.tuning_overrides = overrides
 
+    # --- Launch inputs (P-0129) ---
+
+    def launch_view(self) -> WorkspaceState:
+        """This workspace as it is now, for one launch to validate and use.
+
+        A shallow copy: every write replaces a field and changes no object in
+        place, so a later write does not reach the copy.
+        """
+        with self._lock:
+            return copy.copy(self)
+
+    def has_inputs_of(self, view: WorkspaceState) -> bool:
+        """True while the config, the Tune settings and the data equal those
+        of *view* and no reset ran since."""
+        with self._lock:
+            return (
+                self._epoch == view._epoch
+                and self.data_ref == view.data_ref
+                and self.config == view.config
+                and self.tuning_overrides == view.tuning_overrides
+            )
+
     # --- Background job thread coordination (A-4) ---
 
     def current_epoch(self) -> int:
