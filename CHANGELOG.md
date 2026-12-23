@@ -9,20 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.11.0] - 2026-12-23
 
-A job-safety release: a training that would need too much memory is stopped before it starts (P-0118), a job no longer continues on other data than its own (P-0125), and a training process ends with its server (P-0126). lizyml moves to 0.24. The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+A job-safety release: a training whose estimated memory is over a budget is stopped before it starts (P-0118), a job is not continued when the loaded data does not match the fingerprint it recorded (P-0125), and a training process ends with its server (P-0126). lizyml moves to 0.24. The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
 
 ### Upgrade notes
 
-- **Training now has a memory budget, 4 GiB by default (P-0118, #729).** A Fit whose estimated memory is over it answers `422` instead of starting. With Auto Num Leaves on, that is a Max Depth of about 13 or more under the default settings. A Tune whose space or config can use a GPU fails before its first trial, because the estimate is for CPU training. Set `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` to another number of GiB (0.1 to 1,000,000), or to `off` for no check. Any other value stops the server from starting.
-- **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be re-tuned or resumed: the request is refused with `PICKLE_INCOMPATIBLE`, and the job stays. Finish a paused Tune before you upgrade.
-- **A Fit on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the Fit again.
-- **Re-tune and Resume now need the parent's own data (P-0125, #625).** With other data loaded, they used to run and mix two datasets in one job. They now answer `409 DATA_MISMATCH`. Load the original file again first; a copy or a new upload of it also works.
+- **Training now has a memory budget, 4 GiB by default (P-0118, #729).** A Fit whose estimated memory is over it answers `422` instead of starting. With Auto Num Leaves on, that is a Max Depth of about 13 or more under the default settings. A Fit or Tune whose memory cannot be estimated is refused too. A Tune whose space or config can use a GPU fails before its first trial, because the estimate is for CPU training. Set `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` to another number of GiB (0.1 to 1,000,000), or to `off` for no check. Any other value stops the server from starting.
+- **lizyml moves from 0.21 to 0.24 (`lizyml>=0.24.0,<0.25.0`, #829).** `STUDIO_FORMAT_VERSION` stays at 2, and lizyml still writes model format 5. Jobs made under lizyml 0.20 and 0.21 still open, predict and export. As with every lizyml minor, a Tune made under an earlier one cannot be unpaused, re-tuned or resumed: the request is refused with `400 PICKLE_INCOMPATIBLE`, whatever data is loaded, and the job stays as it was. Finish a paused Tune before you upgrade, or start a new one.
+- **A Fit or Tune on a feature column whose name a saved model cannot hold now fails (lizyml H-0147, #829).** These names are an empty name, a name with a line break, and a name that puts an `=` at the very start or end of the list of feature names. Under 0.21, a Fit with an empty name saved a model that could not be opened, and the other two completed. Rename the column in the data file and run the job again.
+- **Unpause, Re-tune and Resume now need the job's own data (P-0125, #625).** With other data loaded, Re-tune and Resume used to run and mix two datasets, and an Unpause ended the job as `failed`. All three now answer `409 DATA_MISMATCH`, and a paused job stays paused. Load the original file and send the request again; a copy or a new upload of it also works. This does not help against `PICKLE_INCOMPATIBLE` above, which is checked first.
 
 ### Added
 
-- **A training that would need too much memory is stopped before it starts (P-0118, #729).** LightGBM allocates memory for every configured leaf, so a deep Max Depth could end the process, and the server with it.
+- **A training whose estimated memory is over the budget is stopped before it starts (P-0118, #729).** LightGBM allocates memory for every configured leaf, so a deep Max Depth could end the process, and the server with it.
   - `POST /fit` answers `422 VALIDATION_ERROR` with the estimate, the budget and the setting to lower. The worker checks again just before training, the Fit after a Tune included; such a job fails with `TRAINING_MEMORY_REFUSED`.
-  - A Tune stops only the trials over the budget and goes on. The job shows one warning with their number, in place of one per trial. When no trial completes, `TUNING_FAILED` says how many were stopped for memory. A trial may use a little less than the whole budget (5/6 with 5 folds), so that the final Fit of the same parameters fits too.
+  - A Tune stops only the trials over the budget and goes on. Each run that stopped trials adds one warning with their number to the job, in place of one per trial, so a Tune that was paused and unpaused can show two. When no trial completes and the run stopped at least one for memory, `TUNING_FAILED` says how many. A trial may use a little less than the whole budget (5/6 with 5 folds), so that the final Fit of the same parameters fits too.
   - The estimate leaves out the data itself, isotonic calibration and the process's own memory.
 
 ### Changed
@@ -33,9 +33,9 @@ A job-safety release: a training that would need too much memory is stopped befo
 
 ### Fixed
 
-- Unpause, Re-tune and Resume no longer run on other data than the job's (P-0125, #625).
+- Unpause, Re-tune and Resume no longer run when the loaded data does not match the job's fingerprint (P-0125, #625). Under Changed is what the fingerprint of an older job cannot notice.
   - An unpause with other data ended a paused Tune as `failed`, and it could not be unpaused again. It is now refused with `409 DATA_MISMATCH`, and the job stays paused.
-  - Every Fit and Tune checks its data once more just before training. A job whose file was overwritten after it was loaded fails with `DATA_MISMATCH` instead of training on it.
+  - Every Fit and Tune checks its data once more just before training. A training that runs in its own process reads the file again, so when the file was overwritten with other data after it was loaded, the job fails with `DATA_MISMATCH` instead of training on it. A training inside the server uses the data that was loaded.
   - The three buttons show the server's message, which names the file to load, instead of only the HTTP status.
 - A training process no longer outlives its server (P-0126, #621). When the server stopped, was killed or crashed during a job that ran in its own process, the training went on to its end, took CPU and memory from the next job, and wrote a model into the directory of a job already marked `failed`. It now ends with the server. The job's status after a restart is unchanged.
 - Cancelling the selected job reports its end once. It ran the end-of-job handling twice, which sent two background notifications while the tab was not focused (#616).
