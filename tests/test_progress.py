@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import WebSocketDisconnect
 
 from lizystudio.ws.progress import ProgressBroadcaster, websocket_progress
 
@@ -410,6 +411,40 @@ class TestWebsocketProgressDisconnect:
         _run(run())
 
         assert "job-complete-unsub" not in broadcaster._queues
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            WebSocketDisconnect(code=1006),
+            RuntimeError('Cannot call "send" once a close message has been sent.'),
+        ],
+        ids=["disconnect", "already-closed"],
+    )
+    def test_failed_ping_ends_an_idle_connection(self, failure: Exception) -> None:
+        """Issue #622: an idle handler outlived its client, one ping at a time."""
+        ws = _make_websocket()
+        ws.send_text.side_effect = failure
+        broadcaster = ProgressBroadcaster()
+        real_wait_for = asyncio.wait_for
+
+        async def no_message(coro: Any, timeout: float) -> dict[str, Any]:
+            coro.close()
+            await asyncio.sleep(0)  # let the outer limit below fire
+            raise TimeoutError
+
+        async def run() -> None:
+            broadcaster.set_loop(asyncio.get_event_loop())
+            with patch(
+                "lizystudio.ws.progress.asyncio.wait_for", side_effect=no_message
+            ):
+                await real_wait_for(
+                    websocket_progress(ws, "job-idle", broadcaster), timeout=2.0
+                )
+
+        _run(run())
+
+        assert ws.send_text.await_count == 1
+        assert "job-idle" not in broadcaster._queues
 
 
 class TestWebsocketProgressThreadSafety:
