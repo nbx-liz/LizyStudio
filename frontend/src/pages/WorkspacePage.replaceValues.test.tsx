@@ -115,6 +115,7 @@ const regression = {
     evaluation: { metrics: ["rmse", "r2"] },
   },
 };
+const { tuning: _tuning, ...untunedRegression } = regression;
 const TARGETS: Record<string, Config & { split: Config }> = {
   "task only": { ...regression, split: FROM.split },
   // Without Tune settings, which a preset and a history entry then clear.
@@ -146,8 +147,9 @@ const TARGETS: Record<string, Config & { split: Config }> = {
       groups: { col: "c", n_splits: 3, stratify: "auto" },
     },
   },
+  // Without Tune settings as well.
   "the task, to KFold with 3 folds": {
-    ...regression,
+    ...untunedRegression,
     data: { path: "/moved/data.csv", target: "a" },
     split: KFOLD3,
     model: {
@@ -443,6 +445,57 @@ describe("what the server tells the Tune tab about its settings", () => {
       );
     });
 
+    it("are those of the task after a target save that was slow", async () => {
+      page.tuneDefaults = { binary: DEFAULTS, regression: [] };
+      const target = async (name: string) => {
+        fireEvent.click(
+          screen.getByRole("combobox", { name: "Target column" }),
+        );
+        fireEvent.click(await screen.findByRole("option", { name }));
+        await settle();
+      };
+      page.suggested = { a: "regression", y: "binary" };
+      await openTune(splitOnly);
+      await openTab("Fit");
+      // The server has saved the config, but its answer is still on its way.
+      let release = () => {};
+      page.slowAnswer = new Promise((resolve) => {
+        release = resolve;
+      });
+      await target("a");
+      expect(server.config).toMatchObject({ task: "regression" });
+      const reads = page.snapshotReads;
+      await openTab("Tune");
+      await settle();
+      expect(page.snapshotReads).toBe(reads + 1);
+      page.slowAnswer = null;
+      await act(async () => release());
+      await settle();
+      await target("y");
+      expect(server.config).toMatchObject({ task: "binary" });
+      expect(shownTune()).toMatchObject({
+        optimized: ["auc"],
+        additional: ["auc_pr", "brier", "logloss"],
+      });
+
+      const answerRead = holdSnapshot();
+      await perform("Load Preset");
+      expect(shownTune()).toMatchObject({
+        optimized: ["auc"],
+        additional: ["auc_pr", "brier", "logloss"],
+      });
+      await userEvent.click(button("precision_at_k"));
+      await settle();
+      expect(puts().at(-1)).toMatchObject({
+        tuning: {
+          evaluation: {
+            metrics: [...DEFAULTS, { precision_at_k: { k: 10 } }],
+          },
+        },
+      });
+      await answerRead();
+    });
+
     it.each(OPERATIONS)("go when the task changes; %s", async (operation) => {
       const model = { name: "lgbm", params: { objective: "ova" } };
       await openTune({
@@ -537,6 +590,31 @@ describe("what the panels kept beside the config before", () => {
       server.sent = [];
       await perform(operation);
       expect(server.sent).toHaveLength(1);
+      expect(row()).toBeNull();
+      expect(await addable()).toEqual(ADDABLE);
+    },
+  );
+
+  it.each(["Load Preset", "Undo", "Redo", "Import"] as const)(
+    "a row of the search space comes with a UI schema that is late; %s",
+    async (operation) => {
+      let answerSchema = () => {};
+      page.slowSchema = new Promise((resolve) => {
+        answerSchema = resolve;
+      });
+      const without = tuned({});
+      await openPage(tuned({ space: { min_split_gain: gain } }), without);
+      await openTab("Tune");
+      await perform(operation);
+      expect(row()).toBeNull();
+      await act(async () => answerSchema());
+      await settle();
+      expect(row()).toBeInTheDocument();
+      expect(screen.getByText("0.3 ~ 0.6")).toBeInTheDocument();
+      expect(await addable()).toEqual([]);
+
+      page.file = without;
+      await perform("Import");
       expect(row()).toBeNull();
       expect(await addable()).toEqual(ADDABLE);
     },

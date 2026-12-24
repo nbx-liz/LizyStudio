@@ -50,6 +50,12 @@ const initial = () => ({
   slowSnapshot: null as Promise<void> | null,
   /** While set, such a read fails once it is answered. */
   snapshotFails: false,
+  /** While set, the UI schema has not arrived. */
+  slowSchema: null as Promise<void> | null,
+  /** While set, the answer of a saved write is on its way. */
+  slowAnswer: null as Promise<void> | null,
+  /** The task the server suggests for a target. */
+  suggested: {} as Record<string, string>,
   snapshotReads: 0,
   /** The evaluation metrics of a task, and those the server suggests for a
    * Tune. */
@@ -93,7 +99,9 @@ async function answer(write: () => Promise<{ config: unknown }>) {
       : new Error("offline");
   }
   server.config = page.stored(withTuning(saved.config as Config, before));
-  return { config: copy(server.config), validation_errors: [] };
+  const config = copy(server.config);
+  await page.slowAnswer;
+  return { config, validation_errors: [] };
 }
 
 const textOf = (file: File) =>
@@ -149,6 +157,7 @@ export const workspaceMock = () => ({
     const all = await api.fetchColumns();
     return {
       ...all,
+      suggested_task: page.suggested[target ?? ""] ?? all.suggested_task,
       columns: all.columns.filter((column) => column.name !== target),
     };
   },
@@ -162,6 +171,7 @@ export const workspaceMock = () => ({
   }),
   fetchUiSchema: async () => {
     const schema = await api.fetchUiSchema();
+    await page.slowSchema;
     const metrics = (native: string[]) => ({ native, feval: [] });
     return {
       ...schema,

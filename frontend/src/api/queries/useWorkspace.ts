@@ -201,7 +201,7 @@ export function useWorkspaceStatus(options?: {
 /** The snapshot, and the task of the config it was read for. */
 type CachedTuningSnapshot = TuningSnapshot & { task: unknown };
 
-const cachedTask = (client: QueryClient) =>
+export const cachedTask = (client: QueryClient) =>
   client.getQueryData<Record<string, unknown>>(queryKeys.config())?.task;
 
 /**
@@ -239,19 +239,22 @@ export function useTuningSnapshot(options?: { enabled?: boolean }) {
 }
 
 /**
- * P-0131: `config` replaced the one the snapshot was read for, so read it
- * again; a read on its way ends. The defaults depend on the task only and stay
- * for the same one, with the new config's own space keys as the marked ones,
- * even if the new read fails. For another task nothing of it stays.
+ * P-0131: `config` came after one of the task `taskBefore`, so read the
+ * snapshot again; a read on its way ends. The defaults depend on the task only
+ * and stay for the same one, with the new config's own space keys as the marked
+ * ones, even if the new read fails. For another task nothing of it stays: a
+ * read during the write may have told of either task.
  */
 export function renewTuningSnapshot(
   client: QueryClient,
   config: Record<string, unknown>,
+  taskBefore: unknown,
 ) {
   const queryKey = queryKeys.tuningSnapshot();
   void client.cancelQueries({ queryKey });
   const before = client.getQueryData<CachedTuningSnapshot>(queryKey);
-  if (!before || before.task !== config.task) {
+  const same = before?.task === config.task && taskBefore === config.task;
+  if (!before || !same) {
     void client.resetQueries({ queryKey });
     return;
   }

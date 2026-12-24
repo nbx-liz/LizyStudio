@@ -8,7 +8,7 @@ import {
   summarizeValidationErrors,
 } from "@/api/errors";
 import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
-import { renewTuningSnapshot } from "@/api/queries/useWorkspace";
+import { cachedTask, renewTuningSnapshot } from "@/api/queries/useWorkspace";
 import { queryKeys } from "@/api/queryKeys";
 import {
   fetchConfig,
@@ -157,8 +157,9 @@ export function WorkspacePage() {
         // An older answer still on its way must not replace this one. The
         // cancel comes first: it puts back the state from before the read.
         void queryClient.cancelQueries({ queryKey: queryKeys.config() });
+        const taskBefore = cachedTask(queryClient);
         queryClient.setQueryData(queryKeys.config(), config);
-        renewTuningSnapshot(queryClient, config);
+        renewTuningSnapshot(queryClient, config, taskBefore);
       }
       setConfigNumber((number) => number + 1);
       serverPathRef.current = dataPathOf(config);
@@ -186,7 +187,12 @@ export function WorkspacePage() {
         showConfig(replaced, "answer");
         return;
       }
+      const taskBefore = cachedTask(queryClient);
       commitWriteAnswer(queryClient, saved);
+      const answered = answeredConfig(saved);
+      if (answered !== null && answered.task !== taskBefore) {
+        renewTuningSnapshot(queryClient, answered, taskBefore);
+      }
       serverPathRef.current = dataPathOf(saved?.config);
     },
     isLocked: lock.refusesWrites,

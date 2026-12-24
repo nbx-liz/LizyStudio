@@ -1242,7 +1242,7 @@ sticky footer に Config Import/Export と並べて配置する。
 
 Load Preset、Undo、Redo、Import、Apply to Fit の 5 つ。終わったあとは、Data Panel、Model Panel、保存の config、次の Fit / Tune が同じ設定を指す。
 
-- **反映:** 成功したら、答えの config（保存の view）を cache に入れ、終わっていない config の取得を取り消し、Data Panel の target、Task、列の設定、分割をそれに合わせる。何も送り返さない。Import も答えを使い、取り直さない。保存の config と同じ Preset は書き込みを省き、Data Panel だけを合わせる（どちらにも Tune の設定がないときも同じとみなす）。そのとき、前に断られた編集のエラーは消す。Tune の tab が使う `tuning-snapshot` は取り直す。届くまで、また取り直しが失敗したときは、`Modified` の印を config の探索範囲から出し、既定の metrics は Task が同じなら前のものを使う（Task が変われば捨てる）。部品が config と別に持つ状態（断られた数値の入力、手で足した探索の行、Re-tune の下書き、Fold の preview）は、新しい config で始め直す。読み込んでいない path の入力は消さず、あとで lock が終わっても、欄を使うまで残す。
+- **反映:** 成功したら、答えの config（保存の view）を cache に入れ、終わっていない config の取得を取り消し、Data Panel の target、Task、列の設定、分割をそれに合わせる。何も送り返さない。Import も答えを使い、取り直さない。保存の config と同じ Preset は書き込みを省き、Data Panel だけを合わせる（どちらにも Tune の設定がないときも同じとみなす）。そのとき、前に断られた編集のエラーは消す。Tune の tab が使う `tuning-snapshot` は取り直す。届くまで、また取り直しが失敗したときは、`Modified` の印を config の探索範囲から出し、既定の metrics は Task が同じなら前のものを使う。Task が変われば、ほかの保存による場合も含めて捨てる。部品が config と別に持つ状態（断られた数値の入力、手で足した探索の行、Re-tune の下書き、Fold の preview）は、新しい config で始め直す。読み込んでいない path の入力は消さず、あとで lock が終わっても、欄を使うまで残す。
 - **書き込みの間:** 画面に反映し終えるまでを書き込み中とする。Data Panel と Model Panel の入力とデータの読み込みは無効で、自動の補正は待つ。Fit / Tune は押せて、反映のあとの設定で始まる。
 - **mobile:** Data Panel が開いていなければ、画面の Task だけを合わせ、Fit / Tune は保存の config で始める。
 

@@ -100,6 +100,14 @@ export function SearchSpaceTable({
     const catalogKeys = new Set((catalog ?? []).map((c) => c.key));
     return additionalParams.filter((p) => p in space && !catalogKeys.has(p));
   });
+  // The UI schema may arrive after the config (P-0131).
+  const lateParams = (additionalParams ?? []).filter(
+    (p) =>
+      p in space &&
+      !addedParams.includes(p) &&
+      !catalog?.some((c) => c.key === p),
+  );
+  if (lateParams.length > 0) setAddedParams([...addedParams, ...lateParams]);
 
   const effectiveCatalog = useMemo(() => {
     if (!catalog) return [];
