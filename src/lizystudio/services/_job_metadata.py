@@ -30,6 +30,11 @@ from uuid import uuid4
 
 from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.security import validate_path_within
+from lizystudio.services._id_ledger import (
+    MAX_ID_DRAWS,
+    IdCandidatesExhaustedError,
+    IdLedger,
+)
 from lizystudio.storage.versions import read_versioned_json, write_versioned_json
 
 _logger = logging.getLogger(__name__)
@@ -201,15 +206,17 @@ class Job:
 class JobMetadataStore:
     """Disk-backed CRUD for job metadata (BLUEPRINT §3.4.2 / §3.4.4).
 
-    Owns nothing but ``jobs_dir`` and the read/write path. Concurrency,
-    cancel/pause, lineage and the model cache are external collaborators'
-    business — keeping this class side-effect-light makes it trivial to
-    set up in invariant tests.
+    Owns the read/write path and the ID ledger for ``jobs_dir``.
     """
 
     def __init__(self, jobs_dir: Path) -> None:
         self.jobs_dir = jobs_dir
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self._ids = IdLedger(jobs_dir)
+
+    def import_existing_ids(self) -> None:
+        """Record IDs left by older versions of the store."""
+        self._ids.import_existing()
 
     # --- Path resolution (A-10) ---
 
@@ -249,7 +256,22 @@ class JobMetadataStore:
         When *parent_job_id* is provided the new job is recorded as a
         child in the lineage graph (H-0062).
         """
-        job_id = f"job_{uuid4().hex[:8]}"
+        self.import_existing_ids()
+        for _ in range(MAX_ID_DRAWS):
+            job_id = f"job_{uuid4().hex[:8]}"
+            if not self._ids.claim(job_id):
+                continue
+            directory = self.jobs_dir.resolve() / job_id
+            try:
+                directory.mkdir()
+            except FileExistsError:
+                continue
+            break
+        else:
+            raise IdCandidatesExhaustedError(
+                f"All {MAX_ID_DRAWS} job ID candidates were already in use"
+            )
+
         job = Job(
             job_id=job_id,
             status="pending",
@@ -369,8 +391,6 @@ class JobMetadataStore:
 
     def save_meta(self, job: Job) -> None:
         """Write ``meta.json`` for *job* (creating its directory)."""
-        job_dir = self.job_dir(job.job_id)
-        job_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "job_id": job.job_id,
             "status": job.status,

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import Request
 
 from lizystudio.backends.types import DataRef
+from lizystudio.services._id_ledger import LEDGER_NAME
 from lizystudio.services._job_active_slot import ActiveJobSlot
 from lizystudio.services._job_control_flags import JobControlFlags
 from lizystudio.services._job_lifecycle import JobLifecycle
@@ -95,6 +96,10 @@ class JobStore(JobStoreLifecycle):
         # kept (aliasing the metadata store's) for call sites that read it.
         self._meta = JobMetadataStore(jobs_dir)
         self.jobs_dir = self._meta.jobs_dir
+        try:
+            self._meta.import_existing_ids()
+        except OSError:
+            _logger.exception("Could not import used IDs from %s", jobs_dir)
         self._slot = ActiveJobSlot(self._meta, metrics)
         self._flags = JobControlFlags(self._meta)
         self._lineage = JobLineage(self._meta)
@@ -208,25 +213,22 @@ class JobStore(JobStoreLifecycle):
         removed (existing children become orphaned).  An empty list is
         returned when the job does not exist.
         """
-        if not self._meta.job_dir(job_id).exists():
-            return []
-
-        removed: builtins.list[str] = []
-        if cascade:
-            # Iterative BFS to collect all descendants first so we never
-            # rmtree a directory while we still need to enumerate its
-            # siblings.
-            queue: builtins.list[str] = [job_id]
-            while queue:
-                current = queue.pop()
-                removed.append(current)
+        root = self.jobs_dir.resolve()
+        ledger = (root / LEDGER_NAME).resolve()
+        targets: builtins.list[tuple[str, Path]] = []
+        queue = [job_id]
+        # Collect the descendants before removing any directories.
+        while queue:
+            current = queue.pop()
+            target = self._meta.job_dir(current)
+            if target.parent != root or target == ledger or not target.is_dir():
+                continue
+            targets.append((current, target))
+            if cascade:
                 queue.extend(self._lineage.get_child_job_ids(current))
-        else:
-            removed.append(job_id)
 
-        for jid in removed:
-            target = self._meta.job_dir(jid)
-            if target.exists():
+        for jid, target in targets:
+            if target.is_dir():
                 # ignore_errors: a concurrent request_cancel (#152) can
                 # briefly stage a tempfile inside the victim tree, and
                 # rmtree's listdir → unlink cycle sees the stale entry
@@ -236,7 +238,7 @@ class JobStore(JobStoreLifecycle):
                 shutil.rmtree(target, ignore_errors=True)
             # Drop any cached deserialised model for this job (H-0084).
             self.model_cache.clear_for(str(self._meta.path_for(jid, "model")))
-        return removed
+        return [jid for jid, _ in targets]
 
     # --- H-0062 lineage + per-parent retune lock — delegated to JobLineage (#451) ---
 
