@@ -278,6 +278,7 @@ export function useDataLoad({
       return false;
     }
     if (
+      acceptedRef.current === null &&
       shownRef.current === null &&
       failedPathRef.current === null &&
       !loadedPathRef.current

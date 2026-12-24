@@ -479,6 +479,38 @@ describe("the end of the lock", () => {
     expect(server.configReads).toBe(1);
   });
 
+  it("a load that failed after the workspace was cleared leaves nothing", async () => {
+    server.active = PAUSED;
+    server.hasData = false; // the server was restarted
+    openPage();
+    const path = await pathInput(userEvent.setup());
+    await waitFor(() => expect(path).toBeEnabled());
+    const release = hold("columns");
+    fireEvent.change(path, { target: { value: "/data.csv" } });
+    await userEvent.click(screen.getByRole("button", { name: "Load" }));
+    await settle();
+    expect(screen.getAllByRole("table")).toHaveLength(1); // the preview
+    server.active = null;
+    server.hasData = false;
+    server.config = {};
+    server.columnsFail = true;
+    await jobDone();
+    await settle();
+    release();
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+    await settle();
+    expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
+    expect(screen.queryAllByRole("table")).toHaveLength(0);
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(server.sent).toEqual([{ call: "load", body: "/data.csv" }]);
+    server.columnsFail = false;
+    fireEvent.change(path, { target: { value: "/d.csv" } });
+    await userEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: /target/i })).toBeEnabled(),
+    );
+  });
+
   it("other data that no config names empties the panel", async () => {
     server.active = RUNNING;
     openPage();
