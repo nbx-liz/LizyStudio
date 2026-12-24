@@ -470,6 +470,15 @@ describe("the end of the lock", () => {
     expect(server.sent).toEqual([]);
   });
 
+  it("a page without data reads the config once", async () => {
+    server.hasData = false;
+    server.config = {};
+    openPage();
+    await unlocked();
+    await settle();
+    expect(server.configReads).toBe(1);
+  });
+
   it("other data that no config names empties the panel", async () => {
     server.active = RUNNING;
     openPage();

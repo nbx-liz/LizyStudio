@@ -266,10 +266,16 @@ export function WorkspacePage() {
       if (dataPanelRef.current?.clearData(statusRequestOf(status)) === false) {
         throw new Error("the status is older than the data");
       }
+      // Drop the config of the data that is gone. A page that never had any
+      // keeps its cache: dropping it would only fetch it again.
+      const cached = queryClient.getQueryData<Record<string, unknown>>(
+        queryKeys.config(),
+      );
+      const hadData = hydrationRef.current !== null || dataPathOf(cached);
       hydrationRef.current = null;
       serverPathRef.current = null;
       setHasData(false);
-      queryClient.removeQueries({ queryKey: queryKeys.config() });
+      if (hadData) queryClient.removeQueries({ queryKey: queryKeys.config() });
       return () => {};
     };
     if (!status.has_data) return showNoData();
