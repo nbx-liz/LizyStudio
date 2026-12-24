@@ -29,7 +29,9 @@
 #
 # Exit 0 — every past version was rejected with the expected envelope.
 # Exit 1 — at least one past version was silently loaded OR raised the
-# wrong error kind. Either case is a regression of the v3-26 invariant.
+# wrong error kind (a regression of the v3-26 invariant), OR was not
+# verified at all (Issue #836): its sidecar is missing, unreadable or names
+# another version. Also when the list names no past version to verify.
 
 set -euo pipefail
 
@@ -113,7 +115,9 @@ done
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Verifying rejection against runtime lizyml==${CURRENT_VERSION} ---"
-uv run python - "$ARTEFACT_DIR" "$CURRENT_VERSION" <<'PY'
+# Unquoted on purpose: one argument per version, as in the loop above.
+# shellcheck disable=SC2086
+uv run python - "$ARTEFACT_DIR" "$CURRENT_VERSION" $PAST_VERSIONS <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -125,28 +129,24 @@ from lizystudio.backends.lizyml import (
 
 artefact_dir = Path(sys.argv[1])
 current_version = sys.argv[2]
+past_versions = dict.fromkeys(sys.argv[3:])  # each once, in order
 failures: list[str] = []
 verified = 0
 
-for sub in sorted(artefact_dir.iterdir()):
-    if not sub.is_dir() or sub.name.startswith("."):
-        continue
-    meta_path = sub / "model_meta.json"
-    if not meta_path.exists():
-        continue
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    saved = meta["lizyml_version"]
+# Go through the versions that were asked for, not the directories found: a
+# version without a sidecar must fail here, not drop out (Issue #836).
+for saved in past_versions:
     if saved == current_version:
-        # Same major.minor — verification SHOULD succeed; that's a
-        # forward-compat sanity check, not a v3-26 failure.
-        try:
-            verify_pickle_compatibility(meta)
-        except PickleIncompatibleError as exc:
-            failures.append(
-                f"  {saved}: matching version unexpectedly rejected: {exc}"
-            )
-        else:
-            print(f"  {saved}: accepted (matches runtime) — ok")
+        continue  # not saved above either
+    try:
+        text = (artefact_dir / saved / "model_meta.json").read_text(encoding="utf-8")
+        meta = json.loads(text)
+        found = meta["lizyml_version"]
+    except Exception as exc:  # whatever is wrong with it, name the version
+        failures.append(f"  {saved}: not verified, no readable sidecar: {exc!r}")
+        continue
+    if found != saved:
+        failures.append(f"  {saved}: not verified, the sidecar names {found!r}")
         continue
     try:
         verify_pickle_compatibility(meta)
@@ -169,6 +169,9 @@ for sub in sorted(artefact_dir.iterdir()):
             f"  {saved}: SILENT LOAD against runtime {current_version} "
             f"(verify_pickle_compatibility returned without raising)"
         )
+
+if not verified and not failures:
+    failures.append("  no past version was verified")
 
 print()
 print(f"Verified {verified} past minor(s) against runtime {current_version}.")

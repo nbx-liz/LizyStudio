@@ -247,9 +247,12 @@ def get_preview(
         preview = df.iloc[:rows, :max_cols]
     else:
         preview = df.head(rows)
+    # Issue #855: as objects first, since a category or a nullable number
+    # refuses the empty string and a missing date cannot be serialized.
+    shown = preview.astype(object).where(preview.notna(), "")
     return {
         "columns": list(preview.columns),
-        "data": preview.fillna("").to_dict("records"),
+        "data": shown.to_dict("records"),
         "total_rows": len(df),
         "total_cols": total_cols,
     }
