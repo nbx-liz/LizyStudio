@@ -459,12 +459,23 @@ class DataRef:
 │   └── model_meta.json        # pickle schema + lizyml/lightgbm/optuna version info (H-0062)
 ├── job_002/
 │   └── ...
+├── .used_ids/                 # 使った id の台帳（P-0130）。job と推論の id ごとに空の file が 1 つ
+│   ├── job_001
+│   └── inf_001
 └── ...
 ```
 
 - デフォルト: `.lizystudio/jobs/`（カレントディレクトリ相対）
 - CLI オプション `lizystudio --jobs-dir /path/to/jobs` で変更可能
 - 設定ファイルでも指定可能
+
+**使った id の台帳（P-0130、#819）:** job と推論の id は 1 回しか使わない。
+
+- **予約:** 作成は、候補の id の file を `.used_ids/` に `O_CREAT | O_EXCL` で作り、作れた者だけがその id を使う。続けて job または推論の directory を `exist_ok` なしの `mkdir` で作る。先に「あるか」を調べて決めることはしない。同じ `jobs_dir` を見る 2 つの store や process の間でも成り立つ。
+- **引き直し:** 台帳の file か directory が「すでにある」ときだけ、新しい id を引く。100 回続いたら error にする。ほかの失敗は引き直さず、元の error を返す。
+- **削除:** job を消しても台帳の file は残り、その id はもう渡さない。`JobStore.delete` は `jobs_dir` の直下の job の directory だけを消し、台帳と `jobs_dir` 自体は消さない。
+- **取り込み:** `JobStore` を作るとき、`jobs_dir` にある job と推論の directory の名前（`meta.json` のない directory と、その下の推論を含む）を台帳に足す。失敗したら log に出し、起動、一覧、削除は続ける。取り込みが終わるまで新しい id は渡さず、その store で一度取り込みが成功するまでは作成のたびに取り込みをやり直す。
+- **覆えない範囲:** 台帳を見ない前の版が動いている間、取り込みより前に消した id、失われた台帳（HISTORY P-0130）。
 
 **H-0062 Phase B 追加ファイル:**
 - `model.pkl`: Tune 実行中に各 trial 完了毎に atomic rename で上書き保存される（クラッシュ耐性のための best-effort）。加えて `Model.tune()` が `self._study` をセットしてから `return` する前に、**確定版の最終 save を必ず 1 回実行する**。lizyml の `Model.tune()` は study を関数末尾でのみ内部フィールドに代入する契約のため、毎 trial save だけだと pickle に `_study=None` しか残らず、Re-tune / Resume で `load_checkpoint()` した Model が `lizyml: Cannot resume tuning: no previous tune() call` を発生させる（H-0062 Bugfix 2026-04-14）。再tune / resume 時はこの最終 save をソース・オブ・トゥルースとして `load_checkpoint()` でモデル状態（Optuna study 含む）を復元する。
@@ -519,6 +530,8 @@ class DataRef:
 │   └── ...
 └── ...
 ```
+
+`inf_id` は `InferenceStore` が引き、§3.4.4 の台帳で予約する。同じ id は、別の job の下でも使わない。`predictions.parquet` と `metrics.json` を先に、`meta.json` を最後に書くので、途中で失敗した推論は一覧に出ない（P-0130）。
 
 ---
 
