@@ -1655,9 +1655,22 @@ HISTORY P-0130（2026-12-24 accepted）。使った id の台帳を `jobs_dir/.u
 
 ---
 
+## Phase v3-37: P-0131 — config 全体を置き換える操作に Data 欄を合わせる（Issue #727）
+
+HISTORY P-0131（2026-12-24 accepted）。Load Preset、Undo、Redo、Import、Apply to Fit のあと、画面、保存の config、次の Fit / Tune が同じ設定を指すようにする。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-37a | 画面: 答えの config への追従、書き込みの間の入力の停止、preset の列の設定、評価の metrics の選び直し | 🚧 実装済み・PR 待ち | — |
+
+**DoD:**
+- [ ] P-0131 の Acceptance Criteria 1〜15 を PR の CI で満たす
+
+---
+
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、次は `v3-37`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、`v3-37` = P-0131、次は `v3-38`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

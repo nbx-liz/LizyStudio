@@ -939,9 +939,9 @@ step 値は `ui_schema.step_map` から取得。値が未設定の場合は plac
 
 | 要素 | コンポーネント | 説明 |
 |------|-------------|------|
-| メトリクス | Chip グループ（Toggle） | `ui_schema.option_sets.eval_metric[task]` から選択肢を生成。Task 変更時にデフォルト選択にリセット。クリックで ON/OFF |
+| メトリクス | Chip グループ（Toggle） | `ui_schema.option_sets.eval_metric[task]` から選択肢を生成。Task が変わり、選択中に新しい Task で使えないメトリクスがあれば、デフォルト選択（全部）にリセット（P-0131）。クリックで ON/OFF |
 
-Data Panel で Task が変更されたとき、`evaluation.metrics` をそのタスクのデフォルト値にリセットする。空選択の場合は Backend のランタイムデフォルトが使用される。
+Task が変わったとき、選択中に新しい Task で使えないメトリクスが 1 つでもあれば、`evaluation.metrics` をそのタスクのデフォルト値にリセットする。すべて使えれば選択を保つ。比べるのは名前で、`precision_at_k` のような引数つきの選択も保つ（P-0131）。空選択の場合は Backend のランタイムデフォルトが使用される。
 
 **Calibration セクション（config.calibration）:**
 
@@ -1236,7 +1236,15 @@ sticky footer に Config Import/Export と並べて配置する。
 | Undo | Button (ghost, icon) | Config の変更履歴を1ステップ戻す。履歴がない場合は disabled |
 | Redo | Button (ghost, icon) | Undo した変更を1ステップ進める。履歴がない場合は disabled |
 | Save Preset | Button (outline) | 現在の Config に名前を付けてローカルストレージに保存 |
-| Load Preset | Button (outline) | 保存済み Preset の一覧から選択してロード |
+| Load Preset | Button (outline) | 保存済み Preset の一覧から選択してロード。Preset にない `data` と `features` は今の config の値を使う（P-0131） |
+
+##### Config 全体を置き換える操作（P-0131）
+
+Load Preset、Undo、Redo、Import、Apply to Fit の 5 つ。終わったあとは、Data Panel、Model Panel、保存の config、次の Fit / Tune が同じ設定を指す。
+
+- **反映:** 成功したら、答えの config（保存の view）を cache に入れ、終わっていない config の取得を取り消し、Data Panel の target、Task、列の設定、分割をそれに合わせる。何も送り返さない。Import も答えを使い、取り直さない。保存の config と同じ Preset は書き込みを省き、Data Panel だけを合わせる。読み込んでいない path の入力は消さない。
+- **書き込みの間:** 画面に反映し終えるまでを書き込み中とする。Data Panel と Model Panel の入力とデータの読み込みは無効で、自動の補正は待つ。Fit / Tune は押せて、反映のあとの設定で始まる。
+- **mobile:** Data Panel が開いていなければ、画面の Task だけを合わせ、Fit / Tune は保存の config で始める。
 
 ##### デザイン仕様
 
@@ -1734,7 +1742,7 @@ Fit 完了と同じ評価項目に加え、探索結果（Best Params・収束�
 | 要素 | 説明 |
 |------|------|
 | パラメータテーブル | 探索で見つかった最適パラメータの一覧 |
-| Apply to Fit | Tune 実行時の **全 Config snapshot を復元**（best_params だけでなく全設定）し、Fit タブに切替。Widget 準拠: best_params を model.params に設定した上で、training / evaluation / calibration 等も Tune 時の設定を引き継ぐ |
+| Apply to Fit | Tune 実行時の **全 Config snapshot を復元**（best_params だけでなく全設定）し、Fit タブに切替。Widget 準拠: best_params を model.params に設定した上で、training / evaluation / calibration 等も Tune 時の設定を引き継ぐ。Data Panel も同じ設定になる（P-0131） |
 
 **Score:** Fit 完了と同じ仕様（IS / OOS / OOS Std）。Best Params で学習したモデルの評価値。
 
@@ -3156,7 +3164,7 @@ lizystudio_active_jobs 0.0
 - バリデーションエラーはフォームフィールドにインラインで表示
 - config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする
 - `validation_errors` を Model Panel の errors state（inline 表示と Fit / Tune の可否）に入れるのは、Model Panel 自身の書き込み（form の編集、Import、undo / redo、preset の load）だけ。Data Panel の書き込み（target の変更、CV の同期）、form の auto-reset、Apply to Fit は、toast だけで errors state に入れない。errors state は Model Panel の hook が持っていて、ほかの writer から届かないため
-- target の変更、preset の load、undo / redo は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中にある間（write funnel の `isFlushing()`）は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す
+- target の変更、preset の load、undo / redo、Import、Apply to Fit は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中、または始まろうとしている間は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断、Import と Apply to Fit は P-0131。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す
 - WebSocket の error メッセージは Training 画面のログに表示
 
 ---

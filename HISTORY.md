@@ -6673,3 +6673,122 @@ DC8 の test（6 と 7 の (b)）は、予防の形で合格とする。同じ i
 
 - Codex critique: 3 round（`ls-p0130-critique-20261223T142220Z-a8387575`）、どれも CHANGES_REQUESTED（major 11、7、5 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#819 comment 7999354120](https://github.com/nbx-liz/LizyStudio/issues/819#issuecomment-7999354120)）。
+
+### P-0131: config 全体を置き換える操作のあと、Data 欄を保存の config に合わせる（Change Gate: 画面間のデータフロー・共有状態の不変条件、Issue #727）
+
+- **Date**: 2026-12-24
+- **Status**: Accepted
+- **Related**: Issue #727、P-0129（`alignWithServer`）、P-0124（書き込みの答えを cache に入れる）、P-0122（履歴と preset の Tune 設定）、P-0110（書き込み中は操作を断る）、#861（Undo の履歴の粒度。別に扱う）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+Data 欄は、target、task、列の設定、分割、block を自分の state に持つ。config が別の経路で変わったとき、Data 欄が取り込むのは分割だけである。自動の保存と Fit / Tune の body では Data 欄の state が優先される。そのため、読み込んだ config が古い task で上書きされる。
+
+develop `afe8a65` で、二値分類の画面に回帰の config を入れた結果:
+
+| 操作 | 結果 | 確かめ方 |
+|---|---|---|
+| Load Preset（task と分割が違う） | 保存の直後に、Data 欄が二値分類で上書きする。Fit は二値分類の job として完了する | 本物の server と browser |
+| Load Preset（task だけ違う） | 保存は回帰、画面は二値分類。Fit は二値分類で送られ、objective と metric がない | 画面全体の test |
+| Undo / Redo | 分割が違えば上書き、同じなら食い違い | 本物の server と browser |
+| Import | Load Preset と同じ | 画面全体の test |
+| Apply to Fit（別の task の job から） | Load Preset と同じ | 画面全体の test |
+
+同じ操作で、ほかに 2 つの値が失われる。
+
+- **列の設定:** preset は `features` を持たず、`handleLoadPreset` も今の値を足さない。そのため、preset の書き込みには除外と型の指定がない。分割も変わったときは、続く自動の保存が画面の値を戻す。変わらなければ、次の保存か Fit / Tune まで保存の config にないままで、その前に reload すると列の分析の提案に戻る。
+- **評価の metrics:** Fit の欄が開いているとき、`MetricsChips` は、config の task が変わると metrics を全部選び直す。preset で `mae` だけを選んでいても、`rmse` と `mae` に変わる。
+
+#### Purpose
+
+config 全体を置き換える操作のあと、Data 欄、Model 欄、保存の config、次の Fit / Tune の body が、同じ設定を指すようにする。
+
+#### 設計
+
+対象は、config 全体を置き換える 5 つの操作: Load Preset、Undo、Redo、Import、Apply to Fit。
+
+1. **Data 欄を合わせる:** 書き込みが成功したら、答えの config（保存の view）を cache に入れ、続けて Data 欄の `alignWithServer` を呼ぶ。target、task、列の設定、分割、block が config のとおりになり、何も送り返さない。page が持つ task も config の値にする（mobile で Data 欄が開いていないときも）。
+   - 答えを cache に入れる時点で、まだ終わっていない config の取得を取り消す（書き込みの間に始まったものを含む）。古い答えが後から cache に入らないようにする。
+   - 保存の config と同じ preset で書き込みが省かれたときも、cache の config に Data 欄を合わせる。拒否された task の変更が Data 欄に残っていることがあるため。
+   - 利用者が Data source の欄に入力し、まだ読み込んでいない path は消さない。
+2. **画面に反映してから終わる:** 書き込みは、Data 欄への反映が済むまで「実行中」として扱う。書き込みを待って始まる Fit / Tune は、合わせたあとの値で body を作る。
+3. **Import も同じ経路にする:** `POST /config/upload` を送る前から、答えを 1 のとおり反映するまで、「書き込み中」の印を持つ。成功、拒否、通信の失敗のどれでも外す。答えに保存の view があるので、成功のあとの取り直しはやめる（view のない答えのときだけ、今と同じく取り直す）。
+4. **Load Preset は列の設定を保つ:** `data` と同じように、preset に `features` がなければ今の config の `features` を足す。
+5. **自動の補正は、使える値を変えない:** task が変わったときの評価の metrics の選び直しは、選択中に、その task で使えない metric があるときだけ行う。比べるのは metric の名前で、`precision_at_k` のような引数つきの選択も保つ。空のときに補う動作と、task が変わらないときに何もしない動作は変えない。
+6. **書き込みの間は重ねない:** 5 つの操作は、config の書き込みが queue か実行中、または始まろうとしているときは断る（今の Load Preset、Undo、Redo と同じ。Import と、2 か所の Apply to Fit に広げる）。5 つの操作の書き込みが終わるまで、Data 欄（データの読み込みを含む）と Model 欄の入力を無効にし、自動の補正も待つ。補正が必要かは、合わせたあとの config で決める。こうしないと、書き込みの間の変更や補正が、前の task の config 全体を後から送る。
+
+書き込みのあとの画面の値は、server の答えのとおりにする。送る body で今と違うのは、Load Preset に足す `features` だけである。値の出どころは次のとおり。task だけ、分割だけ、両方のどれが違っても同じである。
+
+| 項目 | Load Preset | Undo / Redo | Import | Apply to Fit |
+|---|---|---|---|---|
+| task、分割、block、calibration | preset | 履歴の entry | file | job の config |
+| path、target、group と time の列（block 分割の列は分割に含む）、列の設定 | 今の config | 履歴の entry | file | job の config |
+| `model.params`（objective、metric、Tune の `inner_valid` を含む）、評価の metrics | preset | 履歴の entry | file | job の config。`model.params` には best params を重ねる |
+| `training` の `inner_valid` と「利用者が選んだ」の印 | preset | 履歴の entry | file | job の config。印は `false`（今と同じ） |
+| Tune の設定（Tune の評価の metrics を含む） | preset。なければ `tuning: null` を送って消す（P-0122） | 履歴の entry。なければ同左 | server が返す view（今と同じ） | `tuning` を送らず、workspace の今の値を保つ（今と同じ） |
+
+- 書き込みのあとに残る自動の補正は、今ある補正だけである: objective、metric、評価の metrics が空か、task が変わって使えないとき、`inner_valid` が分割と合わないとき。補正は今と同じく別の書き込みになる。
+- server が拒否する組み合わせは、補正の前に 422 になる。
+- 拒否された書き込み（409、422）と通信の失敗では、送った config を Data 欄にも cache にも入れない。cache は、今と同じく server の値を取り直すことがある。
+
+#### Impact scope
+
+- `useConfigWriteFunnel.ts`（どの操作の書き込みが終わったかを伝える）、`WorkspacePage.tsx`、`useModelPanelData.ts`、`ModelPanel.tsx`、`useDataPanel.ts`、`DataPanel.tsx`、`MetricsChips.tsx`、`TuneTrialsSection.tsx` と `ConvergenceSignalPanel.tsx`（2 か所の Apply to Fit）、その test、BLUEPRINT §4 と §6.3、CHANGELOG。
+- API、OpenAPI、`BackendAdapter`、共通型、保存の形式、preset の保存の形式は変えない。server は変えない。
+
+#### Compatibility
+
+- Load Preset などのあとに、Data 欄の表示が変わる。今は古い表示が残っていた。
+- Undo / Redo は、履歴の entry の列の設定と target も画面に戻す。今も保存の config はその値に変わっていたが、次の自動の保存と Fit が画面の値で上書きしていた。
+- 利用者が Data 欄で task を変えたときも、5 の規則になる。選択中の metric がすべて新しい task でも使えれば、選択を保つ（今は全部を選び直す）。
+- 5 つの操作の書き込みの間、Data 欄と Model 欄の入力が無効になる。どの config の書き込みの間も、Import と Apply to Fit が無効になる。
+
+#### 覆えない範囲
+
+- **画面に項目のない分割の設定:** `split.groups.shuffle` のように Data 欄が持たない値は、保存には入るが、次の自動の保存と Fit / Tune で落ちる。今と同じで、Data 欄での編集や reload のあとも同じである。
+- **Tune の設定の食い違い:** Apply to Fit は workspace の Tune の設定を保つ。別の task の job から適用すると、Tune の評価の metrics が前の task のまま残ることがある。Import も、server が今の Tune の設定を重ねることがある。今と同じ。
+- **Apply to Fit の評価の metrics:** Tune の tab から適用すると、Fit の欄は適用のあとに開くので、task の変化に気づかない。job の config に、その task で使えない評価の metric があれば残る。job は同じ config で実行済みなので、普通は起きない。
+- **読み込みの途中:** データの読み込み中に 5 つの操作を行うと、読み込みの終わりが target と task を消すことがある。今と同じ。
+- **履歴の粒度:** Data 欄での変更は履歴に入らず、自動の補正は入る。Undo で戻る先は今と同じ（#861）。
+- **別のデータの config:** Import や Apply to Fit の config が、読み込み中のデータと違う path や列を指すとき、データは読み込み直さない。画面は config の target と列の設定を示し、Fit は今と同じく、読み込み中のデータの path を送る。
+- **列が表示されていないとき:** Data 欄に列がなければ、全体は合わせない。除外した列の型は保存されないので、提案の型に戻る。今と同じ。
+- **mobile:** Data の tab を離れて戻ると、Data 欄は読み込んだデータを表示しない。今と同じで、この Proposal では直さない。離れている間に読み込んだ preset の Fit は、保存の config で始まる。
+- **config のない答え:** 2xx なのに config がない答えでは、今の動作のまま（P-0124）で、Data 欄は合わせない。
+- **ほかの tab の書き込み:** 開いている画面が Data 欄の全体を合わせるのは、P-0129 の時点（reload、lock の終わり）だけである。
+
+#### Alternatives
+
+- **task だけを取り込む:** 今の分割の取り込みに task を足す。変更は小さいが、列の設定と target で同じ食い違いが残る。取り込んだ値が保存を 1 回起こす点も変わらない。
+- **Data 欄の state をやめて、cache の config から直接表示する:** 二重の state がなくなる根本の形だが、編集の途中の値、cutoff の一時的な状態、保存の書き手をすべて書き直すことになる。この不具合の修正としては大きすぎる。
+- **Fit / Tune の body で保存の task を優先する:** Fit は直るが、自動の保存による上書きと、画面の食い違いが残る。利用者が task を変えた直後の Fit が、前の task で始まることもある。
+
+#### 試作の結果
+
+設計 1、4、5 と、Import の答えを使うところを手元で試した（commit はしていない）。画面全体の test で、Load Preset（task だけ、分割だけ、両方）、Undo と Redo（task と分割が違う entry）、Import と Apply to Fit（両方が違う config）を行った。どれも書き込みは 1 回だけ（Import は自動の保存が 0 回）になり、画面と保存の config が一致した。Load Preset と Apply to Fit では Fit の body も一致した。既存の画面の test は、書き込みの完了の通知の引数と、Import のあとの取り直しを直接見る 4 件だけが失敗した。後者は、3 で取り直しをやめるので、test の期待を変える。設計 6 がないと、書き込みの間に変えた Folds が、前の metrics と一緒に後から保存されることも確かめた。2 の「画面に反映してから終わる」は試していない。
+
+#### Acceptance Criteria
+
+「答えと一致する」は、Data 欄に項目のある値について言う。body は、今の組み立ての規則（読み込んだデータの path、列の配列、分割の形）を通した値で比べる。各行は、画面が落ち着くまでに送られた config の書き込み、upload、Fit / Tune の回数と body、開いている欄の表示で確かめる。各行の test は、対応する設計を外すと失敗することを、実装の PR で示す。
+
+1. [ ] 5 つの操作のそれぞれを、task だけ、分割だけ、両方が違う、補正の要らない config で行う（5 × 3）。送ったものは操作の 1 回だけで、body は、Load Preset と Undo / Redo が表の値（Tune の設定がなければ `tuning: null`）、Apply to Fit が表の値で `tuning` なし、Import が選んだ file。Data 欄の target、task、列の設定、分割と、Model 欄の選択肢と値が、server の答えと一致する。画面に出る値を 1 つ、答えだけで変えて確かめる。Import は、取り直しなしで一致する。
+2. [ ] 1 のあとの Fit と Tune の body、Folds を変えたあとの書き込み（1 回）が、変えた Folds のほかは答えと一致する。
+3. [ ] task の違う config の書き込みを止めている間に Fit（別に Tune）を押す。放すまで job は始まらず、放したあとの body は答えの config と一致する。5 つの操作のそれぞれで行う。止めている間に Tune の tab を開いても、前の task の config は送られず、必要な補正は放したあとに、新しい task の config で送られる。
+4. [ ] 列の除外と型を提案から変え、task と分割が同じ preset を読み込む。保存の config に残り、直後の reload のあとも画面に出る。
+5. [ ] Fit の欄を開いたまま別の task の config を入れたとき、評価の metrics の選択（一部だけ、引数つき）は、その task で使えれば変わらない。空か、使えない metric があれば、その task の全部の metric を選ぶ書き込みが 1 回だけ増える。task が同じなら選び直さない。利用者が task を変え、使えない metric があるときは、今と同じく選び直す。
+6. [ ] 同じ block 列の block 分割で、cutoff、mode、stratify だけが違う config を入れる。Data 欄と次の Fit の body が答えと一致し、送り返しはない。
+7. [ ] 利用者の分割の方法の変更が拒否され、その選択を保つ印がまだ残っている間に、別の方法と別の task の preset の答えが届くと、その方法と task が画面に出て、送り返しはない。
+8. [ ] task の変更が拒否されたあと、保存の config と同じ preset を読み込む。書き込みは 0 回で、Data 欄は保存の task に戻り、Fit はその task で始まる。
+9. [ ] それぞれの書き込みを止めている間に、待機中なら送れる 5 つの操作（file の入力と 2 か所の Apply to Fit を含む）を試しても、何も送られず、後からも送られない。5 つの操作の button と、Data 欄と Model 欄の入力は無効である。成功、422、通信の失敗のあとは、また使える。409 のあとは、P-0129 の lock が解けたら使える。失敗そのものでは、送った config を画面にも cache にも入れない（取り直しで server の値が出るのはよい）。
+10. [ ] Data 欄の変更と target の選択のそれぞれで、書き込みの前の GET を止めている間は、5 つの操作が断られる。放すと、その変更の書き込みだけが、意図した body で 1 回送られる。
+11. [ ] 操作の前、または書き込みの間に始まった config の取得が、操作のあとで古い答えを返しても、画面と保存は変わらず、何も送られない。
+12. [ ] 読み込んでいない path の入力が、5 つの操作のあとも残る。
+13. [ ] mobile で Model の tab から task の違う preset を読み込むと、Fit はその task で始まり、Model 欄の objective の選択肢もその task のものになる。
+14. [ ] 本物の server と browser で、回帰の preset を保存し、二値分類に変え、preset を読み込み、Fit が回帰の job として完了する。
+15. [ ] BLUEPRINT §4 と §6.3、CHANGELOG を変更に合わせる。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0131-critique-20261224T095934Z-9bc34546`）、どれも CHANGES_REQUESTED（major 9、9、6 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#727 comment 8029723109](https://github.com/nbx-liz/LizyStudio/issues/727#issuecomment-8029723109)）。
