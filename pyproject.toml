@@ -142,6 +142,10 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Remove each passing test's tmp_path when it ends (#847); tests/conftest.py removes an
+# explicit --basetemp after a passing run. Keep everything for debugging with
+# ``-o tmp_path_retention_policy=all``.
+tmp_path_retention_policy = "failed"
 # Default run excludes quarantined tests; CI runs them in a non-blocking
 # job (see .github/workflows/ci.yml). Local runs stay retry-free so
 # flaky tests remain visible during development — see CLAUDE.md §8.

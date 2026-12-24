@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -10,6 +12,30 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.server import create_app
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Remove an explicit --basetemp after a fully passing run (#847).
+
+    pytest removes the base directory itself only when it chose the location. It
+    empties a given basetemp on first use, so nothing kept there was safe before. A run
+    that never used it has not emptied it, and the directory is left alone.
+    """
+    config = session.config
+    given = config.option.basetemp
+    if not given or exitstatus != 0:
+        return
+    if config.getini("tmp_path_retention_policy") != "failed":
+        return
+    if config._tmp_path_factory._basetemp is None:  # type: ignore[attr-defined]
+        return
+    try:
+        shutil.rmtree(given)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        warnings.warn(f"could not remove basetemp {given}: {exc}", stacklevel=1)
 
 
 @pytest.fixture(autouse=True)
