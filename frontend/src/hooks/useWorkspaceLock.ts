@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   lastStatusRequest,
@@ -5,11 +6,15 @@ import {
   statusRequestOf,
   useWorkspaceStatus,
 } from "@/api/queries";
+import { queryKeys } from "@/api/queryKeys";
 import type { WorkspaceStatus } from "@/api/workspace";
 import type { WorkspaceLockState } from "./workspaceLockContext";
 
 /** Status poll period while locked, and retry period of a failed unlock. */
 export const LOCK_POLL_MS = STATUS_POLL_MS;
+
+const sameDataRef = (a?: WorkspaceStatus, b?: WorkspaceStatus) =>
+  JSON.stringify(a?.data_ref ?? null) === JSON.stringify(b?.data_ref ?? null);
 
 interface Floor {
   /** Only an answer to a status request sent after this one counts. */
@@ -74,10 +79,11 @@ export function useWorkspaceLock(
   lockedRef.current = locked;
   /** Counts the locks, so what one of them refused is not mixed with another. */
   const lockNumberRef = useRef(0);
-  const refusalsRef = useRef(0);
-  const preparingRef = useRef(false);
-  const holderRef = useRef(holder);
-  holderRef.current = holder;
+  /** Counts every sign of another job; the job may have ended since. */
+  const rivalsRef = useRef(0);
+  if (holder !== null) rivalsRef.current += 1;
+  /** `rivalsRef` at the start of the launch being prepared. */
+  const preparingRef = useRef<number | null>(null);
 
   const recheck = useCallback(() => {
     void refetch();
@@ -93,7 +99,7 @@ export function useWorkspaceLock(
   );
 
   const onRefused = useCallback(() => {
-    refusalsRef.current += 1;
+    rivalsRef.current += 1;
     holdUntilNextAnswer(false);
   }, [holdUntilNextAnswer]);
 
@@ -117,7 +123,8 @@ export function useWorkspaceLock(
    * Start a launch that first waits for the page's own writes. New input is
    * off at once, but writes already begun may still land until `send` runs.
    * If the page hears of another job meanwhile, by a status or by the refusal
-   * of such a write, neither goes out.
+   * of such a write, neither goes out, also when that job has ended: the
+   * config they were made for may have changed.
    */
   const launch = useCallback(
     <P, T>(
@@ -125,15 +132,15 @@ export function useWorkspaceLock(
       send: (prepared: P) => Promise<T>,
     ): Promise<T> => {
       const run = async () => {
-        preparingRef.current = true;
-        const refusals = refusalsRef.current;
+        const rivals = rivalsRef.current;
+        preparingRef.current = rivals;
         let prepared: P;
         try {
           prepared = await prepare();
         } finally {
-          preparingRef.current = false;
+          preparingRef.current = null;
         }
-        if (holderRef.current !== null || refusalsRef.current !== refusals) {
+        if (rivalsRef.current !== rivals) {
           throw new Error("Another job is using the workspace");
         }
         return send(prepared);
@@ -148,16 +155,13 @@ export function useWorkspaceLock(
   const isLocked = useCallback(() => lockedRef.current, []);
   const lockNumber = useCallback(() => lockNumberRef.current, []);
   const refusesWrites = useCallback(
-    () =>
-      lockedRef.current &&
-      !(preparingRef.current && holderRef.current === null),
+    () => lockedRef.current && preparingRef.current !== rivalsRef.current,
     [],
   );
 
   const prepareUnlockRef = useRef(prepareUnlock);
   prepareUnlockRef.current = prepareUnlock;
-  const statusRef = useRef(status);
-  statusRef.current = status;
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (held) {
       setAligned(false);
@@ -167,11 +171,24 @@ export function useWorkspaceLock(
     if (aligned) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // From the cache: the last answer may not have been rendered yet.
+    const latest = () =>
+      queryClient.getQueryData<WorkspaceStatus>(queryKeys.workspaceStatus());
     const attempt = async () => {
       try {
-        if (statusRef.current === undefined) return;
-        const commit = await prepareUnlockRef.current(statusRef.current);
+        const answer = latest();
+        if (answer === undefined) return;
+        const commit = await prepareUnlockRef.current(answer);
         if (cancelled) return;
+        const now = latest();
+        if ((now?.active_job ?? null) !== null) {
+          // The next render ends this attempt, unless that job is gone by then.
+          timer = setTimeout(attempt, 0);
+          return;
+        }
+        // Other data turned up meanwhile. Start over only now: a read left
+        // behind would land after the unlock.
+        if (!sameDataRef(now, answer)) return void attempt();
         commit();
         lockNumberRef.current += 1;
         setAligned(true);
@@ -187,7 +204,7 @@ export function useWorkspaceLock(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [held, aligned]);
+  }, [held, aligned, queryClient]);
 
   const unread = !held && !aligned && failed;
   const state = useMemo<Omit<WorkspaceLockState, "launch">>(

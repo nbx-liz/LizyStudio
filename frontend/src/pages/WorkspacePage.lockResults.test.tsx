@@ -257,26 +257,31 @@ describe("the controls of a locked page", () => {
 
 describe("a failed cancel", () => {
   it("does not unlock; the end of the job does", async () => {
-    server.active = RUNNING;
     server.cancelFails = true;
     const user = userEvent.setup();
-    openPage("/?job_id=job_other");
+    openPage();
+    await waitFor(() => expect(folds()).toBeEnabled());
+    await settle();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(server.active?.job_id).toBe("job_mine"));
     await user.click(await screen.findByRole("button", { name: /^Cancel$/ }));
     expect(folds()).toBeDisabled();
+
     await user.click(
       await screen.findByRole("button", { name: /Yes, Cancel/ }),
     );
-    await waitFor(() => expect(mockToast.error).toHaveBeenCalledTimes(1));
-    expect(server.cancels).toBe(1);
+    await waitFor(() => expect(server.cancels).toBe(1));
     await settle();
+    expect(server.active?.job_id).toBe("job_mine");
     expect(folds()).toBeDisabled();
     expect(screen.getByTestId("running-info-bar")).toBeVisible();
+    expect(mockToast.error).toHaveBeenCalledTimes(1);
 
     server.active = null;
-    server.jobs.job_other.status = "completed";
+    server.jobs.job_mine.status = "completed";
     await comeBack();
     await waitFor(() => expect(folds()).toBeEnabled());
-    expect(server.sent).toEqual([]);
+    expect(server.sent.map(({ call }) => call)).toEqual(["fit"]);
   });
 });
 

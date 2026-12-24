@@ -344,6 +344,72 @@ describe("the end of the lock", () => {
     });
   });
 
+  it("takes over data that came while older data was being read", async () => {
+    server.active = RUNNING;
+    openPage();
+    await shown();
+    await settle();
+    const theirs = (path: string) => {
+      server.file = path.slice(1);
+      server.columns = ["a", `only_${path[1]}`, "y"];
+      server.config = { ...copy(CONFIG), data: { path, target: "y" } };
+    };
+    const older = hold("columns");
+    theirs("/b.csv");
+    server.active = null;
+    await jobDone();
+    await settle();
+    const newer = hold("columns");
+    theirs("/c.csv");
+    await jobDone();
+    await settle();
+    older();
+    await settle();
+    expect(page.locked).toBe(true);
+    newer();
+    await unlocked();
+    await settle();
+    expect(await pathInput(userEvent.setup())).toHaveValue("/c.csv");
+    expect(screen.getAllByText(/only_c/).length).toBeGreaterThan(0);
+    expect(server.sent).toEqual([]);
+
+    fireEvent.change(folds(), { target: { value: "4" } });
+    fireEvent.blur(folds());
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0].body).toMatchObject({ data: { path: "/c.csv" } });
+  });
+
+  it.each([false, true])(
+    "a reset during the unlock leaves nothing to land after it (read fails: %s)",
+    async (fails) => {
+      server.active = RUNNING;
+      openPage();
+      await shown();
+      await settle();
+      const release = hold("columns");
+      server.file = "b.csv";
+      server.columns = ["a", "only_b", "y"];
+      server.config = {
+        ...copy(CONFIG),
+        data: { path: "/b.csv", target: "y" },
+      };
+      server.active = null;
+      await jobDone();
+      await settle();
+      // Another client resets the workspace while B is read.
+      server.hasData = false;
+      server.config = {};
+      server.columnsFail = fails;
+      await jobDone();
+      await settle();
+      expect(page.locked).toBe(true);
+      release();
+      await settle();
+      await settle();
+      expect(server.sent).toEqual([]);
+    },
+  );
+
   it("keeps data loaded here under a paused Tune", async () => {
     server.active = PAUSED;
     openPage();
@@ -592,6 +658,37 @@ describe("edits around the lock", () => {
     await settle();
     expect(server.sent).toEqual([]);
     expect(folds()).toBeDisabled();
+  });
+
+  it("a launch that waited gives both up also when the other job has ended", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    const release = hold("GET /config");
+    fireEvent.change(folds(), { target: { value: "8" } });
+    fireEvent.blur(folds());
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    // Another tab saves another setting and starts a job, which ends.
+    server.config = { ...copy(CONFIG), evaluation: { metrics: ["logloss"] } };
+    server.active = RUNNING;
+    await jobDone();
+    await screen.findByTestId("running-info-bar");
+    server.active = null;
+    await jobDone();
+    await settle();
+    release();
+    await unlocked();
+    await settle();
+    expect(server.sent).toEqual([]);
+    expect(folds()).toHaveValue("5");
+
+    fireEvent.change(folds(), { target: { value: "4" } });
+    fireEvent.blur(folds());
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0].body).toMatchObject({
+      split: { n_splits: 4 },
+      evaluation: { metrics: ["logloss"] },
+    });
   });
 
   it.each([

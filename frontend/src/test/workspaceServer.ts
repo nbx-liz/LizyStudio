@@ -97,14 +97,12 @@ export function resetServer() {
 /** Keep back every answer of `call` until the returned function is called. */
 export function hold(call: string): () => void {
   let open: () => void = () => {};
-  gates.set(
-    call,
-    new Promise((resolve) => {
-      open = resolve;
-    }),
-  );
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  gates.set(call, gate);
   return () => {
-    gates.delete(call);
+    if (gates.get(call) === gate) gates.delete(call);
     open();
   };
 }
@@ -204,9 +202,9 @@ export const workspaceApi = {
   runTune: launch("tune"),
   fetchPreview: async () => ({ columns: ["a"], data: [{ a: 1 }] }),
   fetchColumns: async () => {
-    if (server.columnsFail) throw new Error("no columns");
     const columns = server.columns; // as asked, however late the answer
     await gates.get("columns");
+    if (server.columnsFail) throw new Error("no columns");
     return {
       target: null,
       suggested_task: null,

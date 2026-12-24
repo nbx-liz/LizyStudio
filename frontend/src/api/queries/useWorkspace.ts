@@ -72,12 +72,18 @@ const requestOfAnswer = new WeakMap<WorkspaceStatus, number>();
 export const STATUS_POLL_MS = 2000;
 /** Unanswered requests kept open; a browser allows six per server. */
 const MAX_OPEN_REQUESTS = 4;
+/** Periods an unanswered request is kept, at first. */
+const PATIENCE = 15;
 
 /**
  * Ask for the status, and, while `insists()`, again beside it every
  * `STATUS_POLL_MS` until one request is answered. Waiting for a request that
- * hangs would keep the page locked. The first request is never given up, so an
- * answer counts however slow it is.
+ * hangs would keep the page locked.
+ *
+ * At the limit the last but one gives way, so the older two have the time a
+ * slow answer needs. The second gives way after `PATIENCE` periods, and that
+ * time doubles each time: requests that hang make room, and an answer counts
+ * however slow it is.
  */
 function askUntilAnswered(
   signal: AbortSignal,
@@ -85,6 +91,9 @@ function askUntilAnswered(
 ): Promise<WorkspaceStatus> {
   return new Promise((resolve, reject) => {
     const open: AbortController[] = [];
+    const sentAs = new WeakMap<AbortController, number>();
+    let sent = 0;
+    let patience = PATIENCE;
     let settled = false;
     const finish = (settle: () => void) => {
       if (settled) return;
@@ -97,8 +106,15 @@ function askUntilAnswered(
     const onAbort = () => finish(() => reject(signal.reason));
     const ask = () => {
       const controller = new AbortController();
+      sent += 1;
+      sentAs.set(controller, sent);
       open.push(controller);
-      if (open.length > MAX_OPEN_REQUESTS) open.splice(1, 1)[0].abort();
+      if (open.length > MAX_OPEN_REQUESTS) {
+        const waited = sent - (sentAs.get(open[1]) ?? sent);
+        const expired = waited >= patience;
+        if (expired) patience *= 2;
+        open.splice(expired ? 1 : 2, 1)[0].abort();
+      }
       statusRequests += 1;
       const request = statusRequests;
       fetchWorkspaceStatus({ signal: controller.signal }).then(

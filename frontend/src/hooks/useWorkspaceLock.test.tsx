@@ -125,12 +125,47 @@ describe("useWorkspaceLock", () => {
     expect(requests).toHaveLength(4);
   });
 
-  it("keeps the first and the newest of the unanswered requests", async () => {
+  it.each([7500, 45_000])(
+    "a request that hangs does not keep out answers that take %i ms",
+    async (latency) => {
+      const lock = openLock();
+      let answered = 1; // the first request is never answered
+      let elapsed = 0;
+      while (lock.current.state.configLocked && elapsed < latency * 4) {
+        await wait(500);
+        elapsed += 500;
+        // Request n was sent n periods after the first.
+        while (answered * LOCK_POLL_MS + latency <= elapsed) {
+          const request = requests[answered];
+          answered += 1;
+          if (!request.signal.aborted) await request.answer(null);
+        }
+      }
+      expect(lock.current.state.configLocked).toBe(false);
+      const sent = requests.length;
+      // One every 2 s until then, never more than four open, and none after.
+      expect(sent).toBe(Math.floor(elapsed / LOCK_POLL_MS) + 1);
+      expect(requests.every(({ signal }) => signal.aborted)).toBe(true);
+      await wait(LOCK_POLL_MS * 5);
+      expect(requests).toHaveLength(sent);
+    },
+  );
+
+  it("requests that hang together do not hold up a server that recovers", async () => {
+    const lock = openLock();
+    await wait(LOCK_POLL_MS * 3); // the first three hang
+    await wait(3000);
+    expect(requests[3].signal.aborted).toBe(false);
+    await requests[3].answer(null);
+    expect(lock.current.state.configLocked).toBe(false);
+  });
+
+  it("keeps the oldest two and the newest two of the unanswered requests", async () => {
     const lock = openLock();
     await wait(LOCK_POLL_MS * 9);
     expect(requests).toHaveLength(10);
     const open = requests.filter(({ signal }) => !signal.aborted);
-    expect(open).toEqual([requests[0], ...requests.slice(-3)]);
+    expect(open).toEqual([...requests.slice(0, 2), ...requests.slice(-2)]);
     // A failure beside open requests changes nothing.
     await requests[9].fail();
     expect(lock.current.state.configLocked).toBe(true);
@@ -366,6 +401,40 @@ describe("useWorkspaceLock", () => {
     expect(lock.current.state.configLocked).toBe(true);
   });
 
+  it("a launch that heard of a job is not sent when that job has ended", async () => {
+    const lock = openLock();
+    await requests[0].answer(null);
+    let prepared: () => void = () => {};
+    const send = vi.fn(async () => {});
+    let outcome = "";
+    act(() => {
+      lock.current
+        .launch(
+          () =>
+            new Promise<void>((resolve) => {
+              prepared = resolve;
+            }),
+          send,
+        )
+        .catch((err: Error) => {
+          outcome = err.message;
+        });
+    });
+    expect(lock.current.refusesWrites()).toBe(false);
+    act(() => lock.current.recheck());
+    await requests[1].answer(RUNNING);
+    act(() => lock.current.recheck());
+    await requests[2].answer(null);
+    expect(lock.current.refusesWrites()).toBe(true);
+    await act(async () => prepared());
+    await flush();
+    expect(send).toHaveBeenCalledTimes(0);
+    expect(outcome).toBe("Another job is using the workspace");
+    expect(lock.current.state.configLocked).toBe(true);
+    await requests[requests.length - 1].answer(null);
+    expect(lock.current.state.configLocked).toBe(false);
+  });
+
   it("locks after a refusal until an answer asked for after it", async () => {
     const lock = openLock();
     await requests[0].answer(null);
@@ -398,6 +467,56 @@ describe("useWorkspaceLock", () => {
     expect(attempts).toBe(3);
     expect(commits).toBe(1);
     expect(lock.current.state.configLocked).toBe(false);
+  });
+
+  it("does not unlock on data that the last answer no longer names", async () => {
+    const commit = vi.fn();
+    const ready: Array<() => void> = [];
+    prepare = () =>
+      new Promise((resolve) => {
+        ready.push(() => resolve(commit));
+      });
+    openLock();
+    await requests[0].answer(null);
+    const [key] = queryClient.getQueryCache().getAll();
+    // The answer is in the cache, but not yet on the page.
+    await act(async () => {
+      ready[0]();
+      queryClient.setQueryData(key.queryKey, {
+        ...(key.state.data as object),
+        data_ref: { filename: "c.csv", shape: [1, 1] },
+      });
+    });
+    expect(ready).toHaveLength(2);
+    expect(commit).toHaveBeenCalledTimes(0);
+    await act(async () => ready[1]());
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not unlock on an answer that a new job overtook unseen", async () => {
+    const commit = vi.fn();
+    const ready: Array<() => void> = [];
+    prepare = () =>
+      new Promise((resolve) => {
+        ready.push(() => resolve(commit));
+      });
+    openLock();
+    await requests[0].answer(null);
+    const [key] = queryClient.getQueryCache().getAll();
+    // The answer is in the cache, but not yet on the page.
+    await act(async () => {
+      ready[0]();
+      queryClient.setQueryData(key.queryKey, {
+        ...(key.state.data as object),
+        active_job: RUNNING,
+      });
+    });
+    expect(commit).toHaveBeenCalledTimes(0);
+    await wait(LOCK_POLL_MS);
+    expect(commit).toHaveBeenCalledTimes(0);
+    await requests[requests.length - 1].answer(null);
+    await act(async () => ready[ready.length - 1]());
+    expect(commit).toHaveBeenCalledTimes(1);
   });
 
   it("drops an unlock that a new job overtook", async () => {
