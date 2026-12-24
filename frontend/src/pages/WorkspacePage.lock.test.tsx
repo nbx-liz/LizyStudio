@@ -404,11 +404,120 @@ describe("the end of the lock", () => {
       await settle();
       expect(page.locked).toBe(true);
       release();
+      // A read that failed is tried again after 2 s.
+      await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
       await settle();
+      expect(server.sent).toEqual([]);
+      const target = screen.getByRole("combobox", { name: /target/i });
+      expect(target).toBeDisabled();
+      expect(target).not.toHaveTextContent(/^y$/);
+      expect(screen.queryAllByText(/only_b/)).toHaveLength(0);
+      const user = userEvent.setup();
+      const path = await pathInput(user);
+      expect(path).toHaveValue("");
+
+      server.columnsFail = false;
+      server.columns = ["a", "only_d", "y"];
+      fireEvent.change(path, { target: { value: "/d.csv" } });
+      await user.click(screen.getByRole("button", { name: "Load" }));
       await settle();
+      expect(server.sent[0]).toEqual({ call: "load", body: "/d.csv" });
+      expect(path).toHaveValue("/d.csv");
+      await user.click(target);
+      expect(
+        await screen.findByRole("option", { name: /only_d/ }),
+      ).toBeVisible();
+      expect(screen.queryByRole("option", { name: /only_b/ })).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "data still being read when the workspace is cleared is not shown (read fails: %s)",
+    async (fails) => {
+      const release = hold("columns");
+      server.active = RUNNING;
+      server.columns = ["a", "only_b", "y"];
+      openPage();
+      await settle();
+      server.active = null;
+      server.hasData = false;
+      server.config = {};
+      server.columnsFail = fails;
+      await jobDone();
+      await settle();
+      release();
+      await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+      await settle();
+      expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+      expect(screen.queryAllByText(/only_b/)).toHaveLength(0);
+      expect(await pathInput(userEvent.setup())).toHaveValue("");
       expect(server.sent).toEqual([]);
     },
   );
+
+  it("a read that failed before the workspace was cleared leaves nothing", async () => {
+    server.columnsFail = true;
+    openPage();
+    await settle();
+    expect(page.locked).toBe(true);
+    server.hasData = false;
+    server.config = {};
+    await jobDone();
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+    await settle();
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(await pathInput(userEvent.setup())).toHaveValue("");
+    expect(server.sent).toEqual([]);
+  });
+
+  it("other data that no config names empties the panel", async () => {
+    server.active = RUNNING;
+    openPage();
+    await shown();
+    await settle();
+    server.file = "new.csv";
+    server.config = {};
+    server.active = null;
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(await pathInput(userEvent.setup())).toHaveValue("");
+    expect(server.sent).toEqual([]);
+  });
+
+  it("takes over a config saved while its data was being read", async () => {
+    server.active = RUNNING;
+    openPage();
+    await shown();
+    await settle();
+    const theirs = (exclude: string[]) => ({
+      ...copy(CONFIG),
+      data: { path: "/b.csv", target: "y" },
+      features: { exclude, categorical: ["b"] },
+    });
+    const release = hold("columns");
+    server.file = "b.csv";
+    server.config = theirs(["c"]);
+    server.active = null;
+    await jobDone();
+    await settle();
+    server.config = theirs(["a"]);
+    await jobDone();
+    await settle();
+    release();
+    await unlocked();
+    await settle();
+    expect(server.sent).toEqual([]);
+
+    fireEvent.change(folds(), { target: { value: "4" } });
+    fireEvent.blur(folds());
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0].body).toMatchObject({
+      features: { exclude: ["a"] },
+      split: { n_splits: 4 },
+    });
+  });
 
   it("keeps data loaded here under a paused Tune", async () => {
     server.active = PAUSED;
@@ -658,6 +767,84 @@ describe("edits around the lock", () => {
     await settle();
     expect(server.sent).toEqual([]);
     expect(folds()).toBeDisabled();
+  });
+
+  it("a launch that waited gives both up before the other job is rendered", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    const release = hold("GET /config");
+    fireEvent.change(folds(), { target: { value: "8" } });
+    fireEvent.blur(folds());
+    fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+    // The other job ran and ended; the answer that names it comes late. The
+    // edit goes on as soon as that answer is there, before the page renders.
+    server.active = RUNNING;
+    const rendered = page.results;
+    const seen = vi.fn();
+    const stop = queryClient.getQueryCache().subscribe(({ query }) => {
+      const status = query.state.data as { active_job?: unknown } | undefined;
+      if (!status?.active_job) return;
+      stop();
+      seen(page.results === rendered);
+      server.active = null;
+      server.config = {
+        ...copy(CONFIG),
+        features: { exclude: ["a"], categorical: ["b"] },
+      };
+      release();
+    });
+    await jobDone();
+    await settle();
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith(true);
+    await unlocked();
+    await settle();
+    expect(server.sent).toEqual([]);
+
+    fireEvent.change(folds(), { target: { value: "4" } });
+    fireEvent.blur(folds());
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0].body).toMatchObject({
+      features: { exclude: ["a"] },
+      split: { n_splits: 4 },
+    });
+  });
+
+  it("a launch begun before the other job is rendered is not sent", async () => {
+    openPage();
+    await unlocked();
+    await settle();
+    const release = hold("GET /config");
+    fireEvent.change(folds(), { target: { value: "8" } });
+    fireEvent.blur(folds());
+    server.active = RUNNING;
+    const rendered = page.results;
+    const seen = vi.fn();
+    const stop = queryClient.getQueryCache().subscribe(({ query }) => {
+      const status = query.state.data as { active_job?: unknown } | undefined;
+      if (!status?.active_job) return;
+      stop();
+      seen(page.results === rendered);
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+      server.active = null;
+      release();
+    });
+    await jobDone();
+    await settle();
+    expect(server.sent).toEqual([]);
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith(true);
+    expect(server.sent).toEqual([]);
   });
 
   it("a launch that waited gives both up also when the other job has ended", async () => {

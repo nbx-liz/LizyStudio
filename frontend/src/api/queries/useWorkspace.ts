@@ -88,6 +88,7 @@ const PATIENCE = 15;
 function askUntilAnswered(
   signal: AbortSignal,
   insists: () => boolean,
+  onAnswer?: (status: WorkspaceStatus) => void,
 ): Promise<WorkspaceStatus> {
   return new Promise((resolve, reject) => {
     const open: AbortController[] = [];
@@ -122,6 +123,7 @@ function askUntilAnswered(
           finish(() => {
             const answer = { ...status };
             requestOfAnswer.set(answer, request);
+            onAnswer?.(answer);
             resolve(answer);
           }),
         (err) => {
@@ -170,11 +172,17 @@ export function useWorkspaceStatus(options?: {
   refetchInterval?: (query: Query<WorkspaceStatus>) => number | false;
   /** Whether to ask again beside an unanswered request. */
   insists?: () => boolean;
+  /** Called with each answer at once, before the page renders it. */
+  onAnswer?: (status: WorkspaceStatus) => void;
 }) {
   return useQuery({
     queryKey: queryKeys.workspaceStatus(),
     queryFn: ({ signal }) =>
-      askUntilAnswered(signal, options?.insists ?? (() => false)),
+      askUntilAnswered(
+        signal,
+        options?.insists ?? (() => false),
+        options?.onAnswer,
+      ),
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,

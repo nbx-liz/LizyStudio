@@ -73,7 +73,7 @@ vi.mock("@/api/workspace", () => ({
   fetchBackends: vi.fn().mockResolvedValue([{ name: "lizyml", version: "0" }]),
   fetchColumns: vi.fn().mockResolvedValue({ columns: [] }),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
-    has_data: false,
+    has_data: true,
     has_config: false,
     has_result: false,
     data_ref: null,
@@ -111,6 +111,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       hydrateFromServer: async () => {},
       alignWithServer: () => {},
       showsData: () => true,
+      clearData: () => true,
     }));
     return <div>DataPanel</div>;
   }),

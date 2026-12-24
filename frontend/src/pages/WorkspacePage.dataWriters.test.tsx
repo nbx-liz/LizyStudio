@@ -89,7 +89,7 @@ vi.mock("@/api/workspace", () => ({
   }),
   fetchUiSchema: vi.fn().mockResolvedValue({}),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
-    has_data: false,
+    has_data: true,
     has_config: false,
     has_result: false,
     data_ref: null,
@@ -166,6 +166,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       hydrateFromServer: async () => {},
       alignWithServer: () => {},
       showsData: () => true,
+      clearData: () => true,
     }));
     const onDataChanged = props.onDataChanged as () => void;
     return probe.mode === "sync" ? (

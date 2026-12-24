@@ -54,6 +54,8 @@ export function useWorkspaceLock(
 
   // Read by event handlers and by the write funnel between renders.
   const lockedRef = useRef(true);
+  /** Counts every sign of another job; the job may have ended since. */
+  const rivalsRef = useRef(0);
   const {
     data: status,
     isSuccess,
@@ -63,6 +65,11 @@ export function useWorkspaceLock(
     refetchInterval: (query) =>
       isHeld(query.state.data) || !aligned ? LOCK_POLL_MS : false,
     insists: () => lockedRef.current,
+    onAnswer: (answer) => {
+      if ((answer.active_job ?? null) === null) return;
+      rivalsRef.current += 1;
+      lockedRef.current = true;
+    },
   });
 
   const held = isHeld(status);
@@ -79,9 +86,6 @@ export function useWorkspaceLock(
   lockedRef.current = locked;
   /** Counts the locks, so what one of them refused is not mixed with another. */
   const lockNumberRef = useRef(0);
-  /** Counts every sign of another job; the job may have ended since. */
-  const rivalsRef = useRef(0);
-  if (holder !== null) rivalsRef.current += 1;
   /** `rivalsRef` at the start of the launch being prepared. */
   const preparingRef = useRef<number | null>(null);
 
@@ -131,6 +135,8 @@ export function useWorkspaceLock(
       prepare: () => Promise<P>,
       send: (prepared: P) => Promise<T>,
     ): Promise<T> => {
+      const refusal = "Another job is using the workspace";
+      if (lockedRef.current) return Promise.reject(new Error(refusal));
       const run = async () => {
         const rivals = rivalsRef.current;
         preparingRef.current = rivals;
@@ -141,7 +147,7 @@ export function useWorkspaceLock(
           preparingRef.current = null;
         }
         if (rivalsRef.current !== rivals) {
-          throw new Error("Another job is using the workspace");
+          throw new Error(refusal);
         }
         return send(prepared);
       };

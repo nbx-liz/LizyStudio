@@ -84,6 +84,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       },
       alignWithServer: () => {},
       showsData: () => true,
+      clearData: () => true,
     }));
     return null;
   }),

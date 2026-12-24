@@ -364,6 +364,7 @@ export function useDataPanel({
     dataPath: dataLoad.dataPath,
     loadedPath: dataLoad.loadedPath,
     showsData: dataLoad.showsData,
+    clearData: dataLoad.clearData,
     setDataPath: dataLoad.setDataPath,
     shape: dataLoad.shape,
     preview: dataLoad.preview,

@@ -44,6 +44,12 @@ export function useDataLoad({
   // This is the path of the data on the page, the one a config may save.
   const [loadedPath, setLoadedPathState] = useState("");
   const loadedPathRef = useRef("");
+  /** The last path the page itself put into the field. */
+  const fieldPathRef = useRef("");
+  const putPath = (path: string) => {
+    fieldPathRef.current = path;
+    setDataPath(path);
+  };
   const setLoadedPath = (path: string) => {
     loadedPathRef.current = path;
     setLoadedPathState(path);
@@ -177,7 +183,7 @@ export function useDataLoad({
     const { begun, done } = loads;
     const showSource = () => {
       setSourceType("path");
-      setDataPath(path);
+      putPath(path);
       setShape(initialShape);
     };
     if (failedPathRef.current !== path) showSource();
@@ -259,10 +265,42 @@ export function useDataLoad({
 
   /** Put the path of the data on the page back into the field. */
   const resetField = () => {
-    if (loadedPathRef.current) setDataPath(loadedPathRef.current);
+    if (loadedPathRef.current) putPath(loadedPathRef.current);
+  };
+
+  /**
+   * Show no data, as the status request `asOf` found none on the server. False
+   * when the page has loaded data since, or is loading it.
+   */
+  const clearData = (asOf: number): boolean => {
+    if (loadsRef.current.running > 0) return false;
+    if (acceptedRef.current && acceptedRef.current.request >= asOf) {
+      return false;
+    }
+    if (
+      shownRef.current === null &&
+      failedPathRef.current === null &&
+      !loadedPathRef.current
+    ) {
+      return true;
+    }
+    hydrationsRef.current += 1; // one that is still reading shows nothing
+    acceptedRef.current = null;
+    shownRef.current = null;
+    failedPathRef.current = null;
+    const known = [fieldPathRef.current, loadedPathRef.current];
+    setDataPath((text) => (known.includes(text) ? "" : text));
+    setLoadedPath("");
+    setShape(null);
+    setPreview(null);
+    onColumnsLoaded([], []);
+    onReset();
+    onTaskChanged?.(null);
+    return true;
   };
 
   return {
+    clearData,
     loadedPath,
     showsData,
     resetField,

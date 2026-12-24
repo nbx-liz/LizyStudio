@@ -257,32 +257,56 @@ export function WorkspacePage() {
   // P-0129: before the controls come back, take over the server's config.
   // Another tab, or the launch itself, may have changed it.
   prepareUnlockRef.current = async (status) => {
-    if (!hasData && !status.has_data) return () => {};
     // An answer to a write from before the lock must not land after this.
     await whenWritesSettle(writeFunnel);
-    await queryClient.cancelQueries({ queryKey: queryKeys.config() });
-    const fresh = await queryClient.fetchQuery({
-      queryKey: queryKeys.config(),
-      queryFn: ({ signal }) => fetchConfig({ signal }),
-      staleTime: 0,
-    });
-    const path = dataPathOf(fresh);
-    // Another tab loaded other data, or saved a config for it: show that
-    // data. Data loaded here under a paused Tune is on the page already, and
-    // leaves the path of the config as it was.
-    const panel = dataPanelRef.current;
-    const otherData =
-      status.data_ref != null && panel?.showsData(status.data_ref) === false;
-    if (
-      otherData ||
-      (path !== serverPathRef.current && path !== panel?.loadedPath)
-    ) {
+    // Another client cleared the workspace, or loaded data whose path no config
+    // tells. Not so if this page has loaded data since that status: the next
+    // one will know it.
+    const showNoData = () => {
+      if (dataPanelRef.current?.clearData(statusRequestOf(status)) === false) {
+        throw new Error("the status is older than the data");
+      }
       hydrationRef.current = null;
+      serverPathRef.current = null;
+      setHasData(false);
+      queryClient.removeQueries({ queryKey: queryKeys.config() });
+      return () => {};
+    };
+    if (!status.has_data) return showNoData();
+    const readConfig = async () => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.config() });
+      return queryClient.fetchQuery({
+        queryKey: queryKeys.config(),
+        queryFn: ({ signal }) => fetchConfig({ signal }),
+        staleTime: 0,
+      });
+    };
+    let fresh = await readConfig();
+    for (;;) {
+      const path = dataPathOf(fresh);
+      // Another tab loaded other data, or saved a config for it: show that
+      // data. Data loaded here under a paused Tune is on the page already, and
+      // leaves the path of the config as it was.
+      const panel = dataPanelRef.current;
+      const otherData =
+        status.data_ref != null && panel?.showsData(status.data_ref) === false;
+      if (otherData && path === null) return showNoData();
+      if (
+        otherData ||
+        (path !== serverPathRef.current && path !== panel?.loadedPath)
+      ) {
+        hydrationRef.current = null;
+      }
+      await hydrate(status, fresh);
+      // Reading the data takes time, and another tab may have saved since.
+      const now = await readConfig();
+      if (JSON.stringify(now) === JSON.stringify(fresh)) break;
+      fresh = now;
     }
-    await hydrate(status, fresh);
+    const config = fresh;
     return () => {
-      serverPathRef.current = path;
-      dataPanelRef.current?.alignWithServer(fresh);
+      serverPathRef.current = dataPathOf(config);
+      dataPanelRef.current?.alignWithServer(config);
     };
   };
 

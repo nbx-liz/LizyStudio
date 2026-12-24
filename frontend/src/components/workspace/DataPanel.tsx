@@ -69,6 +69,8 @@ export interface DataPanelHandle {
   ) => Promise<HydrationOutcome>;
   /** P-0129: whether the panel shows the data the status tells of. */
   showsData: (data: ServerData) => boolean;
+  /** P-0129: empty the panel; false when newer data was loaded here. */
+  clearData: (asOf: number) => boolean;
   /** P-0129: show the selection a stored config stands for; send nothing. */
   alignWithServer: (config: Record<string, unknown>) => void;
   /** The path of the data shown. */
@@ -117,6 +119,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
       alignWithServer,
       loadedPath,
       showsData,
+      clearData,
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
 
     // P-0129: besides a job this page started, the lock of any other job.
@@ -150,11 +153,13 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
         hydrateFromServer,
         alignWithServer,
         showsData,
+        clearData,
         loadedPath,
       }),
       [
         loadedPath,
         showsData,
+        clearData,
         target,
         task,
         overrides,
