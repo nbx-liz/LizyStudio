@@ -319,7 +319,7 @@ export function useDataPanel({
    * Runs after a reload and when the Workspace lock ends, where the local
    * selection may be older than the config, and after an operation that
    * replaced the config (P-0131). The latter keeps a path that is typed but
-   * not loaded.
+   * not loaded, also over later unlocks, until the field is used again.
    */
   const alignWithServer = useCallback(
     (
@@ -327,7 +327,8 @@ export function useDataPanel({
       { keepTypedPath = false }: { keepTypedPath?: boolean } = {},
     ) => {
       if (columnsRef.current.length === 0) return; // no data shown yet
-      if (!keepTypedPath) dataLoad.resetField();
+      if (keepTypedPath) dataLoad.keepField();
+      else dataLoad.resetField();
       columnsRef.current = allColumnsRef.current;
       setColumns(allColumnsRef.current);
       const data = config.data as Record<string, unknown> | undefined;

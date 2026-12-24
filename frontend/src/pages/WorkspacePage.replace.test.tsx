@@ -14,7 +14,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
-import { type Config, type Outcome, page } from "@/test/replacementMocks";
+import {
+  type Config,
+  OBJECTIVES,
+  type Outcome,
+  page,
+} from "@/test/replacementMocks";
 import {
   BASE,
   BOTH,
@@ -29,9 +34,11 @@ import {
   KFOLD3,
   means,
   mountPage,
+  OBJECTIVE,
   OPERATIONS,
   openPage,
   openTab,
+  optionsAmong,
   perform,
   puts,
   queryClient,
@@ -70,6 +77,45 @@ vi.mock("@/components/workspace/ResultsPanel", async () =>
 
 freshPageForEachTest();
 
+/** What the user can still operate in the two panels. */
+const usable = () =>
+  ["Data region", "Model region"]
+    .flatMap((name) =>
+      Array.from(
+        screen
+          .getByRole("region", { name })
+          .querySelectorAll(
+            "input, button, select, textarea, [role=button], [role=combobox], [role=switch], [role=radio], [role=checkbox], [role=slider], [role=tab]",
+          ),
+      ),
+    )
+    .filter((control) => !control.closest(":disabled"))
+    .map(
+      (control) =>
+        control.getAttribute("aria-label") ??
+        control.getAttribute("placeholder") ??
+        (control.textContent ||
+          [control.getAttribute("type"), control.getAttribute("accept")].join(
+            " ",
+          )),
+    )
+    .sort();
+
+/** The controls that a held replacement leaves on: they fold, open or switch a
+ * view, or read. A launch waits for the replacement (acceptance 3). */
+const STAY_USABLE = [
+  "Data Source",
+  "Target / Task",
+  "Column Settings3 features",
+  "Cross Validation",
+  "a", // opens the statistics of the column
+  "Fit", // the tab
+  "Tune", // the tab
+  "Export YAML",
+  "Save Preset",
+  "Raw Config",
+];
+
 describe.each(OPERATIONS)("%s", (operation) => {
   it("a Tune tab opened during its write corrects the new config only", async () => {
     // The Tune tab fills in a missing `inner_valid`.
@@ -106,6 +152,89 @@ describe.each(OPERATIONS)("%s", (operation) => {
     expect(field).toHaveValue("/typed.csv");
   });
 
+  it("keeps it when a Fit that waited for the operation ends", async () => {
+    await openPage(BOTH);
+    fireEvent.click(screen.getByText("Path"));
+    const field = screen.getByPlaceholderText("/path/to/data.csv");
+    fireEvent.change(field, { target: { value: "/typed.csv" } });
+    const release = hold(callOf(operation));
+    await perform(operation);
+    await userEvent.click(button("Fit"));
+    release();
+    await settle();
+    expect(sent("fit")).toHaveLength(1);
+    expect(sent("fit")[0].body).toMatchObject({ data: { path: "/data.csv" } });
+    await endLock();
+    expect(field).toHaveValue("/typed.csv");
+    await userEvent.click(button("Fit")); // and over the next lock
+    await settle();
+    await endLock();
+    expect(field).toHaveValue("/typed.csv");
+    expect(sent("fit")[1].body).toMatchObject({ data: { path: "/data.csv" } });
+
+    // Typed again, it is a text like any other (P-0129).
+    fireEvent.change(field, { target: { value: "/other.csv" } });
+    fireEvent.change(field, { target: { value: "/typed.csv" } });
+    await userEvent.click(button("Fit"));
+    await settle();
+    await endLock();
+    expect(field).toHaveValue("/data.csv");
+  });
+
+  it.each([
+    { source: "Path", tab: "Fit" },
+    { source: "Upload", tab: "Tune" },
+  ] as const)(
+    "turns every input of both panels off; source $source, tab $tab",
+    async ({ source, tab }) => {
+      const from = {
+        ...copy(BASE),
+        calibration: { method: "platt", n_splits: 5 },
+        tuning: {
+          ...TUNING,
+          re_tune: {
+            n_rounds: 3,
+            expand_boundary: true,
+            boundary_threshold: 0.05,
+          },
+        },
+      };
+      await openPage({ ...from, split: KFOLD3 }, from);
+      fireEvent.click(screen.getByText(source));
+      await openTab(tab);
+      fireEvent.change(screen.getByPlaceholderText("Search columns..."), {
+        target: { value: "a" }, // brings the buttons for the filtered columns
+      });
+      const closed =
+        tab === "Tune"
+          ? screen.getAllByText("learning_rate")[0]
+          : button("Calibration");
+      fireEvent.click(closed);
+      await settle();
+      const before = usable();
+      const release = hold(callOf(operation));
+      await perform(operation);
+      expect(server.sent).toHaveLength(1);
+      // The button that starts the tab's job is named like the tab.
+      expect(usable()).toEqual([...STAY_USABLE, tab].sort());
+      release();
+      await settle();
+      if (operation === "Apply to Fit") await openTab(tab);
+      const back = [
+        source === "Path" ? "/path/to/data.csv" : "file .csv,.parquet",
+        source === "Path" ? "Upload" : "Path",
+        "Search columns...",
+        "Exclude filtered",
+        "Folds",
+        "Target column",
+        "Import YAML",
+        tab === "Fit" ? "Calibration" : "Enable Re-tune (multi-round)",
+      ];
+      expect(before).toEqual(expect.arrayContaining(back));
+      expect(usable()).toEqual(expect.arrayContaining(back));
+    },
+  );
+
   it.each(["before it started", "during its write"])(
     "an old config read %s does not come back",
     async (when) => {
@@ -130,6 +259,7 @@ describe.each(OPERATIONS)("%s", (operation) => {
     "overlaps no other operation and no input; its write is %s",
     async (outcome) => {
       await openPage(BOTH);
+      fireEvent.click(screen.getByText("Upload"));
       page.outcome = outcome;
       const release = hold(callOf(operation));
       await perform(operation);
@@ -146,6 +276,10 @@ describe.each(OPERATIONS)("%s", (operation) => {
         });
       };
 
+      const dataFile = () =>
+        document.querySelector<HTMLElement>(
+          'input[accept=".csv,.parquet"]',
+        ) as HTMLElement;
       const apply = [button("Apply to Fit"), button(/apply best params/i)];
       const controls = () => [
         button("Load preset"),
@@ -155,8 +289,13 @@ describe.each(OPERATIONS)("%s", (operation) => {
         screen.getByRole("combobox", { name: "Target column" }),
         screen.getByRole("radio", { name: "multiclass" }),
         within(screen.getByTestId("column-row-a")).getByRole("checkbox"),
-        screen.getByPlaceholderText("/path/to/data.csv"),
+        dataFile(),
         screen.getByLabelText("Leaves"),
+      ];
+      /** On under the lock of a job (P-0129). */
+      const views = () => [
+        screen.getByRole("radio", { name: "Path" }),
+        screen.getByPlaceholderText("Search columns..."),
       ];
       const tryEverything = async () => {
         for (const control of controls()) expect(control).toBeDisabled();
@@ -172,14 +311,12 @@ describe.each(OPERATIONS)("%s", (operation) => {
         fireEvent.change(leaves, { target: { value: "99" } });
         fireEvent.blur(leaves);
         // A file chosen in a dialog that was opened before the write.
-        fireEvent.click(screen.getByText("Upload"));
-        fireEvent.change(
-          document.querySelector('input[accept=".csv,.parquet"]') as Element,
-          { target: { files: [new File(["a"], "new.csv")] } },
-        );
-        fireEvent.click(screen.getByText("Path"));
+        fireEvent.change(dataFile(), {
+          target: { files: [new File(["a"], "new.csv")] },
+        });
         await settle();
       };
+      for (const view of views()) expect(view).toBeDisabled();
       await tryEverything();
       expect(server.sent).toHaveLength(1);
 
@@ -205,7 +342,9 @@ describe.each(OPERATIONS)("%s", (operation) => {
       await waitFor(() => expect(button("Import YAML")).toBeEnabled());
       await settle();
       expect(server.sent).toHaveLength(1);
-      for (const control of controls()) expect(control).toBeEnabled();
+      for (const control of [...controls(), ...views()]) {
+        expect(control).toBeEnabled();
+      }
       const expected = outcome === "saved" ? BOTH : BASE;
       expect(server.config).toMatchObject({ task: expected.task });
       expect(cached()).toEqual(server.config);
@@ -221,7 +360,11 @@ describe.each(OPERATIONS)("%s", (operation) => {
       change: "a Data Panel change",
       gate: "GET /config",
       make: () => setFolds("8"),
-      body: { task: "binary", split: { n_splits: 8 } },
+      body: {
+        ...copy(BASE),
+        split: { ...BASE.split, n_splits: 8 },
+        calibration: null, // written out by every save of the panel
+      },
     },
     {
       change: "a target choice",
@@ -233,7 +376,15 @@ describe.each(OPERATIONS)("%s", (operation) => {
         fireEvent.click(await screen.findByRole("option", { name: "a" }));
         await settle();
       },
-      body: { task: "binary", data: { target: "a" } },
+      // As today, another target starts from the defaults for it: the
+      // suggested column settings and every metric of the task.
+      body: {
+        ...copy(CONFIG),
+        data: { path: "/data.csv", target: "a" },
+        features: { exclude: [], categorical: [] },
+        split: { method: "kfold", n_splits: 5 },
+        evaluation: { metrics: ["auc", "logloss", "precision_at_k"] },
+      },
     },
   ])("is refused while $change is about to be written", async (pending) => {
     await openPage(BOTH);
@@ -248,7 +399,7 @@ describe.each(OPERATIONS)("%s", (operation) => {
     release();
     await settle();
     expect(server.sent).toHaveLength(1);
-    expect(puts()[0]).toMatchObject(pending.body);
+    expect(puts()[0]).toEqual(pending.body);
   });
 });
 
@@ -603,7 +754,8 @@ describe("where the Data Panel cannot follow at once", () => {
     await settle();
     await perform("Load Preset");
     expect(puts()).toHaveLength(1);
-    expect(choiceAmong("huber")).toEqual(["huber"]);
+    expect(choiceAmong(OBJECTIVE)).toEqual(["huber"]);
+    expect(optionsAmong(OBJECTIVE)).toEqual(OBJECTIVES.regression);
     const fit = screen.getAllByRole("button", { name: "Fit" });
     await userEvent.click(fit[0]);
     await settle();

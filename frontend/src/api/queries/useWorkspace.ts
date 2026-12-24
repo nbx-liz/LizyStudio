@@ -4,7 +4,12 @@
  * cache entry.
  */
 
-import { type Query, useQuery } from "@tanstack/react-query";
+import {
+  type Query,
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   fetchBackends,
   fetchColumns,
@@ -13,6 +18,7 @@ import {
   fetchTuningSnapshot,
   fetchUiSchema,
   fetchWorkspaceStatus,
+  type TuningSnapshot,
   type WorkspaceStatus,
 } from "@/api/workspace";
 import { queryKeys } from "../queryKeys";
@@ -192,6 +198,12 @@ export function useWorkspaceStatus(options?: {
   });
 }
 
+/** The snapshot, and the task of the config it was read for. */
+type CachedTuningSnapshot = TuningSnapshot & { task: unknown };
+
+const cachedTask = (client: QueryClient) =>
+  client.getQueryData<Record<string, unknown>>(queryKeys.config())?.task;
+
 /**
  * P-0109 PR-6c: Tune-tab snapshot subscription.
  *
@@ -212,9 +224,48 @@ export function useWorkspaceStatus(options?: {
  * would need to clobber. Pass ``enabled: !!task`` from the caller.
  */
 export function useTuningSnapshot(options?: { enabled?: boolean }) {
+  const client = useQueryClient();
   return useQuery({
     queryKey: queryKeys.tuningSnapshot(),
-    queryFn: ({ signal }) => fetchTuningSnapshot({ signal }),
+    queryFn: async ({ signal }): Promise<CachedTuningSnapshot> => {
+      const task = cachedTask(client);
+      const snapshot = await fetchTuningSnapshot({ signal });
+      // Of a task that changed meanwhile it is not known which one was read.
+      const known = task === cachedTask(client);
+      return { ...snapshot, task: known ? task : undefined };
+    },
     enabled: options?.enabled !== false,
   });
+}
+
+/**
+ * P-0131: `config` replaced the one the snapshot was read for, so read it
+ * again; a read on its way ends. The defaults depend on the task only and stay
+ * for the same one, with the new config's own space keys as the marked ones,
+ * even if the new read fails. For another task nothing of it stays.
+ */
+export function renewTuningSnapshot(
+  client: QueryClient,
+  config: Record<string, unknown>,
+) {
+  const queryKey = queryKeys.tuningSnapshot();
+  void client.cancelQueries({ queryKey });
+  const before = client.getQueryData<CachedTuningSnapshot>(queryKey);
+  if (!before || before.task !== config.task) {
+    void client.resetQueries({ queryKey });
+    return;
+  }
+  const { optuna } = (config.tuning ?? {}) as {
+    optuna?: { space?: Record<string, unknown> };
+  };
+  client.setQueryData<CachedTuningSnapshot>(queryKey, {
+    ...before,
+    tuning_effective: {
+      ...before.tuning_effective,
+      user_set_paths: Object.keys(optuna?.space ?? {}).map(
+        (key) => `space.${key}`,
+      ),
+    },
+  });
+  void client.invalidateQueries({ queryKey });
 }

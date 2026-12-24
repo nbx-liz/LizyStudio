@@ -13,6 +13,7 @@ interface ModelPanelProps {
   running: boolean;
   activeTab?: "fit" | "tune";
   onActiveTabChange?: (tab: "fit" | "tune") => void;
+  appliedConfigs?: number;
 }
 
 export function ModelPanel({
@@ -23,6 +24,7 @@ export function ModelPanel({
   running,
   activeTab: controlledTab,
   onActiveTabChange,
+  appliedConfigs,
 }: ModelPanelProps) {
   const [internalTab, setInternalTab] = useState<"fit" | "tune">("fit");
   const activeTab = controlledTab ?? internalTab;
@@ -32,7 +34,12 @@ export function ModelPanel({
   };
   const [savePresetOpen, setSavePresetOpen] = useState(false);
 
-  const data = useModelPanelData({ hasData, running, activeTab });
+  const data = useModelPanelData({
+    hasData,
+    running,
+    activeTab,
+    appliedConfigs,
+  });
   const {
     schema,
     config,

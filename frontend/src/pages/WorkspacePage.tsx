@@ -8,6 +8,7 @@ import {
   summarizeValidationErrors,
 } from "@/api/errors";
 import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
+import { renewTuningSnapshot } from "@/api/queries/useWorkspace";
 import { queryKeys } from "@/api/queryKeys";
 import {
   fetchConfig,
@@ -67,6 +68,7 @@ export function WorkspacePage() {
   const [hasData, setHasData] = useState(false);
   const [task, setTask] = useState<string | null>(null);
   const [modelTab, setModelTab] = useState<"fit" | "tune">("fit");
+  const [appliedConfigs, setAppliedConfigs] = useState(0);
   const [mobileTab, setMobileTab] = useState<MobileTab>("data");
 
   const isMobile = useMediaQuery(MOBILE_QUERY);
@@ -148,6 +150,7 @@ export function WorkspacePage() {
   const serverPathRef = useRef<string | null>(null);
   // P-0131: take over a whole config the server holds, without sending
   // anything back: the panels, the page's task and the next launch mean it.
+  const [configNumber, setConfigNumber] = useState(0);
   const showConfig = useCallback(
     (config: Record<string, unknown>, source: "answer" | "cached") => {
       if (source === "answer") {
@@ -155,10 +158,9 @@ export function WorkspacePage() {
         // cancel comes first: it puts back the state from before the read.
         void queryClient.cancelQueries({ queryKey: queryKeys.config() });
         queryClient.setQueryData(queryKeys.config(), config);
-        // What the Tune tab knows of the settings belongs to the config before,
-        // so it goes even if the new read fails. A read on its way ends too.
-        void queryClient.resetQueries({ queryKey: queryKeys.tuningSnapshot() });
+        renewTuningSnapshot(queryClient, config);
       }
+      setConfigNumber((number) => number + 1);
       serverPathRef.current = dataPathOf(config);
       const panel = dataPanelRef.current;
       if (panel) panel.alignWithServer(config, { keepTypedPath: true });
@@ -401,8 +403,9 @@ export function WorkspacePage() {
       replacing,
       replaceConfig,
       showConfig,
+      configNumber,
     }),
-    [lock.state, launch, replacing, replaceConfig, showConfig],
+    [lock.state, launch, replacing, replaceConfig, showConfig, configNumber],
   );
   const startJob = useCallback(
     async (label: "Fit" | "Tune", run: typeof runFit) => {
@@ -440,7 +443,10 @@ export function WorkspacePage() {
           config: fullConfig,
           reason: "apply-to-fit",
         });
-        if (answer.ok) setModelTab("fit");
+        if (answer.ok) {
+          setModelTab("fit");
+          setAppliedConfigs((count) => count + 1);
+        }
         return answer;
       });
       if (!result.ok) {
@@ -530,6 +536,7 @@ export function WorkspacePage() {
                 running={running}
                 activeTab={modelTab}
                 onActiveTabChange={setModelTab}
+                appliedConfigs={appliedConfigs}
               />
             </TabsContent>
             <TabsContent
@@ -632,6 +639,7 @@ export function WorkspacePage() {
                 running={running}
                 activeTab={modelTab}
                 onActiveTabChange={setModelTab}
+                appliedConfigs={appliedConfigs}
               />
             </section>
           </ResizablePanel>

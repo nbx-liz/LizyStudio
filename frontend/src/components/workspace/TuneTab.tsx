@@ -249,7 +249,8 @@ export function TuneTab({
     [uiSchema],
   );
 
-  const { configLocked, replacing } = useWorkspaceLockState();
+  // P-0131: a section starts anew with a config that replaced the one before.
+  const { configLocked, replacing, configNumber } = useWorkspaceLockState();
   const locked = configLocked || replacing;
   useEffect(() => {
     if (locked) return; // P-0129, P-0131: again once that ends
@@ -274,6 +275,7 @@ export function TuneTab({
       defaultValue={["settings", "search-space", "evaluation", "retune"]}
     >
       <TuneSettings
+        key={`settings-${configNumber}`}
         tuningParams={tuningParams}
         onChange={handleParamsChange}
         nTrialsPresets={uiSchema?.n_trials_presets ?? undefined}
@@ -285,6 +287,7 @@ export function TuneTab({
         <AccordionContent>
           <div className="pl-[18px]">
             <SearchSpaceTable
+              key={configNumber}
               space={effectiveSpace}
               modelParams={modelParams}
               onChange={handleSpaceChange}
@@ -328,7 +331,11 @@ export function TuneTab({
           />
         </AccordionContent>
       </AccordionItem>
-      <RetuneSettingsSection config={config} onChange={onChange} />
+      <RetuneSettingsSection
+        key={`retune-${configNumber}`}
+        config={config}
+        onChange={onChange}
+      />
     </Accordion>
   );
 }

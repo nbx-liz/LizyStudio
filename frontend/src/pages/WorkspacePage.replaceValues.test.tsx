@@ -2,7 +2,7 @@
  * P-0131: after an operation that replaces the whole config, both panels, the
  * stored config and the next write or launch mean the same settings.
  */
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { type Config, page } from "@/test/replacementMocks";
@@ -11,6 +11,7 @@ import {
   callOf,
   expectedBody,
   freshPageForEachTest,
+  KFOLD3,
   means,
   meansTune,
   OPERATIONS,
@@ -143,6 +144,22 @@ const TARGETS: Record<string, Config & { split: Config }> = {
         train_window: 2,
       },
       groups: { col: "c", n_splits: 3, stratify: "auto" },
+    },
+  },
+  "the task, to KFold with 3 folds": {
+    ...regression,
+    data: { path: "/moved/data.csv", target: "a" },
+    split: KFOLD3,
+    model: {
+      name: "lgbm",
+      params: { objective: "huber", metric: ["mape"], inner_valid: "holdout" },
+    },
+    training: {
+      early_stopping: {
+        enabled: true,
+        inner_valid: { method: "holdout", ratio: 0.3 },
+        inner_valid_explicit: true,
+      },
     },
   },
 };
@@ -364,6 +381,112 @@ describe("what the server tells the Tune tab about its settings", () => {
     },
   );
 
+  describe("the metrics it suggests", () => {
+    /** Those of the bundled backend for a binary task. */
+    const DEFAULTS = ["auc", "auc_pr", "brier", "logloss"];
+    const untuned = (config: Config) => ({
+      ...copy(config),
+      tuning: { optuna: { params: {}, space: {} } },
+    });
+    const splitOnly = untuned({
+      ...FROM,
+      split: { ...FROM.split, n_splits: 3 },
+    });
+    const openTune = async (to: Config) => {
+      page.evalMetrics = {
+        ...page.evalMetrics,
+        binary: [...DEFAULTS, "precision_at_k"],
+        multiclass: ["auc", "auc_pr", "brier", "logloss", "f1"],
+      };
+      page.tuneDefaults = { binary: DEFAULTS };
+      await openPage(to, untuned(FROM));
+      await openTab("Tune");
+      expect(shownTune()).toEqual(meansTune(server.config));
+    };
+    const holdSnapshot = () => {
+      let answerRead = () => {};
+      page.slowSnapshot = new Promise((resolve) => {
+        answerRead = resolve;
+      });
+      page.snapshotFails = true;
+      return () => act(async () => answerRead());
+    };
+
+    describe.each(["held", "failed"])("with the new read %s", (state) => {
+      it.each(OPERATIONS)(
+        "stay chosen when the task stays, also in the next edit; %s",
+        async (operation) => {
+          await openTune(splitOnly);
+          const answerRead = holdSnapshot();
+          await perform(operation);
+          if (operation === "Apply to Fit") await openTab("Tune");
+          if (state === "failed") {
+            await answerRead();
+            await settle();
+          }
+          expect(shownTune()).toMatchObject({
+            optimized: ["auc"],
+            additional: ["auc_pr", "brier", "logloss"],
+          });
+          await userEvent.click(button("precision_at_k"));
+          await settle();
+          expect(puts().at(-1)).toMatchObject({
+            split: { n_splits: 3 },
+            tuning: {
+              evaluation: {
+                metrics: [...DEFAULTS, { precision_at_k: { k: 10 } }],
+              },
+            },
+          });
+          await answerRead();
+        },
+      );
+    });
+
+    it.each(OPERATIONS)("go when the task changes; %s", async (operation) => {
+      const model = { name: "lgbm", params: { objective: "ova" } };
+      await openTune({
+        ...splitOnly,
+        task: "multiclass",
+        model: {
+          ...model,
+          params: {
+            ...model.params,
+            metric: ["multi_logloss"],
+            inner_valid: "holdout",
+          },
+        },
+        calibration: null,
+      });
+      const answerRead = holdSnapshot();
+      await perform(operation);
+      if (operation === "Apply to Fit") await openTab("Tune");
+      expect(shownTune()).toMatchObject({ optimized: ["auc"], additional: [] });
+      await answerRead();
+    });
+  });
+
+  it.each(OPERATIONS)(
+    "the parameter of a metric is that of the config; %s",
+    async (operation) => {
+      const tuned = (config: Config, k: number) => ({
+        ...copy(config),
+        tuning: {
+          optuna: TUNING.optuna,
+          evaluation: { metrics: ["auc", { precision_at_k: { k } }] },
+        },
+      });
+      await openPage(tuned(TARGETS["split only"], 7), tuned(FROM, 3));
+      await openTab("Tune");
+      expect(shownTune()).toMatchObject({ precisionK: "3" });
+      await perform(operation);
+      const kept = operation === "Apply to Fit";
+      if (kept) await openTab("Tune");
+      expect(shownTune()).toEqual(meansTune(server.config));
+      expect(shownTune()).toMatchObject({ precisionK: kept ? "3" : "7" });
+    },
+  );
+
   it("is not read again when the preset equals the stored config", async () => {
     page.stored = (config) => config;
     await openPage(from, from);
@@ -374,4 +497,178 @@ describe("what the server tells the Tune tab about its settings", () => {
     expect(page.snapshotReads).toBe(reads);
     expect(shownTune()).toMatchObject({ modified: true });
   });
+});
+
+describe("what the panels kept beside the config before", () => {
+  const tuned = (optuna: Config, more: Config = {}) => ({
+    ...copy(FROM),
+    tuning: { optuna: { params: {}, space: {}, ...optuna }, ...more },
+  });
+  const gain = { type: "float", low: 0.3, high: 0.6, log: false };
+  const row = () => screen.queryByText("min_split_gain", { selector: "span" });
+  const addable = async () => {
+    const menu = screen.queryByRole("combobox", {
+      name: "Add parameter to search space",
+    });
+    if (menu === null) return [];
+    fireEvent.click(menu);
+    const names = (await screen.findAllByRole("option")).map(
+      (option) => option.textContent,
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    return names;
+  };
+  const ADDABLE = ["min_split_gain"];
+
+  it.each(["Load Preset", "Undo", "Redo", "Import"] as const)(
+    "a row of the search space goes with the config that had it; %s",
+    async (operation) => {
+      const without = tuned({});
+      await openPage(without, without);
+      page.file = tuned({ space: { min_split_gain: gain } });
+      await openTab("Tune");
+      expect(row()).toBeNull();
+      expect(await addable()).toEqual(ADDABLE);
+      await perform("Import");
+      expect(row()).toBeInTheDocument();
+      expect(await addable()).toEqual([]);
+
+      page.file = without;
+      server.sent = [];
+      await perform(operation);
+      expect(server.sent).toHaveLength(1);
+      expect(row()).toBeNull();
+      expect(await addable()).toEqual(ADDABLE);
+    },
+  );
+
+  it("a row added by hand stays until then, also when it is fixed again", async () => {
+    await openPage(tuned({ params: { n_trials: 10 } }), tuned({}));
+    await openTab("Tune");
+    await addable();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("combobox", { name: "Add parameter to search space" }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "min_split_gain",
+      }),
+    );
+    const mode = async (name: string) => {
+      const line = row()?.closest('[role="button"]') as HTMLElement;
+      await user.click(within(line).getByRole("radio", { name }));
+      await settle();
+    };
+    await mode("Range");
+    expect(server.config).toMatchObject({
+      tuning: { optuna: { space: { min_split_gain: { type: "float" } } } },
+    });
+    await mode("Fixed");
+    expect(row()).toBeInTheDocument();
+    expect(await addable()).toEqual([]);
+    await perform("Import");
+    expect(row()).toBeNull();
+    expect(await addable()).toEqual(ADDABLE);
+  });
+
+  it.each(["Load Preset", "Undo", "Redo", "Import"] as const)(
+    "Re-tune values and a custom number of trials go; %s",
+    async (operation) => {
+      const re_tune = {
+        n_rounds: 9,
+        expand_boundary: false,
+        boundary_threshold: 0.3,
+      };
+      await openPage(
+        tuned({ params: { n_trials: 10 } }),
+        tuned({ params: { n_trials: 37 } }, { re_tune }),
+      );
+      await openTab("Tune");
+      const trials = screen.getByText("Number of trials")
+        .parentElement as HTMLElement;
+      const user = userEvent.setup();
+      await user.click(within(trials).getByRole("button", { name: "Custom" }));
+      await settle();
+      await perform(operation);
+      expect(shownTune()).toMatchObject({ trials: ["10"] });
+      await user.click(screen.getByRole("switch", { name: /enable re-tune/i }));
+      await settle();
+      expect(server.config).toMatchObject({
+        tuning: { re_tune: { n_rounds: 3, expand_boundary: true } },
+      });
+    },
+  );
+
+  it.each(OPERATIONS)(
+    "a number the server refused goes with its error, and Fit starts; %s",
+    async (operation) => {
+      await openPage({ ...FROM, split: { ...FROM.split, n_splits: 3 } }, FROM);
+      page.outcome = "refused";
+      const ratio = () => screen.getByLabelText("Inner Valid Ratio");
+      fireEvent.change(ratio(), { target: { value: "0.4" } });
+      fireEvent.blur(ratio());
+      await settle();
+      expect(ratio()).toHaveValue("0.4");
+      expect(button("Fit")).toBeDisabled();
+      page.outcome = "saved";
+
+      await perform(operation);
+      expect(ratio()).toHaveValue("0.2");
+      expect(screen.queryByTestId("config-error-banner")).toBeNull();
+      await userEvent.click(button("Fit"));
+      await settle();
+      expect(sent("fit")).toHaveLength(1);
+    },
+  );
+
+  // An edit leaves nothing to redo.
+  it.each(OPERATIONS.filter((name) => name !== "Redo"))(
+    "a warning about an edit does not come after %s",
+    async (operation) => {
+      page.stored = (config) => config;
+      page.warnings = (config) =>
+        (config.model as { params: Config }).params.num_leaves === 78
+          ? [{ path: "model", message: "old", severity: "warning" }]
+          : [];
+      await openPage(TARGETS["task only"], FROM);
+      const leaves = screen.getByLabelText("Leaves");
+      fireEvent.change(leaves, { target: { value: "78" } });
+      await settle();
+      await perform(operation);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+      expect(screen.queryByTestId("config-warning-banner")).toBeNull();
+    },
+  );
+
+  it.each(OPERATIONS)(
+    "the fold preview is that of the new config; %s",
+    async (operation) => {
+      const blocked = (cutoffs: string[]) => ({
+        ...copy(TARGETS.both),
+        split: {
+          ...TARGETS.both.split,
+          blocks: { ...(TARGETS.both.split.blocks as Config), cutoffs },
+        },
+      });
+      const cutoffs = () =>
+        (server.config as { split: { blocks: { cutoffs: string[] } } }).split
+          .blocks.cutoffs;
+      page.foldPreview = async () => ({
+        strategy: cutoffs().join("+"),
+        n_splits: 1,
+        folds: [{ fold: 0, train_size: 1, valid_size: 1 }],
+      });
+      await openPage(blocked(["p1", "p3"]), blocked(["p2", "p3"]));
+      const summary = () => screen.queryByTestId("fold-summary")?.textContent;
+      const debounce = () =>
+        act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+      await debounce();
+      expect(summary()).toContain("p2+p3");
+      await perform(operation);
+      expect(summary() ?? "").not.toContain("p2+p3");
+      await debounce();
+      expect(summary()).toContain("p1+p3");
+    },
+  );
 });

@@ -100,16 +100,6 @@ export function SearchSpaceTable({
     const catalogKeys = new Set((catalog ?? []).map((c) => c.key));
     return additionalParams.filter((p) => p in space && !catalogKeys.has(p));
   });
-  // P-0131: a config that replaces the whole one can bring more of them.
-  const broughtParams = (additionalParams ?? []).filter(
-    (p) =>
-      p in space &&
-      !addedParams.includes(p) &&
-      !catalog?.some((c) => c.key === p),
-  );
-  if (broughtParams.length > 0) {
-    setAddedParams([...addedParams, ...broughtParams]);
-  }
 
   const effectiveCatalog = useMemo(() => {
     if (!catalog) return [];

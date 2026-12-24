@@ -66,6 +66,9 @@ export interface UseModelPanelDataParams {
   hasData: boolean;
   running?: boolean;
   activeTab?: "fit" | "tune";
+  /** P-0131: how often the page applied a job's config from outside the panel;
+   * what the panel said about the config before goes then. */
+  appliedConfigs?: number;
   /**
    * P-0092 Q-1 Phase 4: write funnel injected by tests when they need
    * to drive the hook outside a `ConfigWriteFunnelProvider`. Production
@@ -79,6 +82,7 @@ export function useModelPanelData({
   hasData,
   running = false,
   activeTab = "fit",
+  appliedConfigs = 0,
   writeFunnel: writeFunnelOverride,
 }: UseModelPanelDataParams) {
   const queryClient = useQueryClient();
@@ -171,6 +175,12 @@ export function useModelPanelData({
   useEffect(() => {
     return () => clearTimeout(validateTimer.current);
   }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per applied config
+  useEffect(() => {
+    invalidateValidation();
+    setErrors([]);
+  }, [appliedConfigs, invalidateValidation]);
 
   /** Validate the stored config a moment later, unless it changes first. */
   const validateSoon = useCallback(
@@ -321,6 +331,7 @@ export function useModelPanelData({
       try {
         await replaceConfig(async () => {
           const result = await uploadConfig(file);
+          invalidateValidation();
           setErrors(result.validation_errors);
           // P-0131: the answer has the stored view, so nothing is read again.
           const answered = answeredConfig(result);
@@ -476,7 +487,9 @@ export function useModelPanelData({
     }
     // Owner ruling (PR #781 delta check): only clear the entries a refused
     // undo / redo stored. No validation is started here, so no late result
-    // can overwrite the errors of a later refused write.
+    // can overwrite the errors of a later refused write. One of the config
+    // before must not come late either (P-0131).
+    invalidateValidation();
     setErrors([]);
     toast.info("Config undone");
   }, [
@@ -487,6 +500,7 @@ export function useModelPanelData({
     writeFunnel,
     locked,
     replaceConfig,
+    invalidateValidation,
   ]);
 
   const handleRedo = useCallback(async () => {
@@ -509,6 +523,7 @@ export function useModelPanelData({
       queryClient.setQueryData(queryKeys.config(), answered ?? body);
     }
     // Same as undo: clear the refusal errors, start no validation.
+    invalidateValidation();
     setErrors([]);
     toast.info("Config redone");
   }, [
@@ -519,6 +534,7 @@ export function useModelPanelData({
     writeFunnel,
     locked,
     replaceConfig,
+    invalidateValidation,
   ]);
 
   // --------------------------------------------------------------------

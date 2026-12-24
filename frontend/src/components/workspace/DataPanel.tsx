@@ -126,7 +126,8 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
 
     // P-0129: besides a job this page started, the lock of any other job.
-    const { configLocked, dataLocked, replacing } = useWorkspaceLockState();
+    const { configLocked, dataLocked, replacing, configNumber } =
+      useWorkspaceLockState();
     const locked = running || configLocked || replacing;
 
     // P-0086: expose a builder that returns the merged config the Fit/Tune
@@ -198,6 +199,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   onLoadPath={handleLoadPathByValue}
                   onUpload={handleUpload}
                   disabled={dataLocked || replacing}
+                  sourceDisabled={replacing}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -280,6 +282,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   onBulkTypeChange={handleBulkTypeChange}
                   onColumnExpand={handleColumnExpand}
                   disabled={locked}
+                  searchDisabled={replacing}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -303,6 +306,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                     task={task ?? undefined}
                   />
                   <FoldPreview
+                    key={configNumber}
                     enabled={!!target && !!task && shape !== null}
                     cvKey={JSON.stringify({
                       strategy: cv.strategy,

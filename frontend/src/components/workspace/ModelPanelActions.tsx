@@ -96,6 +96,7 @@ export function ModelPanelActions({
           accept=".yaml,.yml,.json"
           className="hidden"
           onChange={handleFileChange}
+          disabled={locked || writePending}
         />
         <Button variant="outline" size="sm" onClick={handleExport}>
           <Download className="mr-1 h-3 w-3" />

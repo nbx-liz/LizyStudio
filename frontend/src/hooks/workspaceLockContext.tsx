@@ -42,6 +42,11 @@ export interface WorkspaceLockState {
     config: Record<string, unknown>,
     source: "answer" | "cached",
   ) => boolean;
+  /**
+   * P-0131: counts the configs `showConfig` took over. What a component keeps
+   * beside the config (typed text, added rows, drafts) belongs to one of them.
+   */
+  configNumber: number;
 }
 
 const UNLOCKED: WorkspaceLockState = {
@@ -54,6 +59,7 @@ const UNLOCKED: WorkspaceLockState = {
   replacing: false,
   replaceConfig: (write) => write(),
   showConfig: () => false,
+  configNumber: 0,
 };
 
 const WorkspaceLockContext = createContext<WorkspaceLockState>(UNLOCKED);

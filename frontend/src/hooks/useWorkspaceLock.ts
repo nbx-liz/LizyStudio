@@ -216,7 +216,7 @@ export function useWorkspaceLock(
   const state = useMemo<
     Omit<
       WorkspaceLockState,
-      "launch" | "replacing" | "replaceConfig" | "showConfig"
+      "launch" | "replacing" | "replaceConfig" | "showConfig" | "configNumber"
     >
   >(
     () => ({

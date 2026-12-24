@@ -46,8 +46,15 @@ export function useDataLoad({
   const loadedPathRef = useRef("");
   /** The last path the page itself put into the field. */
   const fieldPathRef = useRef("");
+  /** P-0131: whether the text of the field was kept over a replaced config. */
+  const keptRef = useRef(false);
   const putPath = (path: string) => {
     fieldPathRef.current = path;
+    keptRef.current = false;
+    setDataPath(path);
+  };
+  const editPath = (path: string) => {
+    keptRef.current = false;
     setDataPath(path);
   };
   const setLoadedPath = (path: string) => {
@@ -119,6 +126,7 @@ export function useDataLoad({
 
   const handleLoadPathByValue = async (path: string) => {
     if (!path.trim() || loadingIsOff()) return;
+    keptRef.current = false;
     loadsRef.current.begun += 1;
     loadsRef.current.running += 1;
     setLoading(true);
@@ -248,7 +256,7 @@ export function useDataLoad({
       const res = await uploadData(file);
       accept(res.data_ref, res.data_ref.path);
       setShape(res.data_ref.shape);
-      setDataPath(res.data_ref.path);
+      editPath(res.data_ref.path);
       const prev = await fetchPreview(5);
       setPreview(prev);
       const cols = await fetchColumns();
@@ -272,9 +280,15 @@ export function useDataLoad({
   const showsData = (data: ServerData) =>
     shownRef.current === null || sameData(shownRef.current, data);
 
-  /** Put the path of the data on the page back into the field. */
+  /** Put the path of the data on the page back into the field, unless its text
+   * was kept and is still the same. */
   const resetField = () => {
-    if (loadedPathRef.current) putPath(loadedPathRef.current);
+    if (loadedPathRef.current && !keptRef.current) {
+      putPath(loadedPathRef.current);
+    }
+  };
+  const keepField = () => {
+    keptRef.current = true;
   };
 
   /**
@@ -307,10 +321,11 @@ export function useDataLoad({
     loadedPath,
     showsData,
     resetField,
+    keepField,
     sourceType,
     setSourceType,
     dataPath,
-    setDataPath,
+    setDataPath: editPath,
     shape,
     preview,
     loading,

@@ -24,7 +24,7 @@ import { queryKeys } from "@/api/queryKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CV_STRATEGY_LABELS } from "@/components/workspace/constants";
 import { WorkspacePage } from "@/pages/WorkspacePage";
-import { type Config, page, resetPage, TUNE_METRICS } from "./replacementMocks";
+import { type Config, OBJECTIVES, page, resetPage } from "./replacementMocks";
 import { CONFIG, copy, resetServer, server } from "./workspaceServer";
 
 export const KFOLD3 = { method: "kfold", n_splits: 3, shuffle: true };
@@ -213,15 +213,21 @@ const checked = (options: HTMLElement[], attribute: string) =>
   options
     .filter((option) => option.getAttribute(attribute) === "true")
     .map((option) => option.textContent);
-/** The choice in the radio group that offers `option`. */
-export const choiceAmong = (option: string) => {
+/** The radios of the group that offers `option`. */
+const radiosAmong = (option: string | RegExp) => {
   const group = screen
     .getAllByRole("radiogroup")
-    .find((g) => within(g).queryByRole("radio", { name: option }));
-  return group
-    ? checked(within(group).getAllByRole("radio"), "aria-checked")
-    : [];
+    .find((g) => within(g).queryAllByRole("radio", { name: option }).length);
+  return group ? within(group).getAllByRole("radio") : [];
 };
+/** The choice in the radio group that offers `option`. */
+export const choiceAmong = (option: string | RegExp) =>
+  checked(radiosAmong(option), "aria-checked");
+/** Everything that group offers. */
+export const optionsAmong = (option: string | RegExp) =>
+  radiosAmong(option).map((radio) => radio.textContent);
+/** One objective of each task whose name no other choice has. */
+export const OBJECTIVE = /^(cross_entropy|ova|huber)$/;
 const chips = (index: number) => {
   const groups = document.querySelectorAll<HTMLElement>(
     '[data-testid="config-form-area"] .lzs-chip-group',
@@ -275,7 +281,8 @@ export const shown = () => ({
   trainWindow: typedIn(boxOf("Train Window")),
   excluded: excluded(),
   categorical: categorical(),
-  objective: [...choiceAmong("huber"), ...choiceAmong("cross_entropy")],
+  objective: choiceAmong(OBJECTIVE),
+  objectives: optionsAmong(OBJECTIVE),
   metric: chips(0),
   evaluation: chips(1),
   precisionK: typedIn(
@@ -295,6 +302,10 @@ const nameOf = (entry: unknown) =>
   typeof entry === "string" ? entry : Object.keys(entry as object)[0];
 const text = (value: unknown) =>
   value === undefined || value === null ? null : String(value);
+
+// biome-ignore lint/suspicious/noExplicitAny: entries with or without parameters
+const precisionK = (metrics: any[]) =>
+  text(metrics.find((m) => m.precision_at_k)?.precision_at_k.k);
 
 /** The same, as `config` says it. */
 // biome-ignore lint/suspicious/noExplicitAny: any stored config
@@ -321,12 +332,10 @@ export const means = (config: any) => {
     excluded: features.exclude,
     categorical: features.categorical,
     objective: [model.params.objective],
+    objectives: OBJECTIVES[config.task],
     metric: model.params.metric,
     evaluation: evaluation.metrics.map(nameOf),
-    precisionK: text(
-      // biome-ignore lint/suspicious/noExplicitAny: an entry with parameters
-      evaluation.metrics.find((m: any) => m.precision_at_k)?.precision_at_k.k,
-    ),
+    precisionK: precisionK(evaluation.metrics),
     leaves: text(model.params.num_leaves),
     innerValid: early.enabled ? early.inner_valid.method : null,
     innerRatio: early.enabled ? text(early.inner_valid.ratio) : null,
@@ -347,6 +356,7 @@ const active = (label: string, selector: string) =>
 
 /** What the Tune tab shows. */
 export const shownTune = () => ({
+  precisionK: typedIn(document.querySelector<HTMLElement>("#tune-precision-k")),
   trials: active("Number of trials", "button"),
   optimized: choiceAmong("rmse").concat(choiceAmong("logloss")),
   additional: active("Additional Metrics", '[data-slot="badge"]'),
@@ -356,24 +366,20 @@ export const shownTune = () => ({
   cue: screen.getByText(/^(Your choice|Automatic)\./).textContent?.slice(0, 4),
 });
 
-const TUNE_OPTIONS: Record<string, string[]> = {
-  binary: ["auc", "logloss", "precision_at_k"],
-  regression: ["rmse", "mae", "r2"],
-};
-
 /** The same, as `config` says it; a missing value is the server's default. */
 // biome-ignore lint/suspicious/noExplicitAny: any stored config
 export const meansTune = (config: any) => {
   const { task, tuning, model, training } = config;
-  const metrics = tuning?.evaluation?.metrics ?? TUNE_METRICS[task];
+  const metrics = tuning?.evaluation?.metrics ?? page.tuneDefaults[task];
   const usable = (names: string[]) =>
-    names.filter((name) => TUNE_OPTIONS[task].includes(name));
+    names.filter((name) => page.evalMetrics[task].includes(name));
   const range = tuning?.optuna?.space?.learning_rate;
   const { low, high, log } = range ?? { low: 0.001, high: 0.9, log: true };
   return {
     trials: [String(tuning?.optuna?.params?.n_trials ?? 50)],
-    optimized: usable(metrics.slice(0, 1)),
-    additional: usable(metrics.slice(1)),
+    precisionK: precisionK(metrics),
+    optimized: usable(metrics.slice(0, 1).map(nameOf)),
+    additional: usable(metrics.slice(1).map(nameOf)),
     learningRate: `${low} ~ ${high}${log ? " (log)" : ""}`,
     modified: range !== undefined,
     innerValid: [model.params.inner_valid],

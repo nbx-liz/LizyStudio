@@ -29,6 +29,8 @@ interface DataSourceSectionProps {
   onUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
   /** P-0129: a job holds the data. */
   disabled?: boolean;
+  /** P-0131: the choice between path and upload is off too. */
+  sourceDisabled?: boolean;
 }
 
 export function DataSourceSection({
@@ -42,6 +44,7 @@ export function DataSourceSection({
   onLoadPath,
   onUpload,
   disabled = false,
+  sourceDisabled = false,
 }: DataSourceSectionProps) {
   return (
     <div className="lzs-form space-y-1.5 pl-4">
@@ -50,6 +53,7 @@ export function DataSourceSection({
         value={sourceType}
         onChange={(v) => onSourceTypeChange(v as SourceType)}
         labels={{ path: "Path", upload: "Upload" }}
+        disabled={sourceDisabled}
       />
       {sourceType === "path" ? (
         <div className="space-y-2">

@@ -15,6 +15,13 @@ import { workspaceApi as api, copy, server } from "./workspaceServer";
 export type Config = Record<string, unknown>;
 export type Outcome = "saved" | "refused" | "locked" | "offline";
 
+/** The objectives a task offers. */
+export const OBJECTIVES: Record<string, string[]> = {
+  binary: ["binary", "cross_entropy"],
+  multiclass: ["softmax", "ova"],
+  regression: ["regression", "huber"],
+};
+
 const initial = () => ({
   results: {} as Record<string, unknown>,
   locked: true,
@@ -44,6 +51,21 @@ const initial = () => ({
   /** While set, such a read fails once it is answered. */
   snapshotFails: false,
   snapshotReads: 0,
+  /** The evaluation metrics of a task, and those the server suggests for a
+   * Tune. */
+  evalMetrics: {
+    binary: ["auc", "logloss", "precision_at_k"],
+    multiclass: ["auc", "logloss", "f1"],
+    regression: ["rmse", "mae", "r2"],
+  } as Record<string, string[]>,
+  tuneDefaults: { binary: ["logloss"], regression: ["r2"] } as Record<
+    string,
+    string[]
+  >,
+  /** Answers a read of the fold preview; there is none by default. */
+  foldPreview: null as (() => Promise<unknown>) | null,
+  /** What the validation that follows a saved edit says about a config. */
+  warnings: (_config: Config): unknown[] => [],
   uploads: [] as string[],
 });
 
@@ -82,12 +104,6 @@ const textOf = (file: File) =>
     reader.readAsText(file);
   });
 
-/** The metrics the server suggests for a Tune, by task. */
-export const TUNE_METRICS: Record<string, string[]> = {
-  binary: ["logloss"],
-  regression: ["r2"],
-};
-
 export const workspaceMock = () => ({
   ...api,
   fetchConfig: async () => {
@@ -120,10 +136,15 @@ export const workspaceMock = () => ({
           (name) => `space.${name}`,
         ),
       },
-      tuning_defaults: { evaluation_metrics: TUNE_METRICS[task] ?? [] },
+      tuning_defaults: { evaluation_metrics: page.tuneDefaults[task] ?? [] },
       tuning_overrides: {},
     };
   },
+  fetchSplitPreview: () =>
+    page.foldPreview ? page.foldPreview() : api.fetchSplitPreview(),
+  validateConfig: async (config: Config) => ({
+    errors: page.warnings(config),
+  }),
   fetchColumns: async (target?: string) => {
     const all = await api.fetchColumns();
     return {
@@ -145,21 +166,13 @@ export const workspaceMock = () => ({
     return {
       ...schema,
       option_sets: {
-        objective: {
-          binary: ["binary", "cross_entropy"],
-          multiclass: ["softmax", "ova"],
-          regression: ["regression", "huber"],
-        },
+        objective: OBJECTIVES,
         metric: {
           binary: metrics(["auc", "binary_error"]),
           multiclass: metrics(["multi_logloss"]),
           regression: metrics(["rmse", "mape"]),
         },
-        eval_metric: {
-          binary: ["auc", "logloss", "precision_at_k"],
-          multiclass: ["auc", "logloss", "f1"],
-          regression: ["rmse", "mae", "r2"],
-        },
+        eval_metric: page.evalMetrics,
       },
       parameter_hints: [
         { key: "objective", kind: "objective", label: "Objective" },
