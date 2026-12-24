@@ -155,6 +155,12 @@ export function WorkspacePage() {
         // cancel comes first: it puts back the state from before the read.
         void queryClient.cancelQueries({ queryKey: queryKeys.config() });
         queryClient.setQueryData(queryKeys.config(), config);
+        // What the Tune tab knows of the settings belongs to the config before.
+        // An invalidation alone would keep a first read that is on its way.
+        const queryKey = queryKeys.tuningSnapshot();
+        void queryClient
+          .cancelQueries({ queryKey })
+          .then(() => queryClient.invalidateQueries({ queryKey }));
       }
       serverPathRef.current = dataPathOf(config);
       const panel = dataPanelRef.current;

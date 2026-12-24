@@ -6792,3 +6792,4 @@ config 全体を置き換える操作のあと、Data 欄、Model 欄、保存�
 
 - Codex critique: 3 round（`ls-p0131-critique-20261224T095934Z-9bc34546`）、どれも CHANGES_REQUESTED（major 9、9、6 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#727 comment 8029723109](https://github.com/nbx-liz/LizyStudio/issues/727#issuecomment-8029723109)）。
+- 実装（PR #863）で、P-0124 の「同じ preset を 2 回続けて読み込むと、同じ結果の書き込みを毎回送る」という受け入れた費用が狭まった。Acceptance Criteria 8 のため、preset にも保存の config にも Tune の設定がなければ、2 回目は何も送らない。`tuning: {}` を持つ古い preset は、今も毎回 1 回送る。

@@ -33,6 +33,7 @@ import { findEmptyChoiceKeys } from "@/components/workspace/search-space-utils";
 import {
   answeredConfig,
   readWriteAnswer,
+  withoutNeedlessTuningOff,
   withTuningOffIfAbsent,
 } from "@/hooks/configWriteAnswer";
 import {
@@ -187,7 +188,11 @@ export function useModelPanelData({
       const cached = queryClient.getQueryData<Record<string, unknown>>(
         queryKeys.config(),
       );
-      if (cached && equal(cached, newConfig)) {
+      const wanted =
+        cached && reason === "preset-load"
+          ? withoutNeedlessTuningOff(newConfig, cached)
+          : newConfig;
+      if (cached && equal(cached, wanted)) {
         // P-0131: the Data Panel may still show a change the server refused.
         if (reason === "preset-load") showConfig(cached, "cached");
         return true;

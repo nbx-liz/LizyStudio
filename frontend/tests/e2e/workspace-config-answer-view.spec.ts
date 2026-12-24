@@ -23,7 +23,8 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
  * (c) After a Tune override, Apply to Fit sends one PUT and the Tune tab
  *     still shows the override.
  * (d) An old preset with `tuning: {}` and a preset saved from the new view
- *     (no `tuning`) each send exactly one PUT per load (accepted cost 2).
+ *     (no `tuning`) send exactly one PUT per load that differs from the
+ *     stored config, and none otherwise (P-0131).
  */
 
 const CSV_PATH = e2eTmpPath("e2e_config_answer_view.csv");
@@ -486,7 +487,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
   });
 
   // ------------------------------------------------------------------ (d)
-  test("(d) an old tuning:{} preset and a new-view preset each send one PUT per load", async ({
+  test("(d) an old tuning:{} preset and a new-view preset send one PUT per load that differs from the stored config, and none otherwise", async ({
     page,
     request,
   }, testInfo) => {
@@ -561,16 +562,17 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     // the imported config it was saved from, and nothing is written.
     await loadAndCount("old-empty-tuning", 0);
 
-    // Accepted cost 2 (HISTORY P-0124 change 3): the same preset loaded
-    // twice in a row, from the Fit tab with nothing changed in between,
-    // sends one same-result PUT per load.
-    for (const name of [
-      "new-view",
-      "new-view",
-      "old-empty-tuning",
-      "old-empty-tuning",
-    ]) {
-      await loadAndCount(name);
+    // P-0131: the server leaves `tuning` out while Tune is off, and a preset
+    // without the key asks for no more than that, so its second load in a row
+    // writes nothing. The old preset's `tuning: {}` is never what is stored
+    // after a load, so each of its loads still differs.
+    for (const [name, puts] of [
+      ["new-view", 1],
+      ["new-view", 0],
+      ["old-empty-tuning", 1],
+      ["old-empty-tuning", 1],
+    ] as const) {
+      await loadAndCount(name, puts);
     }
 
     // The reset survives a load: a Tune-tab override made before each load

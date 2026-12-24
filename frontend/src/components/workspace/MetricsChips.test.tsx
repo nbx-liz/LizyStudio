@@ -176,6 +176,103 @@ describe("MetricsChips", () => {
     expect(onChange.mock.calls).toEqual([[["rmse", "mae", "r2", "mse"]]]);
   });
 
+  // Which task change asks for a new choice, by who made it and when.
+  const REPLACING = { replacing: true };
+  const WAITING = { replacing: true, configLocked: true };
+  const LOCKED = { configLocked: true };
+  it.each([
+    {
+      change: "a replaced config",
+      steps: [
+        ["regression", REPLACING],
+        ["binary", {}],
+      ],
+      chosen: ["auc", "logloss"],
+    },
+    {
+      change: "a replaced config that a launch waits for",
+      steps: [
+        ["regression", REPLACING],
+        ["regression", WAITING],
+        ["binary", LOCKED],
+        ["binary", {}],
+      ],
+      chosen: ["auc", "logloss"],
+    },
+    {
+      change: "the same, shown before the operation ends",
+      steps: [
+        ["regression", WAITING],
+        ["binary", WAITING],
+        ["binary", LOCKED],
+        ["binary", {}],
+      ],
+      chosen: ["auc", "logloss"],
+    },
+    {
+      change: "another tab during a lock",
+      steps: [
+        ["regression", LOCKED],
+        ["binary", LOCKED],
+        ["binary", {}],
+      ],
+      chosen: null,
+    },
+    {
+      change: "another tab, after a refused operation",
+      steps: [
+        ["regression", WAITING],
+        ["regression", LOCKED],
+        ["binary", LOCKED],
+        ["binary", {}],
+      ],
+      chosen: null,
+    },
+    {
+      change: "another tab, after an operation that brought another task",
+      steps: [
+        ["regression", WAITING],
+        ["binary", LOCKED],
+        ["multiclass", LOCKED],
+        ["multiclass", {}],
+      ],
+      chosen: null,
+    },
+  ] as {
+    change: string;
+    steps: [string, { replacing?: boolean; configLocked?: boolean }][];
+    chosen: string[] | null;
+  }[])("a task from $change (P-0131)", ({ steps, chosen }) => {
+    for (const selected of ["rmse", "auc"]) {
+      const onChange = vi.fn();
+      const Form = ({ step: [task, lock] }: { step: (typeof steps)[0] }) => (
+        <WorkspaceLockProvider lock={{ ...useWorkspaceLockState(), ...lock }}>
+          <MetricsChips
+            task={task}
+            selectedMetrics={[selected]}
+            onChange={onChange}
+            metricsByTask={{
+              regression: ["rmse", "mae"],
+              binary: ["auc", "logloss"],
+              multiclass: ["auc", "f1"],
+            }}
+          />
+        </WorkspaceLockProvider>
+      );
+      const { rerender, unmount } = render(<Form step={["regression", {}]} />);
+      for (const step of steps) {
+        expect(onChange).not.toHaveBeenCalled();
+        rerender(<Form step={step} />);
+      }
+      // Once, when nothing holds it back; a metric the task can use stays.
+      const expected = chosen !== null && selected === "rmse" ? [[chosen]] : [];
+      expect(onChange.mock.calls).toEqual(expected);
+      rerender(<Form step={steps[steps.length - 1]} />);
+      expect(onChange.mock.calls).toEqual(expected);
+      unmount();
+    }
+  });
+
   // Issue #529: the task-change auto-reset must be suppressed while the
   // seed config has not landed (i.e. `configSeeded=false`). Without the
   // gate, the parent's `handleFieldChange` reads an empty `configRef.current`
