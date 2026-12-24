@@ -167,7 +167,10 @@ export function TuneTab({
   // (no task) returns empty defaults and an empty effective, and
   // running this before the user picks a task would pollute the cache
   // with a transient empty result.
-  const { data: tuningSnapshot } = useTuningSnapshot({ enabled: !!task });
+  const { data: tuningSnapshot } = useTuningSnapshot({
+    enabled: !!task,
+    configTask: config.task,
+  });
   const defaultEvaluationMetrics = useMemo<unknown[]>(() => {
     const fromSnapshot = tuningSnapshot?.tuning_defaults.evaluation_metrics;
     return Array.isArray(fromSnapshot) ? fromSnapshot : [];

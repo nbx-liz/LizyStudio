@@ -19,6 +19,7 @@ import {
   openTab,
   perform,
   puts,
+  REGRESSION,
   sent,
   setFolds,
   settle,
@@ -372,12 +373,12 @@ describe("what the server tells the Tune tab about its settings", () => {
     "a tuned parameter outside the catalog gets its row; %s",
     async (operation) => {
       const gain = { type: "float", low: 0.3, high: 0.6, log: false };
-      const optuna = { params: {}, space: { min_split_gain: gain } };
+      const optuna = { params: {}, space: { min_child_weight: gain } };
       await openPage({ ...next, tuning: { optuna } }, from);
       await openTab("Tune");
-      expect(screen.queryByText("min_split_gain")).toBeNull();
+      expect(screen.queryByText("min_child_weight")).toBeNull();
       await perform(operation);
-      expect(screen.getByText("min_split_gain")).toBeInTheDocument();
+      expect(screen.getByText("min_child_weight")).toBeInTheDocument();
       expect(screen.getByText("0.3 ~ 0.6")).toBeInTheDocument();
       expect(server.sent).toHaveLength(1);
     },
@@ -394,14 +395,17 @@ describe("what the server tells the Tune tab about its settings", () => {
       ...FROM,
       split: { ...FROM.split, n_splits: 3 },
     });
-    const openTune = async (to: Config) => {
+    const openFit = (to: Config, base: Config) => {
       page.evalMetrics = {
         ...page.evalMetrics,
         binary: [...DEFAULTS, "precision_at_k"],
         multiclass: ["auc", "auc_pr", "brier", "logloss", "f1"],
       };
-      page.tuneDefaults = { binary: DEFAULTS };
-      await openPage(to, untuned(FROM));
+      page.tuneDefaults = { binary: DEFAULTS, regression: [] };
+      return openPage(to, base);
+    };
+    const openTune = async (to: Config) => {
+      await openFit(to, untuned(FROM));
       await openTab("Tune");
       expect(shownTune()).toEqual(meansTune(server.config));
     };
@@ -445,8 +449,7 @@ describe("what the server tells the Tune tab about its settings", () => {
       );
     });
 
-    it("are those of the task after a target save that was slow", async () => {
-      page.tuneDefaults = { binary: DEFAULTS, regression: [] };
+    describe("after a target save that was slow", () => {
       const target = async (name: string) => {
         fireEvent.click(
           screen.getByRole("combobox", { name: "Target column" }),
@@ -454,46 +457,77 @@ describe("what the server tells the Tune tab about its settings", () => {
         fireEvent.click(await screen.findByRole("option", { name }));
         await settle();
       };
-      page.suggested = { a: "regression", y: "binary" };
-      await openTune(splitOnly);
-      await openTab("Fit");
-      // The server has saved the config, but its answer is still on its way.
-      let release = () => {};
-      page.slowAnswer = new Promise((resolve) => {
-        release = resolve;
-      });
-      await target("a");
-      expect(server.config).toMatchObject({ task: "regression" });
-      const reads = page.snapshotReads;
-      await openTab("Tune");
-      await settle();
-      expect(page.snapshotReads).toBe(reads + 1);
-      page.slowAnswer = null;
-      await act(async () => release());
-      await settle();
-      await target("y");
-      expect(server.config).toMatchObject({ task: "binary" });
-      expect(shownTune()).toMatchObject({
+      /** The server has saved it, but the answer is on its way. */
+      const slowTarget = async (name: string, task: string) => {
+        let release = () => {};
+        page.slowAnswer = new Promise((resolve) => {
+          release = resolve;
+        });
+        await target(name);
+        expect(server.config).toMatchObject({ task });
+        const reads = page.snapshotReads;
+        await openTab("Tune");
+        await settle();
+        expect(page.snapshotReads).toBe(reads + 1);
+        return async () => {
+          page.slowAnswer = null;
+          await act(async () => release());
+          await settle();
+        };
+      };
+      const suggested = {
         optimized: ["auc"],
         additional: ["auc_pr", "brier", "logloss"],
-      });
-
-      const answerRead = holdSnapshot();
-      await perform("Load Preset");
-      expect(shownTune()).toMatchObject({
-        optimized: ["auc"],
-        additional: ["auc_pr", "brier", "logloss"],
-      });
-      await userEvent.click(button("precision_at_k"));
-      await settle();
-      expect(puts().at(-1)).toMatchObject({
-        tuning: {
-          evaluation: {
-            metrics: [...DEFAULTS, { precision_at_k: { k: 10 } }],
+      };
+      const expectKept = async () => {
+        expect(server.config).toMatchObject({ task: "binary" });
+        expect(shownTune()).toMatchObject(suggested);
+        const answerRead = holdSnapshot();
+        await perform("Load Preset");
+        expect(shownTune()).toMatchObject(suggested);
+        await userEvent.click(button("precision_at_k"));
+        await settle();
+        expect(puts().at(-1)).toMatchObject({
+          tuning: {
+            evaluation: {
+              metrics: [...DEFAULTS, { precision_at_k: { k: 10 } }],
+            },
           },
+        });
+        await answerRead();
+      };
+
+      it("are those of the task the page came back to", async () => {
+        await openTune(splitOnly);
+        page.suggested = { a: "regression", y: "binary" };
+        await openTab("Fit");
+        const answerSave = await slowTarget("a", "regression");
+        await answerSave();
+        await target("y");
+        await expectKept();
+      }, 15_000);
+
+      it.each(["open", "closed"])(
+        "are those of the task a recovery read tells first; Tune tab %s then",
+        async (tab) => {
+          await openFit(splitOnly, {
+            ...REGRESSION,
+            data: { ...REGRESSION.data, target: "a" },
+          });
+          page.suggested = { y: "binary" };
+          page.outcome = "refused";
+          const answerRecovery = hold("GET /config");
+          await perform("Load Preset");
+          page.outcome = "saved";
+          const answerSave = await slowTarget("y", "binary");
+          if (tab === "closed") await openTab("Fit");
+          await act(async () => answerRecovery());
+          await settle();
+          await answerSave();
+          if (tab === "closed") await openTab("Tune");
+          await expectKept();
         },
-      });
-      await answerRead();
+      );
     });
 
     it.each(OPERATIONS)("go when the task changes; %s", async (operation) => {
@@ -558,7 +592,8 @@ describe("what the panels kept beside the config before", () => {
     tuning: { optuna: { params: {}, space: {}, ...optuna }, ...more },
   });
   const gain = { type: "float", low: 0.3, high: 0.6, log: false };
-  const row = () => screen.queryByText("min_split_gain", { selector: "span" });
+  const row = () =>
+    screen.queryByText("min_child_weight", { selector: "span" });
   const addable = async () => {
     const menu = screen.queryByRole("combobox", {
       name: "Add parameter to search space",
@@ -571,14 +606,14 @@ describe("what the panels kept beside the config before", () => {
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     return names;
   };
-  const ADDABLE = ["min_split_gain"];
+  const ADDABLE = ["min_child_weight"];
 
   it.each(["Load Preset", "Undo", "Redo", "Import"] as const)(
     "a row of the search space goes with the config that had it; %s",
     async (operation) => {
       const without = tuned({});
       await openPage(without, without);
-      page.file = tuned({ space: { min_split_gain: gain } });
+      page.file = tuned({ space: { min_child_weight: gain } });
       await openTab("Tune");
       expect(row()).toBeNull();
       expect(await addable()).toEqual(ADDABLE);
@@ -603,7 +638,7 @@ describe("what the panels kept beside the config before", () => {
         answerSchema = resolve;
       });
       const without = tuned({});
-      await openPage(tuned({ space: { min_split_gain: gain } }), without);
+      await openPage(tuned({ space: { min_child_weight: gain } }), without);
       await openTab("Tune");
       await perform(operation);
       expect(row()).toBeNull();
@@ -630,7 +665,7 @@ describe("what the panels kept beside the config before", () => {
     );
     await user.click(
       await screen.findByRole("option", {
-        name: "min_split_gain",
+        name: "min_child_weight",
       }),
     );
     const mode = async (name: string) => {
@@ -640,7 +675,7 @@ describe("what the panels kept beside the config before", () => {
     };
     await mode("Range");
     expect(server.config).toMatchObject({
-      tuning: { optuna: { space: { min_split_gain: { type: "float" } } } },
+      tuning: { optuna: { space: { min_child_weight: { type: "float" } } } },
     });
     await mode("Fixed");
     expect(row()).toBeInTheDocument();

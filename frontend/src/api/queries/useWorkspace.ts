@@ -10,6 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect } from "react";
 import {
   fetchBackends,
   fetchColumns,
@@ -223,9 +224,14 @@ export const cachedTask = (client: QueryClient) =>
  * pollutes the cache with a transient empty result that ``setQueryData``
  * would need to clobber. Pass ``enabled: !!task`` from the caller.
  */
-export function useTuningSnapshot(options?: { enabled?: boolean }) {
+export function useTuningSnapshot(options?: {
+  enabled?: boolean;
+  /** The task of the config the caller shows. */
+  configTask?: unknown;
+}) {
+  const configTask = options?.configTask;
   const client = useQueryClient();
-  return useQuery({
+  const query = useQuery({
     queryKey: queryKeys.tuningSnapshot(),
     queryFn: async ({ signal }): Promise<CachedTuningSnapshot> => {
       const task = cachedTask(client);
@@ -236,6 +242,16 @@ export function useTuningSnapshot(options?: { enabled?: boolean }) {
     },
     enabled: options?.enabled !== false,
   });
+  // P-0131: whatever tells the page of another task, a snapshot that was not
+  // read for it is read again.
+  const { data } = query;
+  useEffect(() => {
+    if (configTask !== cachedTask(client)) return; // not rendered yet
+    if (data && data.task !== configTask) {
+      void client.resetQueries({ queryKey: queryKeys.tuningSnapshot() });
+    }
+  }, [client, data, configTask]);
+  return query;
 }
 
 /**

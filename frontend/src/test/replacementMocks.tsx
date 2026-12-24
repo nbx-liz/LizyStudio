@@ -206,7 +206,7 @@ export const workspaceMock = () => ({
           default_mode: "fixed",
         },
       ],
-      additional_params: ["min_split_gain"],
+      additional_params: ["min_child_weight"],
       special_search_space_fields: { inner_valid: "inner_valid_picker" },
       inner_valid_options: ["holdout", "group_holdout"],
       capabilities: {
