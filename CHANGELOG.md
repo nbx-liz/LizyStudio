@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 - A new job or inference never gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
 - An inference whose files cannot all be written no longer appears in the history (P-0130).
+- Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
+- Opening a job at the moment it is deleted answers `404 JOB_NOT_FOUND`. It could answer `500` (P-0132).
+- When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
 
 ### Added
 
