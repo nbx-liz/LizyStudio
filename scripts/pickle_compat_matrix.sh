@@ -30,7 +30,8 @@
 # Exit 0 — every past version was rejected with the expected envelope.
 # Exit 1 — at least one past version was silently loaded OR raised the
 # wrong error kind (a regression of the v3-26 invariant), OR was not
-# verified at all because its sidecar is missing or unreadable (Issue #836).
+# verified at all (Issue #836): its sidecar is missing, unreadable or names
+# another version. Also when the list names no past version to verify.
 
 set -euo pipefail
 
@@ -128,7 +129,7 @@ from lizystudio.backends.lizyml import (
 
 artefact_dir = Path(sys.argv[1])
 current_version = sys.argv[2]
-past_versions = sys.argv[3:]
+past_versions = dict.fromkeys(sys.argv[3:])  # each once, in order
 failures: list[str] = []
 verified = 0
 
@@ -141,7 +142,7 @@ for saved in past_versions:
         text = (artefact_dir / saved / "model_meta.json").read_text(encoding="utf-8")
         meta = json.loads(text)
         found = meta["lizyml_version"]
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:  # whatever is wrong with it, name the version
         failures.append(f"  {saved}: not verified, no readable sidecar: {exc!r}")
         continue
     if found != saved:

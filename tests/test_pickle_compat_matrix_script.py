@@ -88,11 +88,21 @@ def test_every_past_version_is_verified(tmp_path: Path) -> None:
         ("0.22.0", "missing"),
         ("0.23.0", "missing"),
         ("0.22.0", '{"pickle_schema": 1, "lizyml_ver'),
+        ("0.22.0", '{"x":' + "[" * 10_000),
         ("0.22.0", "[]"),
         ("0.22.0", '{"pickle_schema": 1}'),
         ("0.22.0", '{"pickle_schema": 1, "lizyml_version": "0.21.0"}'),
     ],
-    ids=["first", "middle", "last", "cut-off", "no-object", "no-version", "other"],
+    ids=[
+        "first",
+        "middle",
+        "last",
+        "cut-off",
+        "too-deep",
+        "no-object",
+        "no-version",
+        "other",
+    ],
 )
 def test_a_version_that_was_not_verified_fails_by_name(
     tmp_path: Path, version: str, damage: str
@@ -103,6 +113,26 @@ def test_a_version_that_was_not_verified_fails_by_name(
     failed = res.stdout.split("FAILED:")[1]
     assert f"  {version}: not verified" in failed
     assert "correctly rejected" not in res.stdout
+
+
+@pytest.mark.parametrize("damage", ["", "missing"], ids=["saved", "missing"])
+def test_a_version_named_twice_counts_once(tmp_path: Path, damage: str) -> None:
+    res = _run(tmp_path, "0.21.0 0.21.0", "0.21.0" if damage else "", damage)
+
+    if damage:
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert res.stdout.count("  0.21.0: not verified") == 1
+    else:
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert "Verified 1 past minor(s)" in res.stdout
+
+
+def test_an_empty_list_selects_the_default_versions(tmp_path: Path) -> None:
+    """Owner ruling on Issue #836."""
+    res = _run(tmp_path, "")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "Verified 3 past minor(s)" in res.stdout
 
 
 @pytest.mark.parametrize("versions", [" ", lizyml.__version__], ids=["none", "current"])
