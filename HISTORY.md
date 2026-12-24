@@ -6572,3 +6572,104 @@ P-0089 は「job が動いている間、workspace の config は変わらず、
 
 - Codex critique: 2 round（`ls-p0129-critique-20261223T123527Z-63068aad`）、どちらも CHANGES_REQUESTED。relational の Loop 判定（`ls-p0129-critique-r3-20261223T131138Z-e729b496`）は `CONVERGING`、推奨は `redirect`。owner の決定で 3 round 目は行わず、test の手順と内部の処理順を実装の PR に移した。この版は 2 round 目の指摘を反映して縮小したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#843 comment 7993939267](https://github.com/nbx-liz/LizyStudio/issues/843#issuecomment-7993939267)）。関連して起票した Issue: 起動中のデータの変化 = #851。
+
+### P-0130: job と推論の id を 1 回しか使わない（Change Gate: 共有状態の不変条件・所有権、Issue #819）
+
+- **Date**: 2026-12-23
+- **Status**: Accepted
+- **Related**: Issue #819、P-0119（lifecycle、run token）、H-0062（lineage、cascade delete）、#616 / PR #817（終わった job の id を画面が覚える）
+
+Gate-category: shared-state-invariant, concurrency-ownership
+
+#### Purpose
+
+1 つの id が、時間を通じて 1 つの job だけを指すようにする。今は、作成が id の空きを確かめない。
+
+- **使用中の id を引いたとき:** 新しい `pending` の記録が、前の job（完了済みを含む）の `meta.json` を置き換える。前の job の結果とモデルは、新しい job の directory に残る。前の job は一覧から消える。通知はない。
+- **削除した id を引いたとき:** 削除した job の書き手や記憶が、同じ id の新しい job に届く。cascade で消した実行中の子の結果と終わりの状態、開始を待っていた Re-tune / Resume の開始処理、失敗した起動の後始末、memory に残る cancel の印、WebSocket の再送、画面が覚えている「終わった」の記録。
+
+確率は、保存済みの job が N 件のとき 1 回の作成で約 N / 2^32（1,000 件で約 2.3e-7）。まれだが、失うのは完了した学習の記録で、気づく手段がない。
+
+根本の原因は、使った id の記録がどこにもないこと。書き手ごとに検査を足すと、結果への対処になり、書き手が増えるたびに漏れる。この案は、id を二度と渡さないことで原因を止める。
+
+#### 設計
+
+1. **使った id の台帳:** `jobs_dir/.used_ids/<id>` に、id ごとに空の file を 1 つ置く。job と推論の両方の id を入れ、消さない。
+2. **予約:** 作成は、候補の id の file を「すでにあれば失敗する」作り方（`O_CREAT | O_EXCL`）で台帳に作る。作れた者だけがその id を使える。続けて、job または推論の directory を `exist_ok` なしの `mkdir` で作る。先に「あるか」を調べて判断することはしない。
+   - 1 つの操作で決まるので、同じ `jobs_dir` を見る 2 つの store や process の間でも成り立つ。
+   - job は `JobMetadataStore.create`（直接の作成、Fit / Tune、Re-tune / Resume の子がすべて通る）に入れる。推論は、id を引く処理ごと `InferenceStore` に移し、保存した id を持つ記録を返す。response と file の id は、いつも同じになる。
+3. **引き直し:** 引き直すのは、台帳の file か directory が「すでにある」ときだけ。100 回続いたら error にする。権限や空き容量など、ほかの失敗は引き直さず、元の error をすぐ返す。どの場合も、ほかの job の file は変えない。
+4. **削除は台帳に触らない:** 記録は作成のときに済んでいる。HTTP の削除、cascade、Re-tune / Resume の起動に失敗したときの取り消し、重なった削除のどれでも、変更は要らない。
+5. **前の版の id の取り込み:** `jobs_dir` にある job と推論の directory の名前を、台帳に足す。`meta.json` のない directory と、その下に残る推論も含める（消した job に遅れて保存された推論が、一覧に残っていることがあるため）。`JobStore` を作るときに行う。失敗したら error を log に出し、server の起動、一覧、削除はそのまま使える。ただし、取り込みが終わるまで新しい id は渡さない。job も推論も、作成の前に取り込みをやり直し、それも失敗したらその error を返す。
+6. **作成の途中の失敗:** 元の error をそのまま返す。台帳に作れた id は残り、もう使われない。失敗した記録は一覧に出さない。そのため、推論は予測と指標を先に書き、`meta.json` を最後に書く（今は最初に書くので、途中の失敗が一覧に残る）。
+7. **台帳を守る:** `JobStore.delete` は、消す対象を path として解決し、`jobs_dir` の直下の job の directory だけを消す。台帳と `jobs_dir` 自体（`.` を渡したとき）は消さない。
+8. **id の形は変えない:** `job_` / `inf_` と 16 進 8 桁のまま。重ならないことは、桁数ではなく台帳が保証する。
+
+**保証:** この版以降の store だけが使い、台帳の file が残っている `jobs_dir` では、作った id と取り込んだ id は、二度と渡らない。
+
+#### Impact scope
+
+- `services/_job_metadata.py`（予約、取り込み）、`services/jobs.py`（7）、`services/inference.py`（予約、書く順序）、その test、BLUEPRINT、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API、OpenAPI、画面、`BackendAdapter`、共通型、job の状態、削除の順序、lifecycle の lock は変えない。
+
+#### Compatibility
+
+- 保存の形式と `format_version` は変えない。今ある job はそのまま使える。
+- `jobs_dir` に `.used_ids/` が増え、job と推論 1 件ごとに空の file が 1 つ残る。job を消しても減らない。
+- 今の読み手は、この版でも前の版に戻しても `.used_ids/` を飛ばす。job の一覧、lineage、起動時の復旧は、直下に `meta.json` がない directory を飛ばす。全 job の推論の一覧は、`inferences` がない directory を飛ばす。health は `jobs_dir` 自体だけを見る。file の選択画面は、`.` で始まる名前を出さない。
+- file の選択の API に `.used_ids` の path を直接渡すと、「ない directory」の応答が「空の directory」の応答に変わる。中の file 名は出ない。
+
+#### 覆えない範囲
+
+- **前の版が書く `jobs_dir`:** 前の版は台帳を見ないので、前の版が動いている間は今と同じ。前の版が作った id は、次にこの版で起動したときに残っている job と推論の分だけ取り込む。その前に消した id は台帳に入らない。前の版で消しても、すでに台帳にある id は残る。
+- **取り込みより前に消した id:** この版に上げる前に消した job と、取り込みに失敗している間に消した job。
+- **台帳が失われたとき:** 手で消した、古い backup に戻した、電源断などで file の作成が disk に残らなかった。残っている job と推論の id だけが、次の起動で取り込まれる。
+- これらの id をもう一度引くと、消した job の書き手と記憶が新しい job に届きうる。記憶は、WebSocket の再送、workspace の `current_job_id`、親ごとの Re-tune の lock、子の `parent_job_id`、開いたままの画面。今ある job の記録は、directory の予約があるので、この場合も上書きしない。
+- **消した directory の復活:** 削除した job に遅れて届く結果の保存や推論の保存が、消した directory を作り直すことがある（今と同じ）。推論は、全 job の一覧に親のない記録として出る。新しい job には届かない。
+
+#### Alternatives
+
+- **削除のときに記録する:** file は減る。ただし、削除の全経路（cascade の孫、起動の取り消し、重なった削除）で、消す前に記録し、記録の失敗を扱う必要がある。最初の案はこの形で、critique の 1 round 目に抜けが 5 つ見つかった。
+- **長い id（例: 32 桁）だけにする:** 台帳が要らず、重なる確率も無視できる。ただし保証ではなく、使用中の検査は別に要る。id の表示も長くなる。
+- **書き手ごとに、id のほかの印（世代など）で確かめる:** 削除した id を再び使えるが、全部の書き手、memory の印、画面の記憶に検査が要る。1 つ漏れると今と同じ失敗になる。
+- **動いている書き手がいる間だけ id を断る:** server の中の書き手は防げるが、画面が覚えている id は防げない。
+
+#### Acceptance Criteria
+
+どの test も、id の候補を差し替えて重なりを起こす。「変わらない」は、directory の file の名前と中身の全部を前後で比べる。
+
+| # | 保証 | 起こす状況 | 期待する結果 |
+|---|---|---|---|
+| 1 | 使用中の job の id を渡さない | 完了した job（結果とモデルの file あり）の id を最初の候補、新しい id を次の候補にする。3 つの作成経路それぞれで作る。台帳に記録がある場合と、store を作ったあとで台帳の file だけを消した場合 | 新しい job は 2 番目の id。前の job の directory は変わらない |
+| 2 | `meta.json` がなくても使用中と見なす | 作成を、台帳の file を作ったあと・`mkdir` の直前で止め、その名前で `meta.json` のない directory を置いてから放す。job と推論の両方 | `mkdir` が「すでにある」で失敗し、次の候補の id になる。置いた directory は変わらない |
+| 3 | 2 つの作り手が同じ id を取らない | 2 つの process に、同じ空いた id を候補として渡し、両方を台帳の file を作る直前で止めて、同時に放す。job と、別々の親を持つ推論の両方 | 台帳の file を作れたのは 1 つだけ。もう片方は次の候補を得て、記録は 2 つとも残る |
+| 4 | 削除した id を渡さない | job を消し、その id を候補にする。単独の削除、cascade の子と孫、Re-tune と Resume の起動の取り消し（親の lock の付け替えの失敗）のそれぞれで。同じ store と、作り直した store の両方で | 新しい job は次の候補の id |
+| 5 | 削除の途中でも渡さない | 作成を、台帳の file を作る直前で止める。候補の id の job を最後まで消し、作成を放す。逆に、削除を directory を消す直前で止め、その間に作る | どちらでも、最初の候補は台帳の file で断られ、次の候補の id になる。削除の間、台帳の file は一度も消えない。削除は成功する |
+| 6 | 前の job の書き手が新しい job に届かない（DC8） | 下の表の 4 つの書き手を、書く直前で止める。job を消し、その id を最初の候補にして新しい job を作り、書き手を放す | 書き手が実際に呼ばれたことを確かめる。新しい job は次の候補の id で、その記録と file は変わらない。前の worker の後始末が終わったあと、別の job を通常の経路で開始し、完了できる |
+| 7 | 推論の id も重ならない | (a) 同じ job で、metadata、予測、指標のある推論の id を候補にし、3 つとも違う値で推論する。(b) 推論 A を保存する。推論 B の候補を A の id、次に新しい id と決め、B を保存の直前で止め、job を消してから放す | どちらも、返る記録の id と、書かれた file の場所が、次の候補の id と一致する。(a) の前の 3 file は変わらない |
+| 8 | 引き直しに上限がある | (a) 使用中の id と削除した id を混ぜた 100 個の候補を渡す。(b) 100 個目だけを空いた id にする。job（slot を取る経路）と推論の両方 | (a) 100 回引いて error。今ある directory は変わらず、新しい directory はなく、slot は空のまま。(b) 100 個目で成功する |
+| 9 | 失敗した作成は一覧に出ない。台帳に作れた id は、もう使わない | (a) 台帳の file を作れない（権限、容量）。(b) 台帳のあとの `mkdir` が失敗する。(c) job の `meta.json` の置き換えが失敗する。(d) 推論の予測の書き込み、指標の書き込みがそれぞれ失敗する。job は slot を取る経路で行う | 引いた候補は 1 つだけで、元の error が返る。一覧に出ず、slot は空のまま。(a) は台帳に残らない。(b)〜(d) は残り、同じ id を候補にした次の作成は、次の候補で成功する |
+| 10 | 前の版の id も守る | 台帳のない `jobs_dir`（job 2 つにそれぞれ推論、ほかに `meta.json` のない directory の下の推論 1 つ）で store を作り、片方の job を消す。消した job の id を新しい job の候補に、消した job の推論の id と、親のない推論の id を、残った job の推論の候補にする | どちらも次の候補の id |
+| 11 | 取り込みが終わるまで id を渡さない | (a) 取り込みだけを失敗させて（台帳には書ける状態で）server を起動し、新しい id で作成する。(b) 取り込みが失敗している間に store A と B を作り、そのあと取り込めるようにする。A に、前の版の job の id を候補として渡し、台帳の file を作る直前で止める。B でその job を消し、A を放す。どちらも、job の作成と、`InferenceStore` の直接の保存の両方で行う | (a) 起動し、log に error が出て、一覧と削除は使える。作成は取り込みの error になり、予約は一度も試みない。(b) A が止まった時点で、前の版の id は A の取り込みで台帳にある。A は次の候補の id を使う |
+| 12 | 台帳は消えない | 台帳に記録がある状態で、`JobStore.delete` を直接呼ぶ。渡すのは、台帳の名前、`.`、同じ場所を指す別の書き方（絶対 path、`./.used_ids`、`<job>/..`） | 何も消えず、空の list が返る |
+| 13 | 今ある動作を変えない | `.used_ids` のある `jobs_dir` で、一覧、lineage、推論の一覧、起動時の復旧、health、file の選択画面での `jobs_dir` の一覧を呼ぶ。既存の削除、推論、lifecycle の test を回す | 結果は台帳のないときと同じ |
+
+消した id を候補にする行（4、5 の前半、6、7 の (b)、10、11 の (b)）は、止めた作成や書き手を放す前に、その directory がなくなったことを確かめる。残っていると、台帳が働かなくても `mkdir` の失敗で通ってしまうため。
+
+6 の書き手と、止める場所:
+
+| 書き手 | 準備 | 止める場所 | 消し方 |
+|---|---|---|---|
+| 結果の保存 | 完了した親の子を実行中にする | `write_results` の呼び出しの直前（token は有効） | 親を cascade で消す。子は slot を持ったままなので、新しい job は slot を取らない経路で作る |
+| 終わりの commit | 同上 | `commit` の呼び出しの直前（token は有効） | 同上。前の job の行はもうないので、commit が error になってもよい |
+| 開始の処理 | Re-tune の子を作った直後 | `admit` の呼び出しの直前 | `pending` の子を消す。新しい job は `pending` のまま、slot は空にしておく |
+| 起動の失敗の後始末 | Re-tune の子の起動を、開始の前に失敗させる | `settle_reservation` の呼び出しの直前 | 同上 |
+
+DC8 の test（6 と 7 の (b)）は、予防の形で合格とする。同じ id の新しい job を作らせないので、遅れた書き込みは新しい job に届かない。ほかの行には、権限を取り消される書き手がいない。作成どうし、または作成と削除の順序だけの問題で、表の test がそのまま保証を示す。
+
+新しい検査は、作成のたびに必ず動く。仕事を省く条件ではないので、Firing rate は対象外とする。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0130-critique-20261223T142220Z-a8387575`）、どれも CHANGES_REQUESTED（major 11、7、5 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#819 comment 7999354120](https://github.com/nbx-liz/LizyStudio/issues/819#issuecomment-7999354120)）。
