@@ -54,7 +54,14 @@ export function useDataLoad({
     loadedPathRef.current = path;
     setLoadedPathState(path);
   };
-  const [shape, setShape] = useState<[number, number] | null>(null);
+  const [shape, setShapeState] = useState<[number, number] | null>(null);
+  /** Whether the panel shows anything of a dataset. Every load and every
+   * hydration, also one that fails later, sets the shape first. */
+  const filledRef = useRef(false);
+  const setShape = (value: [number, number] | null) => {
+    filledRef.current = value !== null;
+    setShapeState(value);
+  };
   const [preview, setPreview] = useState<{
     columns: string[];
     data: Record<string, unknown>[];
@@ -277,14 +284,7 @@ export function useDataLoad({
     if (acceptedRef.current && acceptedRef.current.request >= asOf) {
       return false;
     }
-    if (
-      acceptedRef.current === null &&
-      shownRef.current === null &&
-      failedPathRef.current === null &&
-      !loadedPathRef.current
-    ) {
-      return true;
-    }
+    if (!filledRef.current) return true;
     hydrationsRef.current += 1; // one that is still reading shows nothing
     acceptedRef.current = null;
     shownRef.current = null;

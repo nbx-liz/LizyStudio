@@ -511,6 +511,29 @@ describe("the end of the lock", () => {
     );
   });
 
+  it("a read crossed by a refused load leaves nothing after a reset", async () => {
+    server.active = PAUSED;
+    const release = hold("columns");
+    openPage();
+    await screen.findByText(/50 rows/);
+    const path = await pathInput(userEvent.setup());
+    server.active = RUNNING;
+    fireEvent.change(path, { target: { value: "/other.csv" } });
+    await userEvent.click(screen.getByRole("button", { name: "Load" }));
+    await settle();
+    expect(server.sent).toEqual([{ call: "load", body: "/other.csv" }]);
+    server.active = null;
+    server.hasData = false;
+    server.config = {};
+    release();
+    await jobDone();
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+    await settle();
+    expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(server.sent).toHaveLength(1);
+  });
+
   it("other data that no config names empties the panel", async () => {
     server.active = RUNNING;
     openPage();
