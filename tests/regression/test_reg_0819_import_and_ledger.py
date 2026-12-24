@@ -3,6 +3,7 @@
 import shutil
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 
 from lizystudio import security
@@ -206,6 +207,60 @@ def test_cascade_checks_resolved_targets(tmp_jobs_dir, monkeypatch):
     assert ledger_file(tmp_jobs_dir, root.job_id).is_file()
 
 
+def test_cascade_visits_concurrently_deleted_child(tmp_jobs_dir, monkeypatch, reaper):
+    store = JobStore(tmp_jobs_dir)
+    root = store.create(**job_args())
+    child = store.create(**job_args(parent_job_id=root.job_id))
+    grandchild = store.create(**job_args(parent_job_id=child.job_id))
+    gate = Gate()
+    get_children = store._lineage.get_child_job_ids
+
+    def hold_after_scan(job_id):
+        children = get_children(job_id)
+        if job_id == root.job_id:
+            assert children == [child.job_id]
+            gate.hold()
+        return children
+
+    def delete_child():
+        assert store.delete(child.job_id) == [child.job_id]
+        assert not store.job_dir(child.job_id).exists()
+        assert store.job_dir(grandchild.job_id).is_dir()
+
+    monkeypatch.setattr(store._lineage, "get_child_job_ids", hold_after_scan)
+    deleted = run_while_held(
+        gate, lambda: store.delete(root.job_id, cascade=True), delete_child
+    )
+    assert deleted == [root.job_id, child.job_id, grandchild.job_id]
+    for identifier in deleted:
+        assert not store.job_dir(identifier).exists()
+        assert ledger_file(tmp_jobs_dir, identifier).read_bytes() == b""
+
+
+def _legacy_inferences_name(jobs_dir, with_inference):
+    expected = []
+    if with_inference:
+        job = JobStore(jobs_dir).create(**job_args())
+        expected.append(save_inference(jobs_dir, job.job_id, f"inf_{FIRST}"))
+    (jobs_dir / "inferences").mkdir(parents=True)
+    ledger = ledger_file(jobs_dir, "inferences").parent
+    if ledger.is_dir():
+        shutil.rmtree(ledger)
+    return expected
+
+
+@pytest.mark.parametrize("with_inference", [False, True], ids=["empty", "populated"])
+def test_list_all_ignores_imported_inferences_name(tmp_jobs_dir, with_inference):
+    expected = _legacy_inferences_name(tmp_jobs_dir, with_inference)
+    reader = InferenceStore(tmp_jobs_dir)
+    assert reader.list_all() == expected
+    JobStore(tmp_jobs_dir)
+    marker = ledger_file(tmp_jobs_dir, "inferences")
+    assert marker.read_bytes() == b""
+    assert reader.list_all() == expected
+    assert marker.read_bytes() == b""
+
+
 def test_disk_readers_and_recovery_match_without_ledger(tmp_path, tmp_jobs_dir):
     store = JobStore(tmp_jobs_dir)
     root = store.create(**job_args())
@@ -237,6 +292,24 @@ def test_disk_readers_and_recovery_match_without_ledger(tmp_path, tmp_jobs_dir):
 
 @pytest.mark.integration
 class TestLedgerHttp:
+    @pytest.mark.parametrize(
+        "with_inference", [False, True], ids=["empty", "populated"]
+    )
+    def test_history_ignores_imported_inferences_name(
+        self, client, tmp_jobs_dir, with_inference
+    ):
+        expected = _legacy_inferences_name(tmp_jobs_dir, with_inference)
+        before = client.get("/api/inference/history")
+        assert before.status_code == 200
+        assert before.json() == jsonable_encoder(expected)
+        JobStore(tmp_jobs_dir)
+        marker = ledger_file(tmp_jobs_dir, "inferences")
+        assert marker.read_bytes() == b""
+        after = client.get("/api/inference/history")
+        assert after.status_code == 200
+        assert after.json() == before.json()
+        assert marker.read_bytes() == b""
+
     @pytest.mark.parametrize("kind", ["job", "inf"])
     def test_import_failure_keeps_server_readable(
         self, tmp_path, tmp_jobs_dir, monkeypatch, caplog, kind

@@ -25,6 +25,7 @@ from lizystudio.backends.base import BackendAdapter
 from lizystudio.backends.types import DataRef
 from lizystudio.security import validate_path_within  # noqa: E402
 from lizystudio.services._id_ledger import (
+    LEDGER_NAME,
     MAX_ID_DRAWS,
     IdCandidatesExhaustedError,
     IdLedger,
@@ -191,7 +192,7 @@ class InferenceStore:
         if not self.jobs_dir.exists():
             return records
         for job_dir in self.jobs_dir.iterdir():
-            if not job_dir.is_dir():
+            if job_dir.name == LEDGER_NAME or not job_dir.is_dir():
                 continue
             inf_base = job_dir / "inferences"
             if not inf_base.exists():

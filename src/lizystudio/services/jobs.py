@@ -221,7 +221,11 @@ class JobStore(JobStoreLifecycle):
         while queue:
             current = queue.pop()
             target = self._meta.job_dir(current)
-            if target.parent != root or target == ledger or not target.is_dir():
+            if target.parent != root or target == ledger:
+                continue
+            # A descendant discovered by a scan may have been deleted
+            # concurrently. Still visit its children and include its ID.
+            if not target.is_dir() and (current == job_id or target.exists()):
                 continue
             targets.append((current, target))
             if cascade:

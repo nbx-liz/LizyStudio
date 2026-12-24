@@ -243,13 +243,24 @@ def test_unrelated_file_exists_is_not_a_collision(tmp_jobs_dir, monkeypatch, sit
     assert store.list(job.job_id) == []
 
 
-def test_direct_save_validates_path_before_import(tmp_jobs_dir):
+def test_direct_save_validates_path_before_import(tmp_jobs_dir, monkeypatch):
+    from lizystudio.services._id_ledger import IdLedger
+
     jobs = JobStore(tmp_jobs_dir)
     job = jobs.create(**job_args())
     store = InferenceStore(tmp_jobs_dir)
+    imports = []
+    import_existing = IdLedger.import_existing
+
+    def track_import(self):
+        imports.append(self)
+        import_existing(self)
+
+    monkeypatch.setattr(IdLedger, "import_existing", track_import)
     before = files_under(tmp_jobs_dir)
     with pytest.raises(ValueError, match="outside allowed root"):
         store.save(record(job.job_id, "../../../escape"), predictions())
+    assert imports == []
     assert files_under(tmp_jobs_dir) == before
     # This path stays within jobs_dir but is not one ledger file name.
     with pytest.raises(ValueError):

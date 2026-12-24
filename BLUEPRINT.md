@@ -474,7 +474,7 @@ class DataRef:
 - **予約:** 作成は、候補の id の file を `.used_ids/` に `O_CREAT | O_EXCL` で作り、作れた者だけがその id を使う。続けて job または推論の directory を `exist_ok` なしの `mkdir` で作る。先に「あるか」を調べて決めることはしない。同じ `jobs_dir` を見る 2 つの store や process の間でも成り立つ。
 - **引き直し:** 台帳の file か directory が「すでにある」ときだけ、新しい id を引く。100 回続いたら error にする。ほかの失敗は引き直さず、元の error を返す。
 - **削除:** job を消しても台帳の file は残り、その id はもう渡さない。`JobStore.delete` は `jobs_dir` の直下の job の directory だけを消し、台帳と `jobs_dir` 自体は消さない。
-- **取り込み:** `JobStore` を作るとき、`jobs_dir` にある job と推論の directory の名前（`meta.json` のない directory と、その下の推論を含む）を台帳に足す。失敗したら log に出し、起動、一覧、削除は続ける。取り込みが終わるまで新しい id は渡さず、作成のたびに取り込みをやり直す。
+- **取り込み:** `JobStore` を作るとき、`jobs_dir` にある job と推論の directory の名前（`meta.json` のない directory と、その下の推論を含む）を台帳に足す。失敗したら log に出し、起動、一覧、削除は続ける。取り込みが終わるまで新しい id は渡さず、その store で一度取り込みが成功するまでは作成のたびに取り込みをやり直す。
 - **覆えない範囲:** 台帳を見ない前の版が動いている間、取り込みより前に消した id、失われた台帳（HISTORY P-0130）。
 
 **H-0062 Phase B 追加ファイル:**
