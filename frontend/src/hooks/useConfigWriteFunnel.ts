@@ -298,6 +298,12 @@ interface UseConfigWriteFunnelOptions {
    * but injectable so unit tests can stub it without `vi.mock`.
    */
   putConfig?: (body: ConfigSnapshot) => Promise<unknown>;
+  /** P-0129: while true, nothing is sent and every write ends `locked`. */
+  isLocked?: () => boolean;
+  /** P-0129: another number is another lock, whose refusal is news. */
+  lockNumber?: () => number;
+  /** P-0129: the server refused a write with `WORKSPACE_LOCKED`. */
+  onLocked?: () => void;
 }
 
 /**
@@ -347,6 +353,9 @@ export function useConfigWriteFunnel(
     getCachedConfig,
     onWriteCommitted,
     putConfig = updateConfig,
+    isLocked,
+    lockNumber,
+    onLocked,
   } = options;
 
   // The state lives in a ref so updates from inside the async flush
@@ -373,7 +382,42 @@ export function useConfigWriteFunnel(
     for (const listener of listenersRef.current) listener();
   }, []);
 
+  // P-0129: every write refused in one lock shares one result object, so
+  // `surfaceWriteFailure` tells the user once.
+  const lockedResultRef = useRef<WriteResult | null>(null);
+  const refusedLockRef = useRef<number | undefined>(undefined);
+  const lockedResult = useCallback((): WriteResult => {
+    if (refusedLockRef.current !== lockNumber?.()) {
+      lockedResultRef.current = null;
+      refusedLockRef.current = lockNumber?.();
+    }
+    lockedResultRef.current ??= { ok: false, error: "locked" };
+    return lockedResultRef.current;
+  }, [lockNumber]);
+
+  // Resolve exactly the callers whose ops this PUT carried (#614).
+  // Same-reason ops still queued behind it keep their resolvers and
+  // observe their own PUT's result.
+  const settleEntry = useCallback((entry: QueueEntry, result: WriteResult) => {
+    for (const source of entry.sources) {
+      const resolve = resolversRef.current.get(source);
+      if (resolve !== undefined) {
+        resolve(result);
+        resolversRef.current.delete(source);
+      }
+    }
+  }, []);
+
+  const refusePending = useCallback(() => {
+    const refused = stateRef.current.pending.splice(0);
+    for (const entry of refused) settleEntry(entry, lockedResult());
+  }, [settleEntry, lockedResult]);
+
   const flushOne = useCallback(async (): Promise<void> => {
+    if (isLocked?.()) {
+      refusePending();
+      return;
+    }
     const entry = stateRef.current.pending.shift();
     if (entry === undefined) return;
 
@@ -388,17 +432,24 @@ export function useConfigWriteFunnel(
       result = { ok: false, ...classified };
     }
 
-    // Resolve exactly the callers whose ops this PUT carried (#614).
-    // Same-reason ops still queued behind it keep their resolvers and
-    // observe their own PUT's result.
-    for (const source of entry.sources) {
-      const resolve = resolversRef.current.get(source);
-      if (resolve !== undefined) {
-        resolve(result);
-        resolversRef.current.delete(source);
-      }
+    settleEntry(entry, result);
+    if (!result.ok && result.error === "locked") {
+      // The writes behind it would meet the same refusal.
+      lockedResultRef.current = result;
+      refusedLockRef.current = lockNumber?.();
+      onLocked?.();
+      refusePending();
     }
-  }, [getCachedConfig, onWriteCommitted, putConfig]);
+  }, [
+    getCachedConfig,
+    onWriteCommitted,
+    putConfig,
+    isLocked,
+    lockNumber,
+    onLocked,
+    settleEntry,
+    refusePending,
+  ]);
 
   const drain = useCallback(async (): Promise<void> => {
     // Yield once before the first flush so any synchronous state
@@ -424,6 +475,10 @@ export function useConfigWriteFunnel(
     (op: WriteOp): Promise<WriteResult> => {
       if (disposedRef.current) {
         return Promise.resolve({ ok: false, error: "aborted" });
+      }
+      if (isLocked?.()) return Promise.resolve(lockedResult());
+      if (stateRef.current.currentFlush === null) {
+        lockedResultRef.current = null;
       }
       // Same-reason coalescing collapses into the queue's tail entry
       // when its reason matches `op.reason`. Cross-reason ops are
@@ -461,7 +516,7 @@ export function useConfigWriteFunnel(
         }
       });
     },
-    [drain, notifyPending],
+    [drain, notifyPending, isLocked, lockedResult],
   );
 
   const isFlushing = useCallback(

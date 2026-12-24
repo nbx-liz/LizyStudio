@@ -11,6 +11,18 @@ export function isWritePending(
   return (funnel?.isFlushing() ?? false) || (funnel?.isHeld?.() ?? false);
 }
 
+/** Resolves once no write is queued, in flight or held (P-0129). */
+export function whenWritesSettle(funnel: ConfigWriteFunnel): Promise<void> {
+  if (!isWritePending(funnel)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = funnel.subscribe?.(() => {
+      if (isWritePending(funnel)) return;
+      unsubscribe?.();
+      resolve();
+    });
+  });
+}
+
 const noSubscription = () => () => {};
 
 /**

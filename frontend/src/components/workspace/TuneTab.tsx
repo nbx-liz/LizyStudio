@@ -8,6 +8,8 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import type { ConfigChangeHandler } from "./ConfigForm";
 import { filterInnerValidOptions, recommendedInnerValid } from "./cv-state";
 import {
   evalMetricOptionsFor,
@@ -32,7 +34,7 @@ const INNER_SPLIT_KEYS: ReadonlySet<string> = new Set([
 
 interface TuneTabProps {
   config: Record<string, unknown>;
-  onChange: (config: Record<string, unknown>) => void;
+  onChange: ConfigChangeHandler;
   task: string | null;
   uiSchema?: import("@/api/types").UiSchema;
   columns?: string[];
@@ -212,7 +214,8 @@ export function TuneTab({
           },
         };
       }
-      onChange(next);
+      if (source === "auto") onChange(next, { automatic: true });
+      else onChange(next);
     },
     [config, modelParams, onChange],
   );
@@ -244,7 +247,9 @@ export function TuneTab({
     [uiSchema],
   );
 
+  const { configLocked: locked } = useWorkspaceLockState();
   useEffect(() => {
+    if (locked) return; // P-0129: again once the lock ends
     if (!cvStrategy || innerValidOptions.length === 0) return;
     const filtered = filterInnerValidOptions(innerValidOptions, cvStrategy);
     const current = modelParams.inner_valid;
@@ -252,7 +257,13 @@ export function TuneTab({
     const recommended = recommendedInnerValid(cvStrategy);
     if (current === recommended) return;
     handleModelParamChange("inner_valid", recommended, "auto");
-  }, [cvStrategy, innerValidOptions, modelParams, handleModelParamChange]);
+  }, [
+    locked,
+    cvStrategy,
+    innerValidOptions,
+    modelParams,
+    handleModelParamChange,
+  ]);
 
   return (
     <Accordion

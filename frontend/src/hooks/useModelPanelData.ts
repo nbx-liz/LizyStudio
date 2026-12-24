@@ -35,19 +35,31 @@ import {
   readWriteAnswer,
   withTuningOffIfAbsent,
 } from "@/hooks/configWriteAnswer";
+import {
+  LOCKED_MESSAGE,
+  surfaceWriteFailure,
+} from "@/hooks/surfaceWriteFailure";
 import { useConfigHistory } from "@/hooks/useConfigHistory";
 import { useConfigPresets } from "@/hooks/useConfigPresets";
 import type {
   ConfigWriteFunnel,
   WriteReason,
+  WriteResult,
 } from "@/hooks/useConfigWriteFunnel";
 import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
 import {
   isWritePending,
   useConfigWritePending,
 } from "@/hooks/useConfigWritePending";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
 const VALIDATION_DEBOUNCE_MS = 500;
+
+const isLockedResult = (err: unknown): err is WriteResult =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as { ok?: unknown }).ok === false &&
+  (err as { error?: unknown }).error === "locked";
 
 export interface UseModelPanelDataParams {
   hasData: boolean;
@@ -69,6 +81,10 @@ export function useModelPanelData({
   writeFunnel: writeFunnelOverride,
 }: UseModelPanelDataParams) {
   const queryClient = useQueryClient();
+  // P-0129: `running` is a job this page follows; the lock also covers a
+  // job from elsewhere, a paused Tune and a page that does not know yet.
+  const { configLocked, paused, onRefused } = useWorkspaceLockState();
+  const locked = running || configLocked;
   const history = useConfigHistory();
   const { presets, save: savePreset, load: loadPreset } = useConfigPresets();
   const [errors, setErrors] = useState<ConfigError[]>([]);
@@ -152,8 +168,11 @@ export function useModelPanelData({
   // does not (refused, failed, or skipped while a job runs), so callers
   // such as `handleLoadPreset` can gate their own success feedback.
   const handleConfigChange = useCallback(
-    async (newConfig: Record<string, unknown>): Promise<boolean> => {
-      if (running) return false;
+    async (
+      newConfig: Record<string, unknown>,
+      options?: { automatic?: boolean },
+    ): Promise<boolean> => {
+      if (locked) return false;
       const cached = queryClient.getQueryData<Record<string, unknown>>(
         queryKeys.config(),
       );
@@ -177,7 +196,7 @@ export function useModelPanelData({
         // controls already explain the lock) and re-fetch so the form
         // resyncs to the locked-in config.
         if (isWorkspaceLocked(err)) {
-          toast.info("Config is locked while a job is running");
+          toast.info(LOCKED_MESSAGE);
           queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           return;
         }
@@ -207,7 +226,12 @@ export function useModelPanelData({
           });
           if (!result.ok) {
             // An aborted write means the funnel tore down: not a refusal.
-            if (result.error !== "aborted") rejectWrite(result.details);
+            if (result.error === "locked") {
+              if (!options?.automatic) surfaceWriteFailure(result);
+              queryClient.invalidateQueries({ queryKey: queryKeys.config() });
+            } else if (result.error !== "aborted") {
+              rejectWrite(result.details);
+            }
             return false;
           }
           // The funnel's `onWriteCommitted` already cached the view and
@@ -246,7 +270,7 @@ export function useModelPanelData({
       }, VALIDATION_DEBOUNCE_MS);
       return true;
     },
-    [queryClient, running, history.push, writeFunnel, invalidateValidation],
+    [queryClient, locked, history.push, writeFunnel, invalidateValidation],
   );
 
   // --------------------------------------------------------------------
@@ -254,12 +278,18 @@ export function useModelPanelData({
   // --------------------------------------------------------------------
   const handleImport = useCallback(
     async (file: File) => {
+      if (locked) return;
       try {
         const result = await uploadConfig(file);
         setErrors(result.validation_errors);
         queryClient.invalidateQueries({ queryKey: queryKeys.config() });
         toast.success("Config imported");
       } catch (err) {
+        if (isWorkspaceLocked(err)) {
+          toast.info(LOCKED_MESSAGE);
+          onRefused();
+          return;
+        }
         // P-0110: a config that fails validation is a 422, not a 200
         // with saved=false — show why, and keep the prior config.
         const validationErrors = getValidationErrors(err);
@@ -276,7 +306,7 @@ export function useModelPanelData({
         toast.error(`Import failed: ${getErrorMessage(err)}`);
       }
     },
-    [queryClient, invalidateValidation],
+    [queryClient, invalidateValidation, locked, onRefused],
   );
 
   // P-0092 Q-1 Phase 4: undo/redo route through the funnel when one is
@@ -322,7 +352,7 @@ export function useModelPanelData({
               ok: false,
               viaFunnel: true,
               answered: null,
-              error: result.details,
+              error: result.error === "locked" ? result : result.details,
             };
       }
       try {
@@ -344,8 +374,12 @@ export function useModelPanelData({
   // first blocking entry; anything else keeps the generic message.
   const reportHistoryFailure = useCallback(
     (label: "Undo" | "Redo", err: unknown) => {
+      if (isLockedResult(err)) {
+        surfaceWriteFailure(err);
+        return;
+      }
       if (isWorkspaceLocked(err)) {
-        toast.info("Config is locked while a job is running");
+        toast.info(LOCKED_MESSAGE);
         return;
       }
       const validationErrors = getValidationErrors(err);
@@ -368,7 +402,7 @@ export function useModelPanelData({
   // early if called then, so no other write can interleave between the
   // snapshot read and this commit.
   const handleUndo = useCallback(async () => {
-    if (isWritePending(writeFunnel)) return;
+    if (locked || isWritePending(writeFunnel)) return;
     const prev = history.peekUndo();
     if (!prev) return;
     // P-0122 change 2: an entry without Tune state switches it off.
@@ -399,10 +433,11 @@ export function useModelPanelData({
     sendThroughFunnelOrLegacy,
     reportHistoryFailure,
     writeFunnel,
+    locked,
   ]);
 
   const handleRedo = useCallback(async () => {
-    if (isWritePending(writeFunnel)) return;
+    if (locked || isWritePending(writeFunnel)) return;
     const next = history.peekRedo();
     if (!next) return;
     // P-0122 change 2: an entry without Tune state switches it off.
@@ -430,6 +465,7 @@ export function useModelPanelData({
     sendThroughFunnelOrLegacy,
     reportHistoryFailure,
     writeFunnel,
+    locked,
   ]);
 
   // --------------------------------------------------------------------
@@ -449,7 +485,7 @@ export function useModelPanelData({
       // Owner ruling (PR #781 round 2): no preset load while a config
       // write is pending, so its single write cannot coalesce with or
       // queue behind another one; the menu is disabled then too.
-      if (isWritePending(writeFunnel)) return;
+      if (locked || isWritePending(writeFunnel)) return;
       const preset = loadPreset(name);
       if (!preset) return;
       // Issue #276: presets intentionally omit data-bound fields (path,
@@ -476,7 +512,7 @@ export function useModelPanelData({
       const saved = await handleConfigChange(merged);
       if (saved) toast.success(`Preset "${name}" loaded`);
     },
-    [loadPreset, handleConfigChange, queryClient, writeFunnel],
+    [loadPreset, handleConfigChange, queryClient, writeFunnel, locked],
   );
 
   // --------------------------------------------------------------------
@@ -488,7 +524,7 @@ export function useModelPanelData({
   // values default to "error" via ``isBlockingError``.
   const blockingErrors = errors.filter(isBlockingError);
   const fitEnabled =
-    hasData && !!config && !running && blockingErrors.length === 0;
+    hasData && !!config && !locked && blockingErrors.length === 0;
   const allowEmptySpace =
     uiSchema?.capabilities?.tune?.allow_empty_space === true;
   const tuningSpace =
@@ -511,6 +547,8 @@ export function useModelPanelData({
 
   const disabledReason = (() => {
     if (running) return "A job is currently running";
+    if (paused) return "A Tune is paused";
+    if (locked) return null; // for a moment, until the server has answered
     if (!hasData) return "Load data first";
     if (!config) return "Loading configuration...";
     if (blockingErrors.length > 0) return "Fix validation errors first";
@@ -542,6 +580,8 @@ export function useModelPanelData({
     confirmSavePreset,
     handleLoadPreset,
     writePending,
+    locked,
+    paused,
   };
 }
 

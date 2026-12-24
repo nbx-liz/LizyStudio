@@ -18,22 +18,22 @@ function unwrap<T>(data: T | undefined, endpoint: string): T {
   return data;
 }
 
-export async function loadDataFromPath(
-  path: string,
-): Promise<{ data_ref: { path: string; shape: [number, number] } }> {
+export async function loadDataFromPath(path: string): Promise<{
+  data_ref: { path: string; filename: string; shape: [number, number] };
+}> {
   const { data } = await apiClient.POST("/api/workspace/data/path", {
     body: { path },
   });
   // SSOT-EXEMPT (Issue #236): backend returns DataLoadResponse but the narrow
   // consumer interface uses an inline subset; the generated shape is wider.
   return unwrap(data, "/api/workspace/data/path") as unknown as {
-    data_ref: { path: string; shape: [number, number] };
+    data_ref: { path: string; filename: string; shape: [number, number] };
   };
 }
 
-export async function uploadData(
-  file: File,
-): Promise<{ data_ref: { path: string; shape: [number, number] } }> {
+export async function uploadData(file: File): Promise<{
+  data_ref: { path: string; filename: string; shape: [number, number] };
+}> {
   const formData = new FormData();
   formData.append("file", file);
   const { data } = await apiClient.POST("/api/workspace/data/upload", {
@@ -45,7 +45,7 @@ export async function uploadData(
   });
   // SSOT-EXEMPT (Issue #236): inline subset of DataLoadResponse.
   return unwrap(data, "/api/workspace/data/upload") as unknown as {
-    data_ref: { path: string; shape: [number, number] };
+    data_ref: { path: string; filename: string; shape: [number, number] };
   };
 }
 
@@ -95,6 +95,8 @@ export interface WorkspaceStatus {
   has_result: boolean;
   data_ref: { filename: string; shape: number[] } | null;
   current_job_id: string | null;
+  /** P-0129: the job that holds the workspace, or null when none does. */
+  active_job: components["schemas"]["ActiveJobModel"] | null;
   files_root: string;
 }
 

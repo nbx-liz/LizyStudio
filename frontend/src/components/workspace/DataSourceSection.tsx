@@ -27,6 +27,8 @@ interface DataSourceSectionProps {
   } | null;
   onLoadPath: (path: string) => void;
   onUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  /** P-0129: a job holds the data. */
+  disabled?: boolean;
 }
 
 export function DataSourceSection({
@@ -39,6 +41,7 @@ export function DataSourceSection({
   preview,
   onLoadPath,
   onUpload,
+  disabled = false,
 }: DataSourceSectionProps) {
   return (
     <div className="lzs-form space-y-1.5 pl-4">
@@ -61,8 +64,10 @@ export function DataSourceSection({
                 }
               }}
               className="h-8 text-sm"
+              disabled={disabled}
             />
             <FileBrowser
+              disabled={disabled}
               onSelect={(path) => {
                 onDataPathChange(path);
                 onLoadPath(path);
@@ -72,14 +77,20 @@ export function DataSourceSection({
           <Button
             size="sm"
             variant="outline"
-            disabled={!dataPath.trim() || loading}
+            disabled={disabled || !dataPath.trim() || loading}
             onClick={() => onLoadPath(dataPath)}
           >
             Load
           </Button>
         </div>
       ) : (
-        <label className="flex cursor-pointer flex-col items-center gap-2 rounded-md border-2 border-dashed p-6 text-sm text-muted-foreground hover:border-primary/50">
+        <label
+          className={`flex flex-col items-center gap-2 rounded-md border-2 border-dashed p-6 text-sm text-muted-foreground ${
+            disabled
+              ? "cursor-not-allowed opacity-50"
+              : "cursor-pointer hover:border-primary/50"
+          }`}
+        >
           <Upload className="h-8 w-8" />
           <span>Drop CSV/Parquet or click to upload</span>
           <input
@@ -87,6 +98,7 @@ export function DataSourceSection({
             accept=".csv,.parquet"
             className="hidden"
             onChange={onUpload}
+            disabled={disabled}
           />
         </label>
       )}

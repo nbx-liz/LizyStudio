@@ -15,6 +15,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceStatus } from "@/api/workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { WorkspacePage } from "./WorkspacePage";
 
 interface StatusRequest {
@@ -28,6 +29,7 @@ const { mockRunFit, page, statusRequests } = vi.hoisted(() => ({
   page: {
     selected: [] as Array<string | null>,
     hydrations: 0,
+    locked: true,
     model: {} as Record<string, unknown>,
     results: {} as Record<string, unknown>,
   },
@@ -40,6 +42,7 @@ function statusOf(jobId: string | null): WorkspaceStatus {
     has_result: true,
     data_ref: { filename: "data.csv", shape: [10, 2] },
     current_job_id: jobId,
+    active_job: null,
     files_root: "/home/rem",
   };
 }
@@ -79,6 +82,9 @@ vi.mock("@/components/workspace/DataPanel", () => ({
       hydrateFromServer: async () => {
         page.hydrations += 1;
       },
+      alignWithServer: () => {},
+      showsData: () => true,
+      clearData: () => true,
     }));
     return null;
   }),
@@ -86,6 +92,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
 vi.mock("@/components/workspace/ModelPanel", () => ({
   ModelPanel: (props: Record<string, unknown>) => {
     page.model = props;
+    page.locked = useWorkspaceLockState().configLocked;
     return null;
   },
 }));
@@ -217,10 +224,14 @@ describe("WorkspacePage job restoration (P-0127)", () => {
     mockRunFit.mockResolvedValue({ job_id: "job_started" });
 
     openPage();
+    // P-0129: a Fit starts only on a page that knows the workspace is free,
+    // so the request that is pending here is the one the launch sends.
+    await statusRequests[1].answer(null);
+    await waitFor(() => expect(page.locked).toBe(false));
     await act(async () => (page.model.onFit as () => Promise<void>)());
     expect(page.selected.at(-1)).toBe("job_started");
-    await statusRequests[1].answer("job_other");
-    // The run ends: the restore is no longer suppressed, only used up.
+    await statusRequests[2].answer("job_other");
+    // The run ends.
     act(() => (page.results.onJobDone as () => void)());
 
     expect(new Set(page.selected)).toEqual(new Set([null, "job_started"]));

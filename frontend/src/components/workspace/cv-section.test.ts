@@ -722,6 +722,17 @@ describe("applyCvDataFields", () => {
 // ---------------------------------------------------------------------------
 // P-0116 child 3b: a legacy embargo is folded into purge_gap on read
 // ---------------------------------------------------------------------------
+describe("parseSplitToCv", () => {
+  it("reads the splits of a blocked split from its groups (P-0129)", () => {
+    expect(
+      parseSplitToCv({
+        method: "blocked_group_kfold",
+        groups: { col: "g", n_splits: 4 },
+      }).folds,
+    ).toBe(4);
+  });
+});
+
 describe("parseSplitToCv embargo folding", () => {
   it("adds a legacy embargo to purge_gap (3 + 2 = 5)", () => {
     const out = parseSplitToCv({

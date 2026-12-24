@@ -29,6 +29,8 @@ interface ResultsPanelProps {
    * and surface its progress (H-0062).
    */
   onJobStarted?: (childJobId: string) => void;
+  /** P-0129: show another job of the lineage; nothing was started. */
+  onSelectJob?: (jobId: string) => void;
 }
 
 export function ResultsPanel({
@@ -39,6 +41,7 @@ export function ResultsPanel({
   onApplyToFit,
   onJobDone,
   onJobStarted,
+  onSelectJob,
 }: ResultsPanelProps) {
   const [selectedPlot, setSelectedPlot] = useState<string>("");
   const [logOpen, setLogOpen] = useState(false);
@@ -218,6 +221,7 @@ export function ResultsPanel({
       onSelectPlot={setSelectedPlot}
       onApplyToFit={onApplyToFit}
       onJobStarted={onJobStarted}
+      onSelectJob={onSelectJob}
     />
   );
 }

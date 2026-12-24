@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { forwardRef, useImperativeHandle } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { renderWithProviders } from "@/test/helpers";
 import {
   validationProblem,
@@ -76,6 +77,28 @@ vi.mock("@/components/ui/resizable", () => ({
 let capturedDataPanelProps: Record<string, unknown> = {};
 let capturedModelPanelProps: Record<string, unknown> = {};
 let capturedResultsPanelProps: Record<string, unknown> = {};
+let pageLocked = true;
+
+/** P-0129: nothing starts or saves before the first status answer. */
+async function openUnlockedPage(
+  options?: Parameters<typeof renderWithProviders>[1],
+) {
+  renderWithProviders(<WorkspacePage />, options);
+  await waitFor(() => expect(pageLocked).toBe(false));
+}
+
+/** From now on the server reports the job a launch creates, until it ends. */
+function serverJob(jobId: string | null) {
+  mockFetchWorkspaceStatus.mockResolvedValue({
+    has_data: false,
+    has_config: false,
+    has_result: false,
+    data_ref: null,
+    current_job_id: jobId,
+    active_job: jobId && { job_id: jobId, status: "running" },
+    files_root: "/home/rem",
+  });
+}
 
 // P-0086: DataPanel now forwards a ref that exposes ``getSubmitConfig``.
 // The mock mirrors that contract so handleFit / handleTune can read the
@@ -112,6 +135,8 @@ vi.mock("@/components/workspace/DataPanel", () => ({
           target: string | null;
           task: string | null;
         }) => Promise<void>;
+        alignWithServer: () => void;
+        showsData: () => boolean;
       }>,
     ) => {
       capturedDataPanelProps = props;
@@ -127,6 +152,9 @@ vi.mock("@/components/workspace/DataPanel", () => ({
           hydrateFromServer: async (params) => {
             hydrateCallsRef.current.push(params);
           },
+          alignWithServer: () => {},
+          showsData: () => true,
+          clearData: () => true,
         }),
         [],
       );
@@ -137,6 +165,7 @@ vi.mock("@/components/workspace/DataPanel", () => ({
 vi.mock("@/components/workspace/ModelPanel", () => ({
   ModelPanel: (props: Record<string, unknown>) => {
     capturedModelPanelProps = props;
+    pageLocked = useWorkspaceLockState().configLocked;
     return <div data-testid="model-panel">ModelPanel</div>;
   },
 }));
@@ -152,6 +181,7 @@ vi.mock("@/components/workspace/ResultsPanel", () => ({
 describe("WorkspacePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    pageLocked = true;
     capturedDataPanelProps = {};
     capturedModelPanelProps = {};
     capturedResultsPanelProps = {};
@@ -208,8 +238,11 @@ describe("WorkspacePage", () => {
   });
 
   it("sets running=true when handleFit is called", async () => {
-    mockRunFit.mockResolvedValue({ job_id: "job-fit-1" });
-    renderWithProviders(<WorkspacePage />);
+    mockRunFit.mockImplementation(async () => {
+      serverJob("job-fit-1");
+      return { job_id: "job-fit-1" };
+    });
+    await openUnlockedPage();
 
     const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
     await act(async () => onFit());
@@ -218,8 +251,11 @@ describe("WorkspacePage", () => {
   });
 
   it("sets running=true when handleTune is called", async () => {
-    mockRunTune.mockResolvedValue({ job_id: "job-tune-1" });
-    renderWithProviders(<WorkspacePage />);
+    mockRunTune.mockImplementation(async () => {
+      serverJob("job-tune-1");
+      return { job_id: "job-tune-1" };
+    });
+    await openUnlockedPage();
 
     const onTune = capturedModelPanelProps.onTune as () => Promise<void>;
     await act(async () => onTune());
@@ -229,7 +265,7 @@ describe("WorkspacePage", () => {
 
   it("shows error toast and resets running on fit failure", async () => {
     mockRunFit.mockRejectedValue(new Error("No data loaded"));
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
     await act(async () => onFit());
@@ -240,7 +276,7 @@ describe("WorkspacePage", () => {
 
   it("shows error toast and resets running on tune failure", async () => {
     mockRunTune.mockRejectedValue(new Error("Invalid config"));
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onTune = capturedModelPanelProps.onTune as () => Promise<void>;
     await act(async () => onTune());
@@ -251,7 +287,7 @@ describe("WorkspacePage", () => {
 
   it("passes job_id to ResultsPanel after successful fit", async () => {
     mockRunFit.mockResolvedValue({ job_id: "job-new" });
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     expect(capturedResultsPanelProps.jobId).toBeNull();
 
@@ -262,8 +298,11 @@ describe("WorkspacePage", () => {
   });
 
   it("resets running via onJobDone callback", async () => {
-    mockRunFit.mockResolvedValue({ job_id: "job-1" });
-    renderWithProviders(<WorkspacePage />);
+    mockRunFit.mockImplementation(async () => {
+      serverJob("job-1");
+      return { job_id: "job-1" };
+    });
+    await openUnlockedPage();
 
     const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
     await act(async () => onFit());
@@ -271,9 +310,11 @@ describe("WorkspacePage", () => {
 
     // Simulate job completion via ResultsPanel callback
     const onJobDone = capturedResultsPanelProps.onJobDone as () => void;
+    serverJob(null);
     act(() => onJobDone());
 
-    expect(capturedModelPanelProps.running).toBe(false);
+    // P-0129: the server says that the workspace is free, not the shown job.
+    await waitFor(() => expect(capturedModelPanelProps.running).toBe(false));
   });
 
   it("updates hasData when onDataChanged is called", () => {
@@ -289,7 +330,7 @@ describe("WorkspacePage", () => {
 
   it("handles applyToFit with success toast", async () => {
     mockUpdateConfig.mockResolvedValue({});
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onApplyToFit = capturedResultsPanelProps.onApplyToFit as (
       config: Record<string, unknown>,
@@ -337,7 +378,7 @@ describe("WorkspacePage", () => {
 
   it("switches ModelPanel to fit tab after applyToFit", async () => {
     mockUpdateConfig.mockResolvedValue({});
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onApplyToFit = capturedResultsPanelProps.onApplyToFit as (
       config: Record<string, unknown>,
@@ -349,7 +390,7 @@ describe("WorkspacePage", () => {
 
   it("handles applyToFit failure with error toast", async () => {
     mockUpdateConfig.mockRejectedValue(new Error("Server error"));
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onApplyToFit = capturedResultsPanelProps.onApplyToFit as (
       config: Record<string, unknown>,
@@ -372,7 +413,7 @@ describe("WorkspacePage", () => {
     mockUpdateConfig.mockRejectedValueOnce(
       validationProblem([{ path: "data", message: "Field required" }]),
     );
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onApplyToFit = capturedResultsPanelProps.onApplyToFit as (
       config: Record<string, unknown>,
@@ -393,7 +434,7 @@ describe("WorkspacePage", () => {
   // toast every other config writer shows, not the error toast.
   it("handleApplyToFit shows the lock info toast when backend answers 409", async () => {
     mockUpdateConfig.mockRejectedValueOnce(workspaceLockedProblem());
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onApplyToFit = capturedResultsPanelProps.onApplyToFit as (
       config: Record<string, unknown>,
@@ -426,8 +467,11 @@ describe("WorkspacePage", () => {
   it("calls notify when onJobDone fires after job completion", async () => {
     // useBackgroundNotification is called inside WorkspacePage.
     // We can verify that onJobDone resets running=false (which exercises lines 97-98).
-    mockRunFit.mockResolvedValue({ job_id: "job-1" });
-    renderWithProviders(<WorkspacePage />);
+    mockRunFit.mockImplementation(async () => {
+      serverJob("job-1");
+      return { job_id: "job-1" };
+    });
+    await openUnlockedPage();
 
     const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
     await act(async () => onFit());
@@ -437,15 +481,17 @@ describe("WorkspacePage", () => {
 
     // Trigger onJobDone — this exercises lines 136-139 (setRunning(false) + notify)
     const onJobDone = capturedResultsPanelProps.onJobDone as () => void;
+    serverJob(null);
     act(() => onJobDone());
 
-    expect(capturedModelPanelProps.running).toBe(false);
+    // P-0129: the server says that the workspace is free, not the shown job.
+    await waitFor(() => expect(capturedModelPanelProps.running).toBe(false));
   });
 
   it("shows error toast with non-Error object on fit failure", async () => {
     // Covers the String(err) branch (line 62)
     mockRunFit.mockRejectedValue("plain string error");
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
     await act(async () => onFit());
@@ -458,7 +504,7 @@ describe("WorkspacePage", () => {
   it("shows error toast with non-Error object on tune failure", async () => {
     // Covers the String(err) branch (line 75)
     mockRunTune.mockRejectedValue("plain string error");
-    renderWithProviders(<WorkspacePage />);
+    await openUnlockedPage();
 
     const onTune = capturedModelPanelProps.onTune as () => Promise<void>;
     await act(async () => onTune());
@@ -591,10 +637,11 @@ describe("WorkspacePage", () => {
     });
 
     it("still allows starting a fresh fit after a URL hydration", async () => {
-      mockRunFit.mockResolvedValue({ job_id: "job_new" });
-      renderWithProviders(<WorkspacePage />, {
-        initialEntries: ["/?job_id=job_hydrated"],
+      mockRunFit.mockImplementation(async () => {
+        serverJob("job_new");
+        return { job_id: "job_new" };
       });
+      await openUnlockedPage({ initialEntries: ["/?job_id=job_hydrated"] });
       expect(capturedResultsPanelProps.jobId).toBe("job_hydrated");
 
       const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
@@ -728,7 +775,7 @@ describe("WorkspacePage", () => {
         task: "binary",
         features: { exclude: ["age"], categorical: [] },
       };
-      renderWithProviders(<WorkspacePage />);
+      await openUnlockedPage();
 
       const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
       await act(async () => onFit());
@@ -742,7 +789,7 @@ describe("WorkspacePage", () => {
         task: "regression",
         features: { exclude: ["id"], categorical: [] },
       };
-      renderWithProviders(<WorkspacePage />);
+      await openUnlockedPage();
 
       const onTune = capturedModelPanelProps.onTune as () => Promise<void>;
       await act(async () => onTune());
@@ -757,7 +804,7 @@ describe("WorkspacePage", () => {
       // toast so the user knows why their latest edits may be missing.
       mockRunFit.mockResolvedValue({ job_id: "job-fallback" });
       submitConfigErrorRef.current = new Error("network down");
-      renderWithProviders(<WorkspacePage />);
+      await openUnlockedPage();
 
       const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
       await act(async () => onFit());

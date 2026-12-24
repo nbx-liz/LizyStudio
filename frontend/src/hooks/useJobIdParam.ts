@@ -12,9 +12,8 @@ import { useSearchParams } from "react-router-dom";
  * - Re-sync state when the URL param changes after mount — important
  *   because the initializer only fires once, and external links / Jobs
  *   page navigation can push a new param without remounting the page.
- * - Let callers `suppress` URL-driven updates while a page-local
- *   operation is in flight (e.g. a freshly-started fit/tune job whose
- *   URL hasn't been rewritten yet).
+ * - Keep a job the caller set without rewriting the URL (P-0129): the
+ *   value the URL had then is ignored until the URL changes.
  * - Let callers `filter` URL candidates (e.g. InferencePage only
  *   accepts a job_id once the job appears in the completed list).
  * - Let callers provide a `fallbackJobId` (P-0102 v3-24a): when the URL
@@ -31,12 +30,6 @@ const PARAM_KEY = "job_id";
 
 export interface UseJobIdParamOptions {
   /**
-   * When true, ignore URL→state sync. Workspace uses this during an
-   * active fit/tune so a lingering old URL param does not clobber the
-   * freshly-started job id owned by page state.
-   */
-  suppress?: boolean;
-  /**
    * Optional validator. When provided, URL-sourced candidate ids are
    * only copied into state when this returns true. Inference uses it
    * to require that the id already appears in the completed-jobs list.
@@ -46,10 +39,8 @@ export interface UseJobIdParamOptions {
    * Optional server-derived fallback id (P-0102 v3-24a). Consumed only
    * when the URL carries no `?job_id=` param AND no local override has
    * been applied yet. Hydrated at most once per mount so a later
-   * `setJobId(null)` does not re-pull the fallback. `suppress` and
-   * `filter` apply to the fallback the same way they apply to the URL
-   * value, so a freshly-started fit (suppress=true) cannot be
-   * back-filled by a stale workspace status.
+   * `setJobId(null)` does not re-pull the fallback. `filter` applies to
+   * the fallback the same way it applies to the URL value.
    */
   fallbackJobId?: string | null;
 }
@@ -73,7 +64,7 @@ function readParam(params: URLSearchParams): string | null {
 export function useJobIdParam(
   options: UseJobIdParamOptions = {},
 ): UseJobIdParamResult {
-  const { suppress = false, filter, fallbackJobId = null } = options;
+  const { filter, fallbackJobId = null } = options;
   const [searchParams, setSearchParams] = useSearchParams();
   const [jobId, setJobIdState] = useState<string | null>(() =>
     readParam(searchParams),
@@ -85,14 +76,24 @@ export function useJobIdParam(
   // refetch must not re-hydrate from the now-stale fallback.
   const fallbackConsumedRef = useRef(false);
 
+  // P-0129: the URL value the caller's own pick replaced. `undefined` when
+  // the URL decides.
+  const urlParam = readParam(searchParams);
+  const urlParamRef = useRef(urlParam);
+  urlParamRef.current = urlParam;
+  const replacedParamRef = useRef<string | null | undefined>(undefined);
+
   // Re-sync state when the URL param changes after mount (e.g. user
   // clicks a "view in Workspace" link while already on the page).
   // `filter` is read directly — storing it in a ref would complicate
   // the API without benefit, and callers already memoize it via
   // `useCallback` when needed.
   useEffect(() => {
-    if (suppress) return;
-    const candidate = readParam(searchParams);
+    if (replacedParamRef.current !== undefined) {
+      if (replacedParamRef.current === urlParam) return;
+      replacedParamRef.current = undefined;
+    }
+    const candidate = urlParam;
     if (candidate !== null) {
       if (filter && !filter(candidate)) return;
       setJobIdState(candidate);
@@ -106,7 +107,7 @@ export function useJobIdParam(
     if (filter && !filter(fallbackJobId)) return;
     fallbackConsumedRef.current = true;
     setJobIdState(fallbackJobId);
-  }, [searchParams, suppress, filter, fallbackJobId]);
+  }, [urlParam, filter, fallbackJobId]);
 
   const setJobId = useCallback(
     (next: string | null, opts?: { writeUrl?: boolean }) => {
@@ -115,6 +116,8 @@ export function useJobIdParam(
       // intentionally cleared or replaced the id.
       fallbackConsumedRef.current = true;
       setJobIdState(next);
+      replacedParamRef.current =
+        opts?.writeUrl || next === null ? undefined : urlParamRef.current;
       if (opts?.writeUrl) {
         setSearchParams(
           (prev) => {

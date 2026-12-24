@@ -10,11 +10,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { buildSyncedConfig } from "@/hooks/buildSyncedConfig";
+import type { HydrationOutcome, ServerData } from "@/hooks/useDataLoad";
 import {
   TASK_OPTIONS,
   type TaskType,
   useDataPanel,
 } from "@/hooks/useDataPanel";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { ColumnSettingsSection } from "./ColumnSettingsSection";
 import { CvSection } from "./CvSection";
 import { DataSourceSection } from "./DataSourceSection";
@@ -54,14 +56,25 @@ export interface DataPanelHandle {
    * Workspace snapshot. WorkspacePage calls this once on mount when
    * `/api/workspace/status` reports `has_data === true` so the UI
    * doesn't force the user to re-enter the CSV path on every browser
-   * reload.
+   * reload. Resolves with what became of it (see `useDataLoad`).
    */
-  hydrateFromServer: (params: {
-    path: string;
-    shape: [number, number];
-    target: string | null;
-    task: TaskType | null;
-  }) => Promise<void>;
+  hydrateFromServer: (
+    params: {
+      path: string;
+      shape: [number, number];
+      target: string | null;
+      task: TaskType | null;
+    },
+    source?: ServerData & { asOf: number; newPath: boolean },
+  ) => Promise<HydrationOutcome>;
+  /** P-0129: whether the panel shows the data the status tells of. */
+  showsData: (data: ServerData) => boolean;
+  /** P-0129: empty the panel; false when newer data was loaded here. */
+  clearData: (asOf: number) => boolean;
+  /** P-0129: show the selection a stored config stands for; send nothing. */
+  alignWithServer: (config: Record<string, unknown>) => void;
+  /** The path of the data shown. */
+  loadedPath: string;
 }
 
 export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
@@ -103,7 +116,15 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
       handleBulkTypeChange,
       handleColumnExpand,
       hydrateFromServer,
+      alignWithServer,
+      loadedPath,
+      showsData,
+      clearData,
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
+
+    // P-0129: besides a job this page started, the lock of any other job.
+    const { configLocked, dataLocked } = useWorkspaceLockState();
+    const locked = running || configLocked;
 
     // P-0086: expose a builder that returns the merged config the Fit/Tune
     // handler should post. ``base`` is re-fetched on each call so the
@@ -120,7 +141,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
           const base = await fetchConfig();
           return buildSyncedConfig({
             base: base as Record<string, unknown>,
-            dataPath,
+            dataPath: loadedPath,
             target,
             task,
             overrides,
@@ -130,9 +151,15 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
           });
         },
         hydrateFromServer,
+        alignWithServer,
+        showsData,
+        clearData,
+        loadedPath,
       }),
       [
-        dataPath,
+        loadedPath,
+        showsData,
+        clearData,
         target,
         task,
         overrides,
@@ -140,6 +167,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
         blocked,
         strategyFields,
         hydrateFromServer,
+        alignWithServer,
       ],
     );
 
@@ -166,6 +194,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   preview={preview}
                   onLoadPath={handleLoadPathByValue}
                   onUpload={handleUpload}
+                  disabled={dataLocked}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -190,7 +219,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                         // or a target change is in progress.
                         disabled={
                           allColumnNames.length === 0 ||
-                          running ||
+                          locked ||
                           targetChangeBlocked
                         }
                         emptyMessage="No matching columns."
@@ -204,7 +233,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                         options={TASK_OPTIONS as unknown as string[]}
                         value={task ?? ""}
                         onChange={(v) => handleTaskChange(v as TaskType)}
-                        disabled={!target || running}
+                        disabled={!target || locked}
                       />
                       {!target && (
                         <span className="text-xs text-muted-foreground">
@@ -247,7 +276,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   onBulkExcludeToggle={handleBulkExcludeToggle}
                   onBulkTypeChange={handleBulkTypeChange}
                   onColumnExpand={handleColumnExpand}
-                  disabled={running}
+                  disabled={locked}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -267,7 +296,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                     blocked={blocked}
                     onBlockedChange={setBlocked}
                     nRows={shape ? shape[0] : undefined}
-                    disabled={running}
+                    disabled={locked}
                     task={task ?? undefined}
                   />
                   <FoldPreview

@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
 export interface ResumeActionButtonProps {
   /** Parent Tune Job id (must be in `failed` state). */
@@ -55,7 +56,9 @@ export function ResumeActionButton({
   const [open, setOpen] = useState(false);
   const [nTrials, setNTrials] = useState<string>(String(remainingTrials));
 
-  const disabled = !hasCheckpoint || disabledReason != null;
+  // P-0129: the Workspace's lock; a page without one never locks here.
+  const { configLocked, launch } = useWorkspaceLockState();
+  const disabled = !hasCheckpoint || disabledReason != null || configLocked;
   const tooltip =
     disabledReason ??
     (hasCheckpoint
@@ -64,20 +67,22 @@ export function ResumeActionButton({
 
   const mutation = useResumeJob();
   const handleStart = () => {
+    if (configLocked) return;
     const body = { n_trials: parsed };
-    mutation.mutate(
-      { jobId, body },
-      {
-        onSuccess: (res) => {
-          toast.success(`Resume started (${res.job_id})`);
-          setOpen(false);
-          onStarted?.(res.job_id);
+    launch(() =>
+      mutation.mutateAsync(
+        { jobId, body },
+        {
+          onSuccess: (res) => {
+            toast.success(`Resume started (${res.job_id})`);
+            setOpen(false);
+            onStarted?.(res.job_id);
+          },
         },
-        onError: (err: Error) => {
-          toast.error(`Resume failed: ${getErrorMessage(err)}`);
-        },
-      },
-    );
+      ),
+    ).catch((err: unknown) => {
+      toast.error(`Resume failed: ${getErrorMessage(err)}`);
+    });
   };
 
   const parsed = Number.parseInt(nTrials, 10);
@@ -127,7 +132,7 @@ export function ResumeActionButton({
             Cancel
           </Button>
           <Button
-            disabled={invalid || mutation.isPending}
+            disabled={invalid || mutation.isPending || configLocked}
             onClick={handleStart}
           >
             {mutation.isPending ? "Starting..." : "Start Resume"}

@@ -436,6 +436,62 @@ describe("useConfigWriteFunnel", () => {
     });
   });
 
+  it("sends nothing while locked and ends every write as locked (P-0129)", async () => {
+    let locked = true;
+    const putConfig = vi.fn().mockResolvedValue({ config: {} });
+    const { result } = renderHook(() =>
+      useConfigWriteFunnel({
+        getCachedConfig: () => ({}),
+        putConfig,
+        isLocked: () => locked,
+      }),
+    );
+    const write = (reason: "cv-change" | "target-select") =>
+      result.current.enqueueWrite({ kind: "replace", config: {}, reason });
+
+    expect(await write("cv-change")).toMatchObject({
+      ok: false,
+      error: "locked",
+    });
+    // Locked after the write was queued and before it was sent.
+    locked = false;
+    const queued = [write("cv-change"), write("target-select")];
+    locked = true;
+    for (const answer of await Promise.all(queued)) {
+      expect(answer).toMatchObject({ ok: false, error: "locked" });
+    }
+    expect(putConfig).toHaveBeenCalledTimes(0);
+
+    locked = false;
+    expect(await write("cv-change")).toMatchObject({ ok: true });
+    expect(putConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal ends the writes behind it too, and is told once (P-0129)", async () => {
+    const onLocked = vi.fn();
+    const putConfig = vi.fn().mockRejectedValue(workspaceLockedProblem());
+    const { result } = renderHook(() =>
+      useConfigWriteFunnel({
+        getCachedConfig: () => ({}),
+        putConfig,
+        onLocked,
+      }),
+    );
+    const answers = await Promise.all(
+      (["cv-change", "target-select", "config-form-edit"] as const).map(
+        (reason) =>
+          result.current.enqueueWrite({ kind: "replace", config: {}, reason }),
+      ),
+    );
+    expect(answers.map((r) => !r.ok && r.error)).toEqual([
+      "locked",
+      "locked",
+      "locked",
+    ]);
+    expect(putConfig).toHaveBeenCalledTimes(1);
+    expect(onLocked).toHaveBeenCalledTimes(1);
+  });
+
   it("invokes onWriteCommitted with the saved snapshot", async () => {
     const onWriteCommitted = vi.fn();
     const putConfig = vi

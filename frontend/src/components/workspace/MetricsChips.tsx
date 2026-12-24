@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { MetricEntry } from "@/api/types";
 import { metricEntryName } from "@/api/types";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { ChipGroup } from "./ChipGroup";
 import { CompactStepper } from "./CompactStepper";
 
@@ -17,6 +18,8 @@ interface MetricsChipsProps {
   /** Current metric entries — may contain plain strings or parameterised dicts. */
   selectedMetrics: MetricEntry[];
   onChange: (metrics: MetricEntry[]) => void;
+  /** The defaults were filled in, not picked (P-0129); else `onChange`. */
+  onAutoChange?: (metrics: MetricEntry[]) => void;
   metricsByTask?: Record<string, string[]>;
   conditionalParams?: Record<string, ConditionalParamDef>;
   /**
@@ -61,6 +64,7 @@ export function MetricsChips({
   task,
   selectedMetrics,
   onChange,
+  onAutoChange: autoChange = onChange,
   metricsByTask,
   conditionalParams,
   configSeeded = true,
@@ -73,6 +77,8 @@ export function MetricsChips({
   );
 
   const prevTask = useRef(task);
+  const { configLocked: locked } = useWorkspaceLockState();
+  const wasLocked = useRef(false);
 
   // Reset to defaults when task changes or when no metrics are selected.
   //
@@ -86,13 +92,30 @@ export function MetricsChips({
   // PR, the seed already carries the task's eval metrics, so this
   // branch usually no-ops.
   useEffect(() => {
+    // P-0129: nothing is sent during the lock, and a task that changed
+    // meanwhile was not changed here, so its metrics stay.
+    if (locked) {
+      wasLocked.current = true;
+      return;
+    }
+    if (wasLocked.current) {
+      wasLocked.current = false;
+      prevTask.current = task;
+    }
     if (!configSeeded) return;
     const taskChanged = task !== prevTask.current;
     prevTask.current = task;
     if ((taskChanged || selectedMetrics.length === 0) && available.length > 0) {
-      onChange([...available]);
+      autoChange([...available]);
     }
-  }, [task, onChange, available, selectedMetrics.length, configSeeded]);
+  }, [
+    task,
+    autoChange,
+    available,
+    selectedMetrics.length,
+    configSeeded,
+    locked,
+  ]);
 
   if (available.length === 0) return null;
 
