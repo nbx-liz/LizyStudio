@@ -144,6 +144,92 @@ def test_import_retry_precedes_claim(tmp_jobs_dir, monkeypatch, reaper, caplog, 
     assert drawn == [FIRST, THIRD]
 
 
+@pytest.mark.parametrize("kind", ["job", "inf"])
+@pytest.mark.parametrize("method", ["iterdir", "stat"])
+def test_failed_real_import_stays_unfinished(tmp_jobs_dir, monkeypatch, kind, method):
+    from pathlib import Path
+
+    from lizystudio.services._id_ledger import IdLedger
+
+    old, survivor = _legacy_jobs(tmp_jobs_dir, monkeypatch)
+    older_ids = {old.job_id, survivor.job_id, f"inf_{FIRST}", f"inf_{SECOND}"}
+    before = files_under(tmp_jobs_dir)
+    target = tmp_jobs_dir / old.job_id
+    if method == "iterdir":
+        target = target / "inferences"
+    scan = getattr(Path, method)
+    error = PermissionError(f"legacy scan denied: {target}")
+    failures = []
+    claim = IdLedger.claim
+    claims = []
+
+    def fail_scan(path, *args, **kwargs):
+        if path == target:
+            failures.append(path)
+            raise error
+        return scan(path, *args, **kwargs)
+
+    def track_claim(self, identifier):
+        won = claim(self, identifier)
+        claims.append((identifier, won))
+        return won
+
+    def create():
+        if kind == "job":
+            return store.create(**job_args()).job_id
+        return new_inference(store, survivor.job_id).inf_id
+
+    fresh_candidates = (THIRD, "00000004")
+    drawn = candidate_ids(monkeypatch, kind, *fresh_candidates)
+    monkeypatch.setattr(IdLedger, "claim", track_claim)
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, method, fail_scan)
+        store = (
+            JobStore(tmp_jobs_dir) if kind == "job" else InferenceStore(tmp_jobs_dir)
+        )
+        assert len(failures) == (1 if kind == "job" else 0)
+        for _ in range(2):
+            previous_failures = len(failures)
+            with pytest.raises(PermissionError) as raised:
+                create()
+            assert raised.value is error
+            assert len(failures) == previous_failures + 1
+            assert drawn == []
+            assert {identifier for identifier, _ in claims} <= older_ids
+            for candidate in fresh_candidates:
+                identifier = f"{kind}_{candidate}"
+                assert not ledger_file(tmp_jobs_dir, identifier).exists()
+                if kind == "job":
+                    assert not store.job_dir(identifier).exists()
+                    assert store.get(identifier) is None
+                else:
+                    path = tmp_jobs_dir / survivor.job_id / "inferences" / identifier
+                    assert not path.exists()
+                    assert store.get(survivor.job_id, identifier) is None
+
+    assert {
+        name: data
+        for name, data in files_under(tmp_jobs_dir).items()
+        if Path(name).parts[0] != ".used_ids"
+    } == before
+
+    drawn = candidate_ids(monkeypatch, kind, FIRST, THIRD)
+    claims.clear()
+    identifier = create()
+    assert identifier == f"{kind}_{THIRD}"
+    assert drawn == [FIRST, THIRD]
+    assert {claimed for claimed, _ in claims[:-2]} == older_ids
+    assert claims[-2:] == [(f"{kind}_{FIRST}", False), (identifier, True)]
+    for used in older_ids | {identifier}:
+        assert ledger_file(tmp_jobs_dir, used).read_bytes() == b""
+    if kind == "job":
+        assert store.get(identifier).job_id == identifier
+    else:
+        saved = store.get(survivor.job_id, identifier)
+        assert saved.inf_id == identifier
+        assert_saved(tmp_jobs_dir, saved)
+
+
 @pytest.mark.parametrize(
     "target",
     [
