@@ -229,12 +229,10 @@ const chips = (index: number) => {
   return checked(within(groups[index]).getAllByRole("button"), "aria-pressed");
 };
 /** The box below or beside a label that is not tied to it. */
-const boxOf = (label: string) => {
-  const text = screen.queryByText(label);
-  return text?.parentElement
-    ? within(text.parentElement).queryByRole("textbox")
-    : null;
-};
+const boxIn = (row?: HTMLElement | null) =>
+  row ? within(row).queryByRole("textbox") : null;
+const boxOf = (label: string) =>
+  boxIn(screen.queryByText(label)?.parentElement);
 const typedIn = (box: HTMLElement | null) =>
   (box as HTMLInputElement | null)?.value ?? null;
 const textOf = (role: string, name: string) =>
@@ -287,6 +285,10 @@ export const shown = () => ({
   innerValid: textOf("combobox", "Inner validation method"),
   innerRatio: typedIn(screen.queryByLabelText("Inner Valid Ratio")),
   calibration: textOf("combobox", "Calibration method"),
+  // The label shares its element with a note.
+  calibrationFolds: typedIn(
+    boxIn(screen.queryByText("n_splits")?.parentElement?.parentElement),
+  ),
 });
 
 const nameOf = (entry: unknown) =>
@@ -329,6 +331,7 @@ export const means = (config: any) => {
     innerValid: early.enabled ? early.inner_valid.method : null,
     innerRatio: early.enabled ? text(early.inner_valid.ratio) : null,
     calibration: config.calibration?.method ?? null,
+    calibrationFolds: text(config.calibration?.n_splits),
   };
 };
 

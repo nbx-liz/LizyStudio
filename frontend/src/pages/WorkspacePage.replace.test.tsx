@@ -134,6 +134,17 @@ describe.each(OPERATIONS)("%s", (operation) => {
       const release = hold(callOf(operation));
       await perform(operation);
       expect(server.sent).toHaveLength(1);
+      const cached = () => queryClient().getQueryData(queryKeys.config());
+      /** Nothing of the refused config, before anything is read again. */
+      const expectPriorConfig = () => {
+        expect(cached()).toEqual(BASE);
+        expect(shown()).toEqual({
+          ...means(BASE),
+          leaves: "",
+          // The helper leaves disabled buttons out.
+          ...(outcome === "locked" && { categorical: [] }),
+        });
+      };
 
       const apply = [button("Apply to Fit"), button(/apply best params/i)];
       const controls = () => [
@@ -172,23 +183,32 @@ describe.each(OPERATIONS)("%s", (operation) => {
       await tryEverything();
       expect(server.sent).toHaveLength(1);
 
+      const answerReads = outcome === "saved" ? () => {} : hold("GET /config");
       release();
+      await settle();
+      if (outcome !== "saved") expectPriorConfig();
       if (outcome === "locked") {
         // The job behind the refusal goes on, and so does its lock.
-        await settle();
         await tryEverything();
+        expectPriorConfig();
         expect(server.sent).toHaveLength(1);
-        await endLock();
+        // After the job the lock lasts until the config is read again.
+        const reads = server.configReads;
+        server.active = null;
+        await act(async () => (page.results.onJobDone as () => void)());
+        await settle();
+        expect(server.configReads).toBeGreaterThan(reads);
+        expect(page.locked).toBe(true);
+        expectPriorConfig();
       }
+      await act(async () => answerReads());
       await waitFor(() => expect(button("Import YAML")).toBeEnabled());
       await settle();
       expect(server.sent).toHaveLength(1);
       for (const control of controls()) expect(control).toBeEnabled();
       const expected = outcome === "saved" ? BOTH : BASE;
       expect(server.config).toMatchObject({ task: expected.task });
-      expect(queryClient().getQueryData(queryKeys.config())).toEqual(
-        server.config,
-      );
+      expect(cached()).toEqual(server.config);
       expect(shown()).toMatchObject({
         task: [expected.task],
         folds: String(expected.split.n_splits),
@@ -377,6 +397,37 @@ describe("the evaluation metrics of a loaded config", () => {
   });
 });
 
+describe("a closed Evaluation section", () => {
+  it.each(OPERATIONS)(
+    "still has an unusable metric replaced once, and shows nothing; %s",
+    async (operation) => {
+      const metrics = ["auc", "mae"];
+      await openPage({ ...copy(BASE), evaluation: { metrics } }, REGRESSION);
+      const chip = (name: string) => screen.queryByRole("button", { name });
+      expect(chip("mae")).toBeVisible();
+      await userEvent.click(button("Evaluation"));
+      expect(chip("mae")).toBeNull();
+
+      await perform(operation);
+      await settle();
+      const calls = server.sent.map((s) => s.call);
+      expect(calls).toEqual([callOf(operation), "PUT /config"]);
+      const saved = ["auc", "logloss", "precision_at_k"];
+      expect(puts().at(-1)).toMatchObject({
+        task: "binary",
+        evaluation: { metrics: saved },
+      });
+      expect(button("Evaluation")).toHaveAttribute("aria-expanded", "false");
+      expect(chip("logloss")).toBeNull();
+
+      await userEvent.click(button("Evaluation"));
+      expect(chip("logloss")).toBeVisible();
+      expect(shown()).toMatchObject({ evaluation: saved });
+      expect(server.sent).toHaveLength(2);
+    },
+  );
+});
+
 describe("a Fit that waits for a config with an unusable metric", () => {
   it.each(OPERATIONS)(
     "starts once, and the metrics are chosen once the lock ends; %s",
@@ -499,6 +550,28 @@ describe("after a change the server refused", () => {
       ]);
     },
   );
+});
+
+describe("after a form edit the server refused", () => {
+  it("a preset equal to the stored config clears the errors, and Fit starts", async () => {
+    await openPage(BASE);
+    page.outcome = "refused";
+    const leaves = screen.getByLabelText("Leaves");
+    fireEvent.change(leaves, { target: { value: "99" } });
+    fireEvent.blur(leaves);
+    await settle();
+    expect(puts()).toHaveLength(1);
+    expect(button("Fit")).toBeDisabled();
+    page.outcome = "saved";
+    server.sent = [];
+
+    await perform("Load Preset");
+    expect(server.sent).toEqual([]);
+    expect(button("Fit")).toBeEnabled();
+    await userEvent.click(button("Fit"));
+    await settle();
+    expect(server.sent.map((s) => s.call)).toEqual(["fit"]);
+  });
 });
 
 describe("a preset without Tune settings", () => {

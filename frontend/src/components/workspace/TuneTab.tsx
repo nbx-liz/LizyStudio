@@ -173,13 +173,15 @@ export function TuneTab({
     return Array.isArray(fromSnapshot) ? fromSnapshot : [];
   }, [tuningSnapshot]);
   const userSetSpaceKeys = useMemo<Set<string>>(() => {
-    const paths = tuningSnapshot?.tuning_effective.user_set_paths ?? [];
+    // P-0131: without a snapshot the stored config tells the same; the server
+    // marks the keys of the space it has there.
+    if (!tuningSnapshot) return new Set(Object.keys(searchSpace));
     const out = new Set<string>();
-    for (const p of paths) {
+    for (const p of tuningSnapshot.tuning_effective.user_set_paths ?? []) {
       if (p.startsWith("space.")) out.add(p.slice("space.".length));
     }
     return out;
-  }, [tuningSnapshot]);
+  }, [tuningSnapshot, searchSpace]);
 
   const handleParamsChange = (params: Record<string, unknown>) => {
     onChange(updateOptunaField(config, "params", params));

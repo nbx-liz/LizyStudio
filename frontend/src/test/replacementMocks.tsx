@@ -41,6 +41,8 @@ const initial = () => ({
   slowRead: null as Promise<void> | null,
   /** The same for a read of the Tune tab's snapshot. */
   slowSnapshot: null as Promise<void> | null,
+  /** While set, such a read fails once it is answered. */
+  snapshotFails: false,
   snapshotReads: 0,
   uploads: [] as string[],
 });
@@ -111,6 +113,7 @@ export const workspaceMock = () => ({
       tuning?: { optuna?: { space?: Config } };
     };
     await page.slowSnapshot;
+    if (page.snapshotFails) throw new Error("offline");
     return {
       tuning_effective: {
         user_set_paths: Object.keys(tuning?.optuna?.space ?? {}).map(
@@ -180,6 +183,7 @@ export const workspaceMock = () => ({
           default_mode: "fixed",
         },
       ],
+      additional_params: ["min_split_gain"],
       special_search_space_fields: { inner_valid: "inner_valid_picker" },
       inner_valid_options: ["holdout", "group_holdout"],
       capabilities: {

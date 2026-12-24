@@ -172,6 +172,24 @@ export function useModelPanelData({
     return () => clearTimeout(validateTimer.current);
   }, []);
 
+  /** Validate the stored config a moment later, unless it changes first. */
+  const validateSoon = useCallback(
+    (config: Record<string, unknown>) => {
+      const generation = invalidateValidation();
+      validateTimer.current = setTimeout(async () => {
+        try {
+          const result = await validateConfig(config);
+          if (generation !== validationGen.current) return;
+          setErrors(result.errors);
+        } catch {
+          // silent — validation failures are surfaced via the errors
+          // state on the next successful call
+        }
+      }, VALIDATION_DEBOUNCE_MS);
+    },
+    [invalidateValidation],
+  );
+
   // Resolves `true` when the backend holds `newConfig` afterwards (saved
   // now, or already equal to the cached server config) and `false` when it
   // does not (refused, failed, or skipped while a job runs), so callers
@@ -193,8 +211,13 @@ export function useModelPanelData({
           ? withoutNeedlessTuningOff(newConfig, cached)
           : newConfig;
       if (cached && equal(cached, wanted)) {
-        // P-0131: the Data Panel may still show a change the server refused.
-        if (reason === "preset-load") showConfig(cached, "cached");
+        // P-0131: the page may still show a change the server refused, and
+        // its errors.
+        if (reason === "preset-load") {
+          showConfig(cached, "cached");
+          setErrors([]);
+          validateSoon(cached);
+        }
         return true;
       }
       // INV-A1/A2/A3 (Issue #276) + P-0110: a blocking validation
@@ -275,17 +298,7 @@ export function useModelPanelData({
       // Successful save clears any prior rejection errors.
       setErrors([]);
 
-      const generation = invalidateValidation();
-      validateTimer.current = setTimeout(async () => {
-        try {
-          const result = await validateConfig(newConfig);
-          if (generation !== validationGen.current) return;
-          setErrors(result.errors);
-        } catch {
-          // silent — validation failures are surfaced via the errors
-          // state on the next successful call
-        }
-      }, VALIDATION_DEBOUNCE_MS);
+      validateSoon(newConfig);
       return true;
     },
     [
@@ -295,7 +308,7 @@ export function useModelPanelData({
       showConfig,
       history.push,
       writeFunnel,
-      invalidateValidation,
+      validateSoon,
     ],
   );
 

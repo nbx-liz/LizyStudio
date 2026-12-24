@@ -2,7 +2,7 @@
  * P-0131: after an operation that replaces the whole config, both panels, the
  * stored config and the next write or launch mean the same settings.
  */
-import { act } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { type Config, page } from "@/test/replacementMocks";
@@ -130,7 +130,7 @@ const TARGETS: Record<string, Config & { split: Config }> = {
       },
     },
     evaluation: { metrics: ["logloss", { precision_at_k: { k: 7 } }] },
-    calibration: { method: "isotonic", n_splits: 5 },
+    calibration: { method: "isotonic", n_splits: 7 },
   },
   both: {
     ...regression,
@@ -313,6 +313,56 @@ describe("what the server tells the Tune tab about its settings", () => {
       },
     );
   });
+
+  const ranged = { ...next, tuning: { optuna: regression.tuning.optuna } };
+  const unranged = { ...from, tuning: { optuna: { params: {}, space: {} } } };
+  describe.each([
+    { what: "without a search space", to: next, base: from },
+    { what: "with a search space", to: ranged, base: unranged },
+  ])("the marks of a config $what", ({ to, base }) => {
+    it.each(OPERATIONS)(
+      "fit it while the new read is held and after it failed; %s",
+      async (operation) => {
+        await openPage(to, base);
+        await openTab("Tune");
+        expect(shownTune()).toEqual(meansTune(server.config));
+        const old = shownTune().modified;
+        let answerRead = () => {};
+        page.slowSnapshot = new Promise((resolve) => {
+          answerRead = resolve;
+        });
+        page.snapshotFails = true;
+        const reads = page.snapshotReads;
+        await perform(operation);
+        // Apply to Fit goes to the Fit tab and keeps the Tune settings.
+        const kept = operation === "Apply to Fit";
+        if (kept) await openTab("Tune");
+        const { learningRate, modified } = meansTune(server.config);
+        expect(modified).toBe(kept ? old : !old);
+        expect(shownTune()).toMatchObject({ learningRate, modified });
+        await act(async () => answerRead());
+        await settle();
+        expect(page.snapshotReads).toBeGreaterThan(reads);
+        expect(shownTune()).toMatchObject({ learningRate, modified });
+        expect(server.sent).toHaveLength(1);
+      },
+    );
+  });
+
+  it.each(["Load Preset", "Undo", "Redo", "Import"] as const)(
+    "a tuned parameter outside the catalog gets its row; %s",
+    async (operation) => {
+      const gain = { type: "float", low: 0.3, high: 0.6, log: false };
+      const optuna = { params: {}, space: { min_split_gain: gain } };
+      await openPage({ ...next, tuning: { optuna } }, from);
+      await openTab("Tune");
+      expect(screen.queryByText("min_split_gain")).toBeNull();
+      await perform(operation);
+      expect(screen.getByText("min_split_gain")).toBeInTheDocument();
+      expect(screen.getByText("0.3 ~ 0.6")).toBeInTheDocument();
+      expect(server.sent).toHaveLength(1);
+    },
+  );
 
   it("is not read again when the preset equals the stored config", async () => {
     page.stored = (config) => config;
