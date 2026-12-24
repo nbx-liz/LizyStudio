@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MetricEntry } from "@/api/types";
+import {
+  useWorkspaceLockState,
+  WorkspaceLockProvider,
+} from "@/hooks/workspaceLockContext";
 import { MetricsChips } from "./MetricsChips";
 
 const BINARY_METRICS = {
@@ -145,6 +149,31 @@ describe("MetricsChips", () => {
     );
     // Should be called with all regression defaults
     expect(onChange).toHaveBeenCalledWith(["rmse", "mae", "r2", "mse"]);
+  });
+
+  it("chooses again only once a config is no longer being replaced (P-0131)", () => {
+    const onChange = vi.fn();
+    const Form = ({
+      task,
+      replacing,
+    }: {
+      task: string;
+      replacing: boolean;
+    }) => (
+      <WorkspaceLockProvider lock={{ ...useWorkspaceLockState(), replacing }}>
+        <MetricsChips
+          task={task}
+          selectedMetrics={["auc"]}
+          onChange={onChange}
+          metricsByTask={ALL_METRICS}
+        />
+      </WorkspaceLockProvider>
+    );
+    const { rerender } = render(<Form task="binary" replacing={false} />);
+    rerender(<Form task="regression" replacing />);
+    expect(onChange).not.toHaveBeenCalled();
+    rerender(<Form task="regression" replacing={false} />);
+    expect(onChange.mock.calls).toEqual([[["rmse", "mae", "r2", "mse"]]]);
   });
 
   // Issue #529: the task-change auto-reset must be suppressed while the

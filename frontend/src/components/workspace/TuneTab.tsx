@@ -247,9 +247,10 @@ export function TuneTab({
     [uiSchema],
   );
 
-  const { configLocked: locked } = useWorkspaceLockState();
+  const { configLocked, replacing } = useWorkspaceLockState();
+  const locked = configLocked || replacing;
   useEffect(() => {
-    if (locked) return; // P-0129: again once the lock ends
+    if (locked) return; // P-0129, P-0131: again once that ends
     if (!cvStrategy || innerValidOptions.length === 0) return;
     const filtered = filterInnerValidOptions(innerValidOptions, cvStrategy);
     const current = modelParams.inner_valid;

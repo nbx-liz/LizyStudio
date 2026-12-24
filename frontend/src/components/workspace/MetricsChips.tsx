@@ -70,17 +70,22 @@ export function MetricsChips({
   configSeeded = true,
 }: MetricsChipsProps) {
   // Metric catalog is backend-driven via UiSchema option_sets.metric.
-  // Default on task change: ALL metrics enabled for the task.
   const available = useMemo(
     () => metricsByTask?.[task] ?? [],
     [task, metricsByTask],
   );
 
   const prevTask = useRef(task);
-  const { configLocked: locked } = useWorkspaceLockState();
+  const { configLocked: locked, replacing } = useWorkspaceLockState();
   const wasLocked = useRef(false);
 
-  // Reset to defaults when task changes or when no metrics are selected.
+  // P-0131: a selection the task can use as a whole is kept.
+  const unusable = selectedMetrics.some(
+    (entry) => !available.includes(metricEntryName(entry)),
+  );
+
+  // Reset to defaults when the task changes and a selected metric is not
+  // available for it, or when no metrics are selected.
   //
   // Issue #529: gate on `configSeeded` so the auto-reset never fires
   // during the target-select window when `configRef.current` upstream
@@ -102,10 +107,15 @@ export function MetricsChips({
       wasLocked.current = false;
       prevTask.current = task;
     }
+    // P-0131: unlike after a lock, the task change still counts afterwards.
+    if (replacing) return;
     if (!configSeeded) return;
     const taskChanged = task !== prevTask.current;
     prevTask.current = task;
-    if ((taskChanged || selectedMetrics.length === 0) && available.length > 0) {
+    if (
+      ((taskChanged && unusable) || selectedMetrics.length === 0) &&
+      available.length > 0
+    ) {
       autoChange([...available]);
     }
   }, [
@@ -113,8 +123,10 @@ export function MetricsChips({
     autoChange,
     available,
     selectedMetrics.length,
+    unusable,
     configSeeded,
     locked,
+    replacing,
   ]);
 
   if (available.length === 0) return null;

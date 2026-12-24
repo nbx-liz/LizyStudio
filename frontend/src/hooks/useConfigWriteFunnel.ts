@@ -290,9 +290,10 @@ interface UseConfigWriteFunnelOptions {
    * Called immediately after a successful PUT lands. WorkspacePage
    * uses this to update the React Query cache atomically with the
    * server-side saved snapshot. Optional so unit tests can observe
-   * terminal state without coupling to TanStack Query.
+   * terminal state without coupling to TanStack Query. `reason` tells a
+   * write that replaced the whole config (P-0131) from an edit.
    */
-  onWriteCommitted?: (saved: ConfigUpdateResponse) => void;
+  onWriteCommitted?: (saved: ConfigUpdateResponse, reason: WriteReason) => void;
   /**
    * Network call. Defaulted to `updateConfig` from `@/api/workspace`,
    * but injectable so unit tests can stub it without `vi.mock`.
@@ -425,7 +426,7 @@ export function useConfigWriteFunnel(
     let result: WriteResult;
     try {
       const saved = (await putConfig(body)) as ConfigUpdateResponse;
-      onWriteCommitted?.(saved);
+      onWriteCommitted?.(saved, entry.op.reason);
       result = { ok: true, saved };
     } catch (err) {
       const classified = classifyPutError(err);

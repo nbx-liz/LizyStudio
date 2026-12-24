@@ -83,7 +83,14 @@ export function useModelPanelData({
   const queryClient = useQueryClient();
   // P-0129: `running` is a job this page follows; the lock also covers a
   // job from elsewhere, a paused Tune and a page that does not know yet.
-  const { configLocked, paused, onRefused } = useWorkspaceLockState();
+  const {
+    configLocked,
+    paused,
+    onRefused,
+    replacing,
+    replaceConfig,
+    showConfig,
+  } = useWorkspaceLockState();
   const locked = running || configLocked;
   const history = useConfigHistory();
   const { presets, save: savePreset, load: loadPreset } = useConfigPresets();
@@ -100,7 +107,8 @@ export function useModelPanelData({
   const writeFunnel =
     writeFunnelOverride !== undefined ? writeFunnelOverride : contextFunnel;
   // P-0110: true while a config write is queued or in flight; undo / redo
-  // and preset load are disabled then (owner ruling, PR #781 round 2).
+  // and preset load are disabled then (owner ruling, PR #781 round 2), and
+  // so is import (P-0131).
   const writePending = useConfigWritePending(writeFunnel);
 
   // --------------------------------------------------------------------
@@ -170,13 +178,18 @@ export function useModelPanelData({
   const handleConfigChange = useCallback(
     async (
       newConfig: Record<string, unknown>,
-      options?: { automatic?: boolean },
+      options?: { automatic?: boolean; reason?: WriteReason },
     ): Promise<boolean> => {
+      const reason = options?.reason ?? "config-form-edit";
       if (locked) return false;
+      // P-0131: an edit would send the config that is being replaced.
+      if (replacing && reason === "config-form-edit") return false;
       const cached = queryClient.getQueryData<Record<string, unknown>>(
         queryKeys.config(),
       );
       if (cached && equal(cached, newConfig)) {
+        // P-0131: the Data Panel may still show a change the server refused.
+        if (reason === "preset-load") showConfig(cached, "cached");
         return true;
       }
       // INV-A1/A2/A3 (Issue #276) + P-0110: a blocking validation
@@ -222,7 +235,7 @@ export function useModelPanelData({
           const result = await writeFunnel.enqueueWrite({
             kind: "replace",
             config: newConfig,
-            reason: "config-form-edit",
+            reason,
           });
           if (!result.ok) {
             // An aborted write means the funnel tore down: not a refusal.
@@ -270,7 +283,15 @@ export function useModelPanelData({
       }, VALIDATION_DEBOUNCE_MS);
       return true;
     },
-    [queryClient, locked, history.push, writeFunnel, invalidateValidation],
+    [
+      queryClient,
+      locked,
+      replacing,
+      showConfig,
+      history.push,
+      writeFunnel,
+      invalidateValidation,
+    ],
   );
 
   // --------------------------------------------------------------------
@@ -278,11 +299,17 @@ export function useModelPanelData({
   // --------------------------------------------------------------------
   const handleImport = useCallback(
     async (file: File) => {
-      if (locked) return;
+      if (locked || isWritePending(writeFunnel)) return;
       try {
-        const result = await uploadConfig(file);
-        setErrors(result.validation_errors);
-        queryClient.invalidateQueries({ queryKey: queryKeys.config() });
+        await replaceConfig(async () => {
+          const result = await uploadConfig(file);
+          setErrors(result.validation_errors);
+          // P-0131: the answer has the stored view, so nothing is read again.
+          const answered = answeredConfig(result);
+          if (answered === null || !showConfig(answered, "answer")) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.config() });
+          }
+        });
         toast.success("Config imported");
       } catch (err) {
         if (isWorkspaceLocked(err)) {
@@ -306,7 +333,15 @@ export function useModelPanelData({
         toast.error(`Import failed: ${getErrorMessage(err)}`);
       }
     },
-    [queryClient, invalidateValidation, locked, onRefused],
+    [
+      queryClient,
+      invalidateValidation,
+      locked,
+      onRefused,
+      writeFunnel,
+      replaceConfig,
+      showConfig,
+    ],
   );
 
   // P-0092 Q-1 Phase 4: undo/redo route through the funnel when one is
@@ -407,9 +442,8 @@ export function useModelPanelData({
     if (!prev) return;
     // P-0122 change 2: an entry without Tune state switches it off.
     const body = withTuningOffIfAbsent(prev);
-    const { ok, viaFunnel, answered, error } = await sendThroughFunnelOrLegacy(
-      body,
-      "undo",
+    const { ok, viaFunnel, answered, error } = await replaceConfig(() =>
+      sendThroughFunnelOrLegacy(body, "undo"),
     );
     if (!ok) {
       reportHistoryFailure("Undo", error);
@@ -434,6 +468,7 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     locked,
+    replaceConfig,
   ]);
 
   const handleRedo = useCallback(async () => {
@@ -442,9 +477,8 @@ export function useModelPanelData({
     if (!next) return;
     // P-0122 change 2: an entry without Tune state switches it off.
     const body = withTuningOffIfAbsent(next);
-    const { ok, viaFunnel, answered, error } = await sendThroughFunnelOrLegacy(
-      body,
-      "redo",
+    const { ok, viaFunnel, answered, error } = await replaceConfig(() =>
+      sendThroughFunnelOrLegacy(body, "redo"),
     );
     if (!ok) {
       reportHistoryFailure("Redo", error);
@@ -466,6 +500,7 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     locked,
+    replaceConfig,
   ]);
 
   // --------------------------------------------------------------------
@@ -507,12 +542,25 @@ export function useModelPanelData({
       if (current?.output_dir && merged.output_dir === undefined) {
         merged.output_dir = current.output_dir;
       }
+      // P-0131: the column settings belong to the data, not to the preset.
+      if (current?.features && merged.features === undefined) {
+        merged.features = current.features;
+      }
       // P-0110: claim success only once the backend saved the preset. A
       // refused write already shows its own toast in handleConfigChange.
-      const saved = await handleConfigChange(merged);
+      const saved = await replaceConfig(() =>
+        handleConfigChange(merged, { reason: "preset-load" }),
+      );
       if (saved) toast.success(`Preset "${name}" loaded`);
     },
-    [loadPreset, handleConfigChange, queryClient, writeFunnel, locked],
+    [
+      loadPreset,
+      handleConfigChange,
+      queryClient,
+      writeFunnel,
+      locked,
+      replaceConfig,
+    ],
   );
 
   // --------------------------------------------------------------------
@@ -581,6 +629,7 @@ export function useModelPanelData({
     handleLoadPreset,
     writePending,
     locked,
+    replacing,
     paused,
   };
 }

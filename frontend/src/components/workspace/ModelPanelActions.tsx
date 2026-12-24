@@ -47,7 +47,7 @@ export interface ModelPanelActionsProps {
    * True while a config write is queued or in flight (P-0110). Undo,
    * redo and Load Preset each write once and then roll back or commit on
    * that write's result, so they are disabled until it settles (owner
-   * ruling, PR #781 round 2).
+   * ruling, PR #781 round 2). So is Import (P-0131).
    */
   writePending?: boolean;
 }
@@ -85,7 +85,7 @@ export function ModelPanelActions({
           variant="outline"
           size="sm"
           onClick={() => fileInputRef.current?.click()}
-          disabled={locked}
+          disabled={locked || writePending}
         >
           <FileUp className="mr-1 h-3 w-3" />
           Import YAML

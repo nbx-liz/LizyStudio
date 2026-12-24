@@ -99,8 +99,10 @@ export function ConfigForm({
   // from the stale snapshot and wipe the first effect's write.
   const configRef = useRef(config);
   configRef.current = config;
-  // P-0129: the automatic resets below wait for the end of the lock.
-  const { configLocked: locked } = useWorkspaceLockState();
+  // P-0129: the automatic resets below wait for the end of the lock, and of an
+  // operation that replaces the config (P-0131).
+  const { configLocked, replacing } = useWorkspaceLockState();
+  const locked = configLocked || replacing;
 
   const handleFieldChange = useCallback(
     (path: string[], value: unknown, options?: { automatic?: boolean }) => {

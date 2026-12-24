@@ -505,7 +505,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await savePreset("new-view");
 
     // Old preset: a raw `tuning: {}` imported, so GET (and the cache after
-    // the import's refetch) holds it, then saved.
+    // the import) holds it, then saved.
     const old = { ...(await getConfig(request)), tuning: {} };
     await page
       .locator('input[type="file"][accept=".yaml,.yml,.json"]')
@@ -537,7 +537,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     expect("tuning" in (stored.find((p) => p.name === "new-view")?.config ?? {})).toBe(false);
 
     const recorder = installFetchRecorder(page);
-    async function loadAndCount(name: string): Promise<void> {
+    async function loadAndCount(name: string, puts = 1): Promise<void> {
       const since = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
       const measured = markPuts(page);
       await loadPreset(page, name);
@@ -551,19 +551,24 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
             model: p.bodyJson?.model,
           })),
         )}`,
-      ).toBe(1);
+      ).toBe(puts);
+      if (puts === 0) return;
       expect(expectPutsSucceeded(measured)).toBe(1);
       expect("tuning" in (await getConfig(request))).toBe(false);
     }
+
+    // P-0131: a preset takes over the current `features`, so this one equals
+    // the imported config it was saved from, and nothing is written.
+    await loadAndCount("old-empty-tuning", 0);
 
     // Accepted cost 2 (HISTORY P-0124 change 3): the same preset loaded
     // twice in a row, from the Fit tab with nothing changed in between,
     // sends one same-result PUT per load.
     for (const name of [
-      "old-empty-tuning",
-      "old-empty-tuning",
       "new-view",
       "new-view",
+      "old-empty-tuning",
+      "old-empty-tuning",
     ]) {
       await loadAndCount(name);
     }

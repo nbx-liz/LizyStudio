@@ -54,6 +54,7 @@ export function ModelPanel({
     handleLoadPreset,
     writePending,
     locked,
+    replacing,
     paused,
   } = data;
 
@@ -77,7 +78,7 @@ export function ModelPanel({
         activeTab={activeTab}
         hasData={hasData}
         running={running}
-        locked={locked}
+        locked={locked || replacing}
         paused={paused}
         errors={errors}
         emptyChoiceKeys={emptyChoiceKeys}

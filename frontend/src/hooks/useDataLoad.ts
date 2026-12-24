@@ -72,6 +72,8 @@ export function useDataLoad({
   const lock = useWorkspaceLockState();
   const lockRef = useRef(lock);
   lockRef.current = lock;
+  const loadingIsOff = () =>
+    lockRef.current.dataLocked || lockRef.current.replacing;
 
   // Loads of the user begun, running and done, for `hydrateFromServer`.
   const loadsRef = useRef({ begun: 0, running: 0, done: 0 });
@@ -116,7 +118,7 @@ export function useDataLoad({
   };
 
   const handleLoadPathByValue = async (path: string) => {
-    if (!path.trim() || lockRef.current.dataLocked) return;
+    if (!path.trim() || loadingIsOff()) return;
     loadsRef.current.begun += 1;
     loadsRef.current.running += 1;
     setLoading(true);
@@ -238,7 +240,7 @@ export function useDataLoad({
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || lockRef.current.dataLocked) return;
+    if (!file || loadingIsOff()) return;
     loadsRef.current.begun += 1;
     loadsRef.current.running += 1;
     setLoading(true);

@@ -16,6 +16,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
+import { useConfigWritePending } from "@/hooks/useConfigWritePending";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import {
   getConfigSection,
@@ -84,6 +86,7 @@ export function TuneTrialsSection({
   const retuneBoundaryReport = raw.boundary_report ?? null;
 
   const { configLocked } = useWorkspaceLockState();
+  const writePending = useConfigWritePending(useConfigWriteFunnelOptional());
   const handleApplyToFit = onApplyToFit
     ? () => onApplyToFit(buildFitConfig(job, tuneResult.best_params))
     : undefined;
@@ -124,7 +127,7 @@ export function TuneTrialsSection({
             size="sm"
             className="mt-3"
             onClick={handleApplyToFit}
-            disabled={configLocked}
+            disabled={configLocked || writePending}
           >
             Apply to Fit
             <ArrowRight className="ml-1 h-3.5 w-3.5" />

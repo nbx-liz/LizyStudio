@@ -27,13 +27,20 @@ import {
 } from "@/components/workspace/DataPanel";
 import { ModelPanel } from "@/components/workspace/ModelPanel";
 import { ResultsPanel } from "@/components/workspace/ResultsPanel";
-import { commitWriteAnswer } from "@/hooks/configWriteAnswer";
+import { answeredConfig, commitWriteAnswer } from "@/hooks/configWriteAnswer";
 import { surfaceWriteFailure } from "@/hooks/surfaceWriteFailure";
 import { useBackgroundNotification } from "@/hooks/useBackgroundNotification";
 import { useBeforeUnloadDirty } from "@/hooks/useBeforeUnloadDirty";
+import {
+  REPLACING_REASONS,
+  useConfigReplacement,
+} from "@/hooks/useConfigReplacement";
 import { useConfigWriteFunnel } from "@/hooks/useConfigWriteFunnel";
 import { ConfigWriteFunnelProvider } from "@/hooks/useConfigWriteFunnelContext";
-import { whenWritesSettle } from "@/hooks/useConfigWritePending";
+import {
+  isWritePending,
+  whenWritesSettle,
+} from "@/hooks/useConfigWritePending";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useJobIdParam } from "@/hooks/useJobIdParam";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -139,6 +146,25 @@ export function WorkspacePage() {
   // P-0129: the data path in the server's config, as far as this page knows:
   // read or written here. Another path later means another tab's data.
   const serverPathRef = useRef<string | null>(null);
+  // P-0131: take over a whole config the server holds, without sending
+  // anything back: the panels, the page's task and the next launch mean it.
+  const showConfig = useCallback(
+    (config: Record<string, unknown>, source: "answer" | "cached") => {
+      if (source === "answer") {
+        // An older answer still on its way must not replace this one. The
+        // cancel comes first: it puts back the state from before the read.
+        void queryClient.cancelQueries({ queryKey: queryKeys.config() });
+        queryClient.setQueryData(queryKeys.config(), config);
+      }
+      serverPathRef.current = dataPathOf(config);
+      const panel = dataPanelRef.current;
+      if (panel) panel.alignWithServer(config, { keepTypedPath: true });
+      // On mobile the Data Panel is not mounted beside the other panels.
+      else setTask((config.task as string | undefined) ?? null);
+      return true;
+    },
+    [queryClient],
+  );
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
       queryClient.getQueryData<Record<string, unknown>>(queryKeys.config()),
@@ -147,7 +173,14 @@ export function WorkspacePage() {
     // `ok: false`, and its consumers re-fetch. P-0124: the answer's
     // `config` is the stored view; this is the only cache writer of the
     // funnel path, and a malformed answer leaves the cache untouched.
-    onWriteCommitted: (saved) => {
+    onWriteCommitted: (saved, reason) => {
+      const replaced = REPLACING_REASONS.has(reason)
+        ? answeredConfig(saved)
+        : null;
+      if (replaced !== null) {
+        showConfig(replaced, "answer");
+        return;
+      }
       commitWriteAnswer(queryClient, saved);
       serverPathRef.current = dataPathOf(saved?.config);
     },
@@ -224,7 +257,12 @@ export function WorkspacePage() {
           }
           if (outcome === "replaced") return;
           serverPathRef.current = path;
-          panel.alignWithServer(config);
+          // The config may have been replaced since (P-0131).
+          panel.alignWithServer(
+            queryClient.getQueryData<Record<string, unknown>>(
+              queryKeys.config(),
+            ) ?? config,
+          );
         })
         .catch((err) => {
           // Guard: if hydration fails (e.g. CSV moved on disk), reset
@@ -235,7 +273,7 @@ export function WorkspacePage() {
       hydrationRef.current = hydration;
       return hydration;
     },
-    [],
+    [queryClient],
   );
   useEffect(() => {
     if (!workspaceStatus || !config) return;
@@ -351,13 +389,17 @@ export function WorkspacePage() {
   // changed just before a launch goes first.
   const writeFunnelRef = useRef(writeFunnel);
   writeFunnelRef.current = writeFunnel;
+  const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
   const lockState = useMemo(
     () => ({
       ...lock.state,
       launch: <T,>(send: () => Promise<T>) =>
         launch(() => whenWritesSettle(writeFunnelRef.current), send),
+      replacing,
+      replaceConfig,
+      showConfig,
     }),
-    [lock.state, launch],
+    [lock.state, launch, replacing, replaceConfig, showConfig],
   );
   const startJob = useCallback(
     async (label: "Fit" | "Tune", run: typeof runFit) => {
@@ -388,10 +430,15 @@ export function WorkspacePage() {
   // UI re-syncs to whatever the backend kept.
   const handleApplyToFit = useCallback(
     async (fullConfig: Record<string, unknown>) => {
-      const result = await writeFunnel.enqueueWrite({
-        kind: "replace",
-        config: fullConfig,
-        reason: "apply-to-fit",
+      if (isWritePending(writeFunnel)) return; // P-0131, as Load Preset
+      const result = await replaceConfig(async () => {
+        const answer = await writeFunnel.enqueueWrite({
+          kind: "replace",
+          config: fullConfig,
+          reason: "apply-to-fit",
+        });
+        if (answer.ok) setModelTab("fit");
+        return answer;
       });
       if (!result.ok) {
         // BLUEPRINT §6.3: a 409 WORKSPACE_LOCKED is the quiet info toast
@@ -411,10 +458,9 @@ export function WorkspacePage() {
         queryClient.invalidateQueries({ queryKey: queryKeys.config() });
         return;
       }
-      setModelTab("fit");
       toast.success("Best params applied to Fit tab. Click Fit to run.");
     },
-    [queryClient, writeFunnel],
+    [queryClient, writeFunnel, replaceConfig],
   );
 
   // HIGH-3: stable handler references so ResultsPanel's effect does not
