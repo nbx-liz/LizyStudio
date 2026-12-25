@@ -286,10 +286,22 @@ class JobMetadataStore:
         return job
 
     def get(self, job_id: str) -> Job | None:
-        """Load a job by ID. Returns ``None`` if not found."""
-        if not self.path_for(job_id, "meta").exists():
+        """Load a job by ID, returning ``None`` if its row disappears."""
+        meta_path = self.path_for(job_id, "meta")
+        if not meta_path.exists():
             return None
-        return self.load_job(job_id)
+        try:
+            return self.load_job(job_id)
+        except FileNotFoundError:
+            # A missing sidecar can also mean a damaged row. Only a missing
+            # meta file confirms a delete.
+            try:
+                meta_path.stat()
+            except FileNotFoundError:
+                return None
+            except OSError:
+                pass
+            raise
 
     def list(
         self,
@@ -450,8 +462,11 @@ class JobMetadataStore:
         )
 
     def get_log(self, job_id: str) -> str:
-        """Read the execution log for a job; ``""`` when none has been written."""
+        """Read the execution log; return ``""`` if absent or removed."""
         log_path = self.path_for(job_id, "log")
         if not log_path.exists():
             return ""
-        return log_path.read_text(encoding="utf-8")
+        try:
+            return log_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""

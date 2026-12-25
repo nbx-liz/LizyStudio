@@ -12,6 +12,7 @@ metadata symbols are re-exported here for backward compatibility with
 from __future__ import annotations
 
 import builtins
+import contextlib
 import logging
 import shutil
 from pathlib import Path
@@ -202,7 +203,7 @@ class JobStore(JobStoreLifecycle):
             self._meta.update(job)
 
     def delete(self, job_id: str, *, cascade: bool = False) -> builtins.list[str]:
-        """Delete a job directory. Returns the list of removed job IDs.
+        """Delete a job directory under the lifecycle lock, one job at a time.
 
         Cross-concern orchestration: walks the lineage subtree
         (``JobLineage``), removes the directories (``JobMetadataStore``
@@ -211,7 +212,8 @@ class JobStore(JobStoreLifecycle):
         When *cascade* is True (H-0062), the entire descendant subtree is
         removed recursively.  When False only the requested job is
         removed (existing children become orphaned).  An empty list is
-        returned when the job does not exist.
+        returned when the job does not exist. Removal is best effort;
+        return the collected job IDs.
         """
         root = self.jobs_dir.resolve()
         ledger = (root / LEDGER_NAME).resolve()
@@ -232,14 +234,15 @@ class JobStore(JobStoreLifecycle):
                 queue.extend(self._lineage.get_child_job_ids(current))
 
         for jid, target in targets:
-            if target.is_dir():
-                # ignore_errors: a concurrent request_cancel (#152) can
-                # briefly stage a tempfile inside the victim tree, and
-                # rmtree's listdir → unlink cycle sees the stale entry
-                # and raises FileNotFoundError. The file is about to be
-                # deleted anyway; swallow the transient error instead
-                # of propagating it out of delete().
-                shutil.rmtree(target, ignore_errors=True)
+            with self._lc.lock:
+                if target.is_dir():
+                    # Remove the row first so readers can recognize a delete.
+                    with contextlib.suppress(OSError):
+                        (target / "meta.json").unlink()
+                    # Best effort even if the filesystem refuses an unlink.
+                    shutil.rmtree(target, ignore_errors=True)
+                    if target.exists():
+                        _logger.warning("event='job.delete_incomplete' job=%s", jid)
             # Drop any cached deserialised model for this job (H-0084).
             self.model_cache.clear_for(str(self._meta.path_for(jid, "model")))
         return [jid for jid, _ in targets]
@@ -290,7 +293,8 @@ class JobStore(JobStoreLifecycle):
     def request_cancel(self, job_id: str) -> None:
         """Mark a job for cancellation (H-0011 / Issue #152). See
         :meth:`JobControlFlags.request_cancel`."""
-        self._flags.request_cancel(job_id)
+        with self._lc.lock:
+            self._flags.request_cancel(job_id)
 
     def is_cancel_requested(self, job_id: str) -> bool:
         """Check whether cancellation was requested (hot cooperative-cancel
@@ -305,7 +309,8 @@ class JobStore(JobStoreLifecycle):
     def request_pause(self, job_id: str) -> None:
         """Mark a job for pause (R-1.4 / Issue #360 / P-0099 v3-20c). See
         :meth:`JobControlFlags.request_pause`."""
-        self._flags.request_pause(job_id)
+        with self._lc.lock:
+            self._flags.request_pause(job_id)
 
     def is_pause_requested(self, job_id: str) -> bool:
         """Check whether a pause request has been observed. See

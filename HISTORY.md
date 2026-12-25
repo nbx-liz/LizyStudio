@@ -6673,3 +6673,91 @@ DC8 の test（6 と 7 の (b)）は、予防の形で合格とする。同じ i
 
 - Codex critique: 3 round（`ls-p0130-critique-20261223T142220Z-a8387575`）、どれも CHANGES_REQUESTED（major 11、7、5 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#819 comment 7999354120](https://github.com/nbx-liz/LizyStudio/issues/819#issuecomment-7999354120)）。
+
+### P-0132: job の directory を lifecycle lock の 1 区間で消す（Change Gate: 所有権・共有状態の不変条件、Issue #856）
+
+- **Date**: 2026-12-24
+- **Status**: Accepted
+- **Related**: Issue #856、P-0119（lifecycle、run token）、H-0062（cascade delete）、P-0130（id の台帳）、#626（削除のあとに書く worker、未解決）
+
+Gate-category: concurrency-ownership, shared-state-invariant
+
+#### Purpose
+
+cascade delete と同じ job の cancel が重なると、cancel が 500 を返すか、消している途中の directory に CANCEL file を置いて directory が残る。どの場合も job は user から見て消えているので、害は小さい。正しい要求への error、残った directory、CI でときどき落ちる test の 3 つである。
+
+**原因:** lifecycle lock は job の変更をすべて順に並べる（P-0119）が、最後の 1 つだけが外にある。`JobStore.delete` は directory を lock の外で消す。そのため cancel は、directory を確かめたあとで失って file を動かせないか、消している最中に file を動かし入れる。lock を取らない読み手にも、`meta.json` の有無の確認と読み込みの間に同じすき間がある。
+
+**測定:** `e791d8c` で、route の関数を通し、親の cascade delete と受付済みの子の cancel を同時に放した。1500 組、1 回。
+
+| cancel の答え | 子の directory | `develop` | この設計の試作 |
+|---|---|---|---|
+| 200、400、404 | ない | 1467 | 1500 |
+| 500 `CANCEL_NOT_PERSISTED` | ない | 16 | 0 |
+| code のない 500（`FileNotFoundError`） | ない | 6 | 0 |
+| 200 | 残る | 11 | 0 |
+
+#### 設計
+
+1. **消す処理が lifecycle lock を取る。** `JobStore.delete` は、消す job ごとに、最初の file を消す前から消し終わるまで lock を持つ。cancel、pause、reset、受付、commit は、消す処理全体の前か後にだけ入る。lock は cascade の job ごとに取り、cascade 全体では取らない。子孫の走査と model cache は lock の外に残す。lock の中で `meta.json` に触る前に、directory をもう一度確かめる。別の delete がすでに消していれば、することはなく、error にもしない。delete が返す id は変わらない。
+2. **`meta.json` を最初に消す。** その区間では、ほかの file より先に `meta.json` を消す。delete のために file がないと分かった者は、`meta.json` もないと分かる。途中で止まった削除は、job として一覧に出るものを残さない。
+3. **file を失った読み手は、もう一度だけ確かめる。** `JobMetadataStore.get` は、最初の確認のあとで `FileNotFoundError` に会ったら、`meta.json` をもう一度確かめる。OS が「その file はない」と答えたときだけ job は消されたと見なし、知らない job と同じく `None` を返す。`meta.json` がまだあるか、確かめられないときは、今と同じく最初の error を上げる。その行は消されたのではなく壊れているため。`get_log` は、確認と読み込みの間に log が消えたら、log のない job と同じく空の文字列を返す。読み手は lock を取らない。
+4. **file を書く store の flag の method 2 つも lock を取る。** `src` の中で `JobStore.request_cancel` と `JobStore.request_pause` を使う code はないが、落ちていた test などが呼ぶ。delete に対する順序を lifecycle 自身の呼び出しと同じにする。lifecycle は今と同じく `JobControlFlags` を直接呼ぶので、lock を 2 度取ることはない。
+5. **file system が拒んだ削除**（権限など）は、今と同じく可能な分だけ消し、答えも変えない。cascade はほかの job を続ける。`meta.json` を消せないときも、残りの file は今と同じく消そうとする。区間の終わりに directory が残っていれば、job の id を入れた warning を log に出す点だけが新しい。
+
+**保証:** 1 つの `JobStore`（server に 1 つ）の操作の間では、lifecycle の操作が半分消えた directory を見ることも、消している間に file を足すこともない。
+
+検査は毎回必ず動き、仕事を省かない。Firing rate は対象外とする。
+
+#### Impact scope
+
+- `services/jobs.py`（1、2、4、5）、`services/_job_metadata.py`（3）、その test、BLUEPRINT §3.4.2、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API の形、OpenAPI、画面、`BackendAdapter`、保存の形式、job の状態、lock の順序、`release_for_delete` は変えない。
+
+#### Compatibility
+
+- 変わる答え: 上の 500 が、400 `JOB_NOT_RUNNING` か 404 `JOB_NOT_FOUND` になる。
+- **lock の時間:** job の file を消す間、ほかの lifecycle の操作は待つ。V で 20 回ずつ測った値は、200 kB の file 20 個で 0.6 ms、300 個で 6 ms、3,000 個（保存した推論が約 1,000 件）で 27 ms、最大 40 ms。status の書き込みは、すでにこの lock の下で disk に同期している。
+
+#### 覆えない範囲
+
+- **動いている worker:** cascade delete は、実行中の直接の子に停止を求め、実行中の孫には求めず、すぐに directory を消す。run は token を持ったままなので、worker があとから書いて directory を作り直すこと（`write_results`、log、checkpoint、subprocess の file）や、消している間に lock の外から書き込むことがある。その commit は行がないので error になり、worker の後始末が run を手放して slot を空ける。worker ができる前に取りやめた起動にはその後始末がなく、500 を返して slot を持ち続けることがある。どれも今と同じ。`release_for_delete` と削除の間に受け付けられた `pending` の子も同じ。これらは #626 の残りで、削除のあとに誰が書けるかの判断が要る。「200 を返した delete のあとに directory がない」は、cancel に対して満たし、これらの書き手に対しては満たさない。
+- **file system が拒んだ削除:** 今と同じく、file や job 全体が残っても delete は 200 を返す。`meta.json` が残れば一覧に出て、もう一度消せる。残らなければ一覧に出ず、手で消す必要がある。新しい warning が job を示す。`meta.json` が残り結果の file が消えるとき、その file を読んでいる要求は今と同じく 500 を返しうる。
+- **cascade の走査:** 走査のあとに Re-tune が作った子と、走査が届く前に別の delete が親を消した孫は、消えない。今と同じ。
+- **重なった読み手が見るもの:** lock を取らない読み込みは、消している途中の job の行を、消えたばかりの結果の file なしで返すことがある。error ではなく、次の読み込みは 404 になる。
+- **unpause の前の検査:** job の study を lock の外で開くので、消している間に `optuna.db` を作り直し、directory が残ることがある。今と同じ。
+- **推論:** 削除の間に保存した推論は directory を作り直すことがある（P-0130 の「覆えない範囲」）。履歴や 1 件の推論の読み込みには確認と読み込みの間のすき間があり、500 を返しうる。今と同じ。
+- **別の process や人が同時に `jobs_dir` を変えるとき:** その瞬間に手で directory を消された cancel は、今と同じく 500 を返しうる。
+- **消している job の結果の画面:** 行を読んだあとで model を読む要求は、今と同じ error になりうる。
+
+#### Alternatives
+
+- **lock の中で directory を脇へ移し、外で消す:** lock は短くなる。ただし、消した directory の置き場所、crash のあとの掃除、一覧・id の取り込み・削除が知るべき名前が増える。数 ms の削除には見合わない。
+- **答えだけを直す**（directory がなければ「消された」と答える）: 小さいが、消している間に入った flag が成功と答えるので、directory は残る。
+- **拒まれた削除を error にする:** 今の 200 より正直だが、cascade の残り、親が消えたあとの再試行、すでに停止を求めた run の規則が要る。この不具合の一部ではない。
+- **`release_for_delete` と削除を 1 つの区間にする:** #626 の受付のすき間も閉じるが、残りの半分は閉じない。#626 の Proposal で扱う。
+
+#### Acceptance Criteria
+
+2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
+
+| # | 保証 | 順序 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の親を cascade で消し、親を消したところで止める。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
+| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は 404。1 つ目は待ち、あとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
+| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の delete を削除の中で止め、(a) `pause`、(b) `reset_cancel_active`、(c) `commit`、(d) `admit` を始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
+| 4 | flag を直接書く method も同じ | `request_cancel` と `request_pause` を file を動かす直前で止め、delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
+| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、削除の途中で放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
+| 6 | 壊れた行を「消された」と答えない | `fit_result.json` を開くと `FileNotFoundError`。`meta.json` は (a) ある、(b) 権限がなく確かめられない | `get` はその error を上げる | 通る。通り続けること |
+| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
+| 8 | 拒まれた削除を知らせる | `meta.json` 以外の file と、`meta.json` 自体を、それぞれ消せなくする | 答えは変更前と同じ。前者は一覧に出ず、後者は出る。cascade は続き、warning が job を示す | 落ちる: warning がない |
+| 9 | 落ちていた test と、測った競合 | `test_concurrent_cancel_and_delete` を変えずに 300 回。上の 1500 組 | 失敗なし。500 も残る directory もない | ときどき落ちる |
+| 10 | ほかは変わらない | 今ある job、lifecycle、retune、reset、P-0130 の test を変えずに回す | 通る | 通る |
+
+1〜4 と 7 の test は、`meta.json` を消す瞬間に lock を持つのが消している側であることと、`shutil.rmtree` が終わるまで放さないことも確かめる。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
+- 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
