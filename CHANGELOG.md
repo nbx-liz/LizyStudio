@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
 - Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
 - A Re-tune or a Resume of a failed Tune that is starting while the workspace is reset and data is loaded again no longer trains; its job fails with "No data loaded in workspace; cannot re-tune" when the reset came before the job was launched (P-0133).
+- A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
 
 ### Added
 

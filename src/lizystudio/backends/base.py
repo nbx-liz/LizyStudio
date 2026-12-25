@@ -347,9 +347,10 @@ class BackendCore(Protocol):
         for the studies ``tune`` would refuse (their lineage state), and also
         for a study whose checkpoint sidecar (``model_meta.json``
         ``lizyml_version``) differs in major.minor from the installed backend
-        version, or cannot be read (P-0117 D3, A-2); return otherwise.
-        The study at *storage* must exist; the caller does not call this
-        when the job never wrote its storage.
+        version, or cannot be read (P-0117 D3, A-2). A missing sidecar is
+        accepted only when lineage is ``absent`` (P-0134), since reading
+        storage before the first trial can create an empty database.
+        The storage file must exist; the caller skips this check otherwise.
         """
         ...
 
