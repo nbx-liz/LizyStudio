@@ -167,19 +167,24 @@ export function TuneTab({
   // (no task) returns empty defaults and an empty effective, and
   // running this before the user picks a task would pollute the cache
   // with a transient empty result.
-  const { data: tuningSnapshot } = useTuningSnapshot({ enabled: !!task });
+  const { data: tuningSnapshot, isPending } = useTuningSnapshot({
+    enabled: !!task,
+    configTask: config.task,
+  });
   const defaultEvaluationMetrics = useMemo<unknown[]>(() => {
     const fromSnapshot = tuningSnapshot?.tuning_defaults.evaluation_metrics;
     return Array.isArray(fromSnapshot) ? fromSnapshot : [];
   }, [tuningSnapshot]);
   const userSetSpaceKeys = useMemo<Set<string>>(() => {
-    const paths = tuningSnapshot?.tuning_effective.user_set_paths ?? [];
+    // P-0131: without a snapshot the stored config tells the same; the server
+    // marks the keys of the space it has there.
+    if (!tuningSnapshot) return new Set(Object.keys(searchSpace));
     const out = new Set<string>();
-    for (const p of paths) {
+    for (const p of tuningSnapshot.tuning_effective.user_set_paths ?? []) {
       if (p.startsWith("space.")) out.add(p.slice("space.".length));
     }
     return out;
-  }, [tuningSnapshot]);
+  }, [tuningSnapshot, searchSpace]);
 
   const handleParamsChange = (params: Record<string, unknown>) => {
     onChange(updateOptunaField(config, "params", params));
@@ -247,9 +252,11 @@ export function TuneTab({
     [uiSchema],
   );
 
-  const { configLocked: locked } = useWorkspaceLockState();
+  // P-0131: a section starts anew with a config that replaced the one before.
+  const { configLocked, replacing, configNumber } = useWorkspaceLockState();
+  const locked = configLocked || replacing;
   useEffect(() => {
-    if (locked) return; // P-0129: again once the lock ends
+    if (locked) return; // P-0129, P-0131: again once that ends
     if (!cvStrategy || innerValidOptions.length === 0) return;
     const filtered = filterInnerValidOptions(innerValidOptions, cvStrategy);
     const current = modelParams.inner_valid;
@@ -271,6 +278,7 @@ export function TuneTab({
       defaultValue={["settings", "search-space", "evaluation", "retune"]}
     >
       <TuneSettings
+        key={`settings-${configNumber}`}
         tuningParams={tuningParams}
         onChange={handleParamsChange}
         nTrialsPresets={uiSchema?.n_trials_presets ?? undefined}
@@ -282,6 +290,7 @@ export function TuneTab({
         <AccordionContent>
           <div className="pl-[18px]">
             <SearchSpaceTable
+              key={configNumber}
               space={effectiveSpace}
               modelParams={modelParams}
               onChange={handleSpaceChange}
@@ -322,10 +331,15 @@ export function TuneTab({
             evaluation={evaluation}
             tuningParams={tuningParams}
             defaultEvaluationMetrics={defaultEvaluationMetrics}
+            defaultsPending={isPending}
           />
         </AccordionContent>
       </AccordionItem>
-      <RetuneSettingsSection config={config} onChange={onChange} />
+      <RetuneSettingsSection
+        key={`retune-${configNumber}`}
+        config={config}
+        onChange={onChange}
+      />
     </Accordion>
   );
 }

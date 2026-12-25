@@ -26,6 +26,27 @@ export interface WorkspaceLockState {
    * from now until a status sent after the answer.
    */
   launch: <T>(send: () => Promise<T>) => Promise<T>;
+  /**
+   * P-0131: an operation is replacing the whole config, until the page shows
+   * it. Inputs and automatic writes are off; unlike under the lock, a launch
+   * is possible and waits.
+   */
+  replacing: boolean;
+  /** P-0131: run such an operation (see `useConfigReplacement`). */
+  replaceConfig: <T>(write: () => Promise<T>) => Promise<T>;
+  /**
+   * P-0131: the page takes over a config the server holds: an `answer`, which
+   * is cached first, or the `cached` one. False without a page to do it.
+   */
+  showConfig: (
+    config: Record<string, unknown>,
+    source: "answer" | "cached",
+  ) => boolean;
+  /**
+   * P-0131: counts the configs `showConfig` took over. What a component keeps
+   * beside the config (typed text, added rows, drafts) belongs to one of them.
+   */
+  configNumber: number;
 }
 
 const UNLOCKED: WorkspaceLockState = {
@@ -35,6 +56,10 @@ const UNLOCKED: WorkspaceLockState = {
   paused: false,
   onRefused: () => {},
   launch: (send) => send(),
+  replacing: false,
+  replaceConfig: (write) => write(),
+  showConfig: () => false,
+  configNumber: 0,
 };
 
 const WorkspaceLockContext = createContext<WorkspaceLockState>(UNLOCKED);

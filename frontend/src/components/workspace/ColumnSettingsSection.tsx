@@ -50,6 +50,8 @@ interface ColumnSettingsSectionProps {
    * toast.
    */
   disabled?: boolean;
+  /** P-0131: the search field is off too. */
+  searchDisabled?: boolean;
 }
 
 const ROW_HEIGHT_PX = 32;
@@ -290,6 +292,7 @@ export function ColumnSettingsSection({
   onBulkExcludeToggle,
   onBulkTypeChange,
   disabled = false,
+  searchDisabled = false,
 }: ColumnSettingsSectionProps) {
   const visibleColumns = useMemo(() => {
     const lc = columnFilter.toLowerCase();
@@ -311,6 +314,7 @@ export function ColumnSettingsSection({
             value={columnFilter}
             onChange={(e) => onColumnFilterChange(e.target.value)}
             data-testid="column-search"
+            disabled={searchDisabled}
           />
           {(onBulkExcludeToggle || onBulkTypeChange) &&
             columnFilter !== "" &&

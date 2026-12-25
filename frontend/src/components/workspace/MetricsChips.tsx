@@ -70,17 +70,25 @@ export function MetricsChips({
   configSeeded = true,
 }: MetricsChipsProps) {
   // Metric catalog is backend-driven via UiSchema option_sets.metric.
-  // Default on task change: ALL metrics enabled for the task.
   const available = useMemo(
     () => metricsByTask?.[task] ?? [],
     [task, metricsByTask],
   );
 
   const prevTask = useRef(task);
-  const { configLocked: locked } = useWorkspaceLockState();
+  const { configLocked: locked, replacing } = useWorkspaceLockState();
   const wasLocked = useRef(false);
+  const wasReplacing = useRef(false);
+  /** The task a replaced config brought, until its metrics are checked. */
+  const replacedTask = useRef<string | null>(null);
 
-  // Reset to defaults when task changes or when no metrics are selected.
+  // P-0131: a selection the task can use as a whole is kept.
+  const unusable = selectedMetrics.some(
+    (entry) => !available.includes(metricEntryName(entry)),
+  );
+
+  // Reset to defaults when the task changes and a selected metric is not
+  // available for it, or when no metrics are selected.
   //
   // Issue #529: gate on `configSeeded` so the auto-reset never fires
   // during the target-select window when `configRef.current` upstream
@@ -92,20 +100,31 @@ export function MetricsChips({
   // PR, the seed already carries the task's eval metrics, so this
   // branch usually no-ops.
   useEffect(() => {
+    // P-0131: a task that this page's own operation brought counts, also when
+    // a launch that waited for the operation holds the lock by then.
+    if (wasReplacing.current && !replacing && task !== prevTask.current) {
+      replacedTask.current = task;
+    }
+    wasReplacing.current = replacing;
     // P-0129: nothing is sent during the lock, and a task that changed
-    // meanwhile was not changed here, so its metrics stay.
+    // otherwise meanwhile was not changed here, so its metrics stay.
     if (locked) {
       wasLocked.current = true;
       return;
     }
     if (wasLocked.current) {
       wasLocked.current = false;
-      prevTask.current = task;
+      if (replacedTask.current !== task) prevTask.current = task;
     }
+    if (replacing) return;
     if (!configSeeded) return;
     const taskChanged = task !== prevTask.current;
     prevTask.current = task;
-    if ((taskChanged || selectedMetrics.length === 0) && available.length > 0) {
+    replacedTask.current = null;
+    if (
+      ((taskChanged && unusable) || selectedMetrics.length === 0) &&
+      available.length > 0
+    ) {
       autoChange([...available]);
     }
   }, [
@@ -113,8 +132,10 @@ export function MetricsChips({
     autoChange,
     available,
     selectedMetrics.length,
+    unusable,
     configSeeded,
     locked,
+    replacing,
   ]);
 
   if (available.length === 0) return null;

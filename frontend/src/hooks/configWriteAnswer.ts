@@ -73,3 +73,17 @@ export function withTuningOffIfAbsent(
 ): Record<string, unknown> {
   return "tuning" in config ? config : { ...config, tuning: null };
 }
+
+/**
+ * P-0131: a body with `tuning: null` asks for no change of a stored view that
+ * has no `tuning`: the server leaves the key out while Tune is off. Tune
+ * settings that exist, `{}` included, are still switched off.
+ */
+export function withoutNeedlessTuningOff(
+  body: Record<string, unknown>,
+  stored: Record<string, unknown>,
+): Record<string, unknown> {
+  if (body.tuning !== null || "tuning" in stored) return body;
+  const { tuning: _off, ...rest } = body;
+  return rest;
+}

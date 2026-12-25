@@ -72,7 +72,10 @@ export interface DataPanelHandle {
   /** P-0129: empty the panel; false when newer data was loaded here. */
   clearData: (asOf: number) => boolean;
   /** P-0129: show the selection a stored config stands for; send nothing. */
-  alignWithServer: (config: Record<string, unknown>) => void;
+  alignWithServer: (
+    config: Record<string, unknown>,
+    options?: { keepTypedPath?: boolean },
+  ) => void;
   /** The path of the data shown. */
   loadedPath: string;
 }
@@ -123,8 +126,9 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
 
     // P-0129: besides a job this page started, the lock of any other job.
-    const { configLocked, dataLocked } = useWorkspaceLockState();
-    const locked = running || configLocked;
+    const { configLocked, dataLocked, replacing, configNumber } =
+      useWorkspaceLockState();
+    const locked = running || configLocked || replacing;
 
     // P-0086: expose a builder that returns the merged config the Fit/Tune
     // handler should post. ``base`` is re-fetched on each call so the
@@ -194,7 +198,8 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   preview={preview}
                   onLoadPath={handleLoadPathByValue}
                   onUpload={handleUpload}
-                  disabled={dataLocked}
+                  disabled={dataLocked || replacing}
+                  sourceDisabled={replacing}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -277,6 +282,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   onBulkTypeChange={handleBulkTypeChange}
                   onColumnExpand={handleColumnExpand}
                   disabled={locked}
+                  searchDisabled={replacing}
                 />
               </AccordionContent>
             </AccordionItem>
@@ -300,6 +306,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                     task={task ?? undefined}
                   />
                   <FoldPreview
+                    key={configNumber}
                     enabled={!!target && !!task && shape !== null}
                     cvKey={JSON.stringify({
                       strategy: cv.strategy,

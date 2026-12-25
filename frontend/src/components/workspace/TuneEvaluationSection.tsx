@@ -25,6 +25,8 @@ interface TuneEvaluationSectionProps {
    * default set (catalog returns ``[]`` for unknown tasks).
    */
   defaultEvaluationMetrics?: unknown[];
+  /** These defaults are on their way; a failed read has ended. */
+  defaultsPending?: boolean;
 }
 
 /** Build a MetricEntry — use dict form for precision_at_k */
@@ -64,6 +66,7 @@ export function TuneEvaluationSection({
   evaluation,
   tuningParams,
   defaultEvaluationMetrics,
+  defaultsPending = false,
 }: TuneEvaluationSectionProps) {
   // P-0109 PR-5 + PR-6c: derive effective evaluation metrics at render
   // time. The legacy "metrics seed useEffect" raced two siblings
@@ -81,6 +84,10 @@ export function TuneEvaluationSection({
   // list (INV-T5), so the frontend never carries an adapter-specific
   // branch.
   const persistedMetrics = evaluation.metrics;
+  const hasOwn = Array.isArray(persistedMetrics) && persistedMetrics.length > 0;
+  // P-0131: an edit stores the whole list, so one made before the defaults are
+  // known would drop them for good.
+  const waiting = !hasOwn && defaultsPending;
   const evalMetrics: MetricEntry[] = useMemo(() => {
     if (Array.isArray(persistedMetrics) && persistedMetrics.length > 0) {
       return persistedMetrics;
@@ -210,7 +217,10 @@ export function TuneEvaluationSection({
   );
 
   return (
-    <div className="lzs-form space-y-1.5 pl-[18px] px-1">
+    <fieldset
+      className="lzs-form min-w-0 space-y-1.5 pl-[18px] px-1 disabled:opacity-60"
+      disabled={waiting}
+    >
       {/* Optimization Metric */}
       {task && metricOptions.length > 0 && (
         <div>
@@ -289,6 +299,6 @@ export function TuneEvaluationSection({
           Select a task to configure evaluation metrics.
         </p>
       )}
-    </div>
+    </fieldset>
   );
 }

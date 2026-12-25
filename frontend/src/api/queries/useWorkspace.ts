@@ -4,7 +4,13 @@
  * cache entry.
  */
 
-import { type Query, useQuery } from "@tanstack/react-query";
+import {
+  type Query,
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect } from "react";
 import {
   fetchBackends,
   fetchColumns,
@@ -13,6 +19,7 @@ import {
   fetchTuningSnapshot,
   fetchUiSchema,
   fetchWorkspaceStatus,
+  type TuningSnapshot,
   type WorkspaceStatus,
 } from "@/api/workspace";
 import { queryKeys } from "../queryKeys";
@@ -192,6 +199,12 @@ export function useWorkspaceStatus(options?: {
   });
 }
 
+/** The snapshot, and the task of the config it was read for. */
+type CachedTuningSnapshot = TuningSnapshot & { task: unknown };
+
+export const cachedTask = (client: QueryClient) =>
+  client.getQueryData<Record<string, unknown>>(queryKeys.config())?.task;
+
 /**
  * P-0109 PR-6c: Tune-tab snapshot subscription.
  *
@@ -211,10 +224,67 @@ export function useWorkspaceStatus(options?: {
  * pollutes the cache with a transient empty result that ``setQueryData``
  * would need to clobber. Pass ``enabled: !!task`` from the caller.
  */
-export function useTuningSnapshot(options?: { enabled?: boolean }) {
-  return useQuery({
+export function useTuningSnapshot(options?: {
+  enabled?: boolean;
+  /** The task of the config the caller shows. */
+  configTask?: unknown;
+}) {
+  const configTask = options?.configTask;
+  const client = useQueryClient();
+  const query = useQuery({
     queryKey: queryKeys.tuningSnapshot(),
-    queryFn: ({ signal }) => fetchTuningSnapshot({ signal }),
+    queryFn: async ({ signal }): Promise<CachedTuningSnapshot> => {
+      const task = cachedTask(client);
+      const snapshot = await fetchTuningSnapshot({ signal });
+      // Of a task that changed meanwhile it is not known which one was read.
+      const known = task === cachedTask(client);
+      return { ...snapshot, task: known ? task : undefined };
+    },
     enabled: options?.enabled !== false,
   });
+  // P-0131: whatever tells the page of another task, a snapshot that was not
+  // read for it is read again.
+  const { data } = query;
+  useEffect(() => {
+    if (configTask !== cachedTask(client)) return; // not rendered yet
+    if (data && data.task !== configTask) {
+      void client.resetQueries({ queryKey: queryKeys.tuningSnapshot() });
+    }
+  }, [client, data, configTask]);
+  return query;
+}
+
+/**
+ * P-0131: `config` came after one of the task `taskBefore`, so read the
+ * snapshot again; a read on its way ends. The defaults depend on the task only
+ * and stay for the same one, with the new config's own space keys as the marked
+ * ones, even if the new read fails. For another task nothing of it stays: a
+ * read during the write may have told of either task.
+ */
+export function renewTuningSnapshot(
+  client: QueryClient,
+  config: Record<string, unknown>,
+  taskBefore: unknown,
+) {
+  const queryKey = queryKeys.tuningSnapshot();
+  void client.cancelQueries({ queryKey });
+  const before = client.getQueryData<CachedTuningSnapshot>(queryKey);
+  const same = before?.task === config.task && taskBefore === config.task;
+  if (!before || !same) {
+    void client.resetQueries({ queryKey });
+    return;
+  }
+  const { optuna } = (config.tuning ?? {}) as {
+    optuna?: { space?: Record<string, unknown> };
+  };
+  client.setQueryData<CachedTuningSnapshot>(queryKey, {
+    ...before,
+    tuning_effective: {
+      ...before.tuning_effective,
+      user_set_paths: Object.keys(optuna?.space ?? {}).map(
+        (key) => `space.${key}`,
+      ),
+    },
+  });
+  void client.invalidateQueries({ queryKey });
 }

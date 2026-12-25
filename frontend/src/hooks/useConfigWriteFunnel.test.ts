@@ -512,10 +512,10 @@ describe("useConfigWriteFunnel", () => {
     });
 
     expect(onWriteCommitted).toHaveBeenCalledTimes(1);
-    expect(onWriteCommitted).toHaveBeenCalledWith({
-      task: "binary",
-      split: { method: "kfold" },
-    });
+    expect(onWriteCommitted).toHaveBeenCalledWith(
+      { task: "binary", split: { method: "kfold" } },
+      "cv-change",
+    );
   });
 
   it("coalesces a synchronous burst of same-reason replace ops into a single PUT", async () => {
@@ -1128,7 +1128,7 @@ describe("useConfigWriteFunnel", () => {
       expect(res.ok).toBe(true);
       if (res.ok) expect(res.saved).toBe(wrapper);
       expect(onWriteCommitted).toHaveBeenCalledTimes(1);
-      expect(onWriteCommitted).toHaveBeenCalledWith(wrapper);
+      expect(onWriteCommitted).toHaveBeenCalledWith(wrapper, "target-select");
     });
 
     // P-0110 (DC1 guard): a backend-rejected body is a 422, so the funnel
@@ -1189,7 +1189,10 @@ describe("useConfigWriteFunnel", () => {
       if (res.ok) expect(res.saved).toBe(wrapper);
       expect(putConfig).toHaveBeenCalledTimes(1);
       expect(onWriteCommitted).toHaveBeenCalledTimes(1);
-      expect(onWriteCommitted).toHaveBeenCalledWith(wrapper);
+      expect(onWriteCommitted).toHaveBeenCalledWith(
+        wrapper,
+        "config-form-edit",
+      );
     });
   });
 });

@@ -1655,6 +1655,19 @@ HISTORY P-0130（2026-12-24 accepted）。使った id の台帳を `jobs_dir/.u
 
 ---
 
+## Phase v3-37: P-0131 — config 全体を置き換える操作に Data 欄を合わせる（Issue #727）
+
+HISTORY P-0131（2026-12-24 accepted）。Load Preset、Undo、Redo、Import、Apply to Fit のあと、画面、保存の config、次の Fit / Tune が同じ設定を指すようにする。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-37a | 画面: 答えの config への追従、書き込みの間の入力の停止、preset の列の設定、評価の metrics の選び直し | 🚧 実装済み・PR 待ち | — |
+
+**DoD:**
+- [ ] P-0131 の Acceptance Criteria 1〜15 を PR の CI で満たす
+
+---
+
 ## Phase v3-38: P-0132 — job の directory を lifecycle lock の 1 区間で消す（Issue #856）
 
 HISTORY P-0132（2026-12-24 accepted）。削除を lock の中に入れ、`meta.json` を最初に消し、file を失った読み手は「ない」と答える。

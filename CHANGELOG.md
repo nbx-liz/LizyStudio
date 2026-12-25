@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 - A new job or inference never gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
 - An inference whose files cannot all be written no longer appears in the history (P-0130).
+- Load Preset, Undo, Redo, Import and Apply to Fit now change the whole Workspace page (P-0131, #727). The Data panel kept its own target, task and columns, so the next save and the next Fit put them back: a regression preset loaded on a binary page trained a binary model.
+- Loading a preset keeps the excluded columns and column types you set. They were dropped from the saved configuration (P-0131).
+- The evaluation metrics of a loaded configuration stay as they are when its task can use them. A change of task used to select all metrics (P-0131).
+- When a configuration has no Tune metrics of its own, and the page does not have the suggested ones for its task yet, the metrics of the Tune tab cannot be changed until those have loaded or failed to load. A change made before that saved a list without them (P-0131).
 - Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
 - Opening a job at the moment it is deleted answers `404 JOB_NOT_FOUND`. It could answer `500` (P-0132).
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
@@ -39,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When you change the task yourself, the evaluation metrics also stay if the new task can use every selected one (P-0131).
+- During any configuration save, Import and Apply to Fit are off, as Load Preset, Undo and Redo already were. While one of these five saves, the inputs of the Data and Model panels are off too (P-0131).
 - While a Tune is paused, the Workspace page locks the configuration, says so, and points to the Jobs page. Data can still be loaded, as a paused Tune needs its data again after a server restart (P-0129).
 - A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
 - `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused, like the other config writes. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running, and still work while a Tune is paused. A script that loaded the next data during a training has to wait for its end (P-0129, #843).

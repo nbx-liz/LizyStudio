@@ -377,6 +377,35 @@ describe("useDataPanel", () => {
     expect(result.current.cv.strategy).toBe("time_series");
   });
 
+  // --- P-0131: another cache write before the taken over config renders ---
+
+  it("alignWithServer leaves nothing of the old split behind", async () => {
+    mocks.loadDataFromPath.mockResolvedValue(DATA_LOAD_OK);
+    mocks.fetchColumns.mockResolvedValue(COLS_OK);
+    const { wrapper, queryClient } = createWrapper();
+    const { result } = renderHook(
+      () => useDataPanel({ onDataChanged: vi.fn() }),
+      { wrapper },
+    );
+    await act(async () => {
+      await result.current.handleLoadPathByValue("/data/x.csv");
+    });
+    act(() => {
+      result.current.setCv({ ...result.current.cv, gap: 4 });
+    });
+    const config = {
+      task: "regression",
+      data: { path: "/data/x.csv", target: "a" },
+      split: { method: "kfold", n_splits: 3 },
+    };
+    await act(async () => {
+      result.current.alignWithServer(config);
+      queryClient.setQueryData(queryKeys.config(), config);
+    });
+    expect(result.current.cv).toMatchObject({ strategy: "kfold", folds: 3 });
+    expect(result.current.cv.gap).toBe(0);
+  });
+
   // --- P-0116 child 3b: regression leaves no stratified state behind ---
 
   it("handleTaskChange binary to regression switches stratified_kfold to kfold without a toast", () => {

@@ -213,7 +213,12 @@ export function useWorkspaceLock(
   }, [held, aligned, queryClient]);
 
   const unread = !held && !aligned && failed;
-  const state = useMemo<Omit<WorkspaceLockState, "launch">>(
+  const state = useMemo<
+    Omit<
+      WorkspaceLockState,
+      "launch" | "replacing" | "replaceConfig" | "showConfig" | "configNumber"
+    >
+  >(
     () => ({
       configLocked: locked,
       dataLocked: locked && !paused && !unread,

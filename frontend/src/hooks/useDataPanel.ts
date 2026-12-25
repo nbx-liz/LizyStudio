@@ -48,7 +48,8 @@ export function useDataPanel({
   uiSchema,
 }: UseDataPanelParams) {
   const queryClient = useQueryClient();
-  const { configLocked } = useWorkspaceLockState();
+  const { configLocked, replacing } = useWorkspaceLockState();
+  const inputsOff = configLocked || replacing;
   const [target, setTarget] = useState<string | null>(null);
   const [task, setTask] = useState<TaskType | null>(null);
   const [allColumnNames, setAllColumnNames] = useState<string[]>([]);
@@ -63,9 +64,13 @@ export function useDataPanel({
   // Read by `alignWithServer`, which can run before these columns rendered.
   const columnsRef = useRef(columns);
   columnsRef.current = columns;
+  // Every column of the data. `columns` lacks the target picked last, which is
+  // a feature again when a config with another target is shown (P-0131).
+  const allColumnsRef = useRef<ColumnInfo[]>([]);
   const onColumnsLoaded = useCallback(
     (cols: ColumnInfo[], allNames: string[]) => {
       columnsRef.current = cols;
+      allColumnsRef.current = cols;
       setColumns(cols);
       setAllColumnNames(allNames);
     },
@@ -94,7 +99,7 @@ export function useDataPanel({
     blocked,
     uiSchema,
     onDataChanged,
-    locked: configLocked,
+    locked: inputsOff,
   });
 
   // P-0092 Phase 3: pull the optional write funnel from the
@@ -312,12 +317,20 @@ export function useDataPanel({
   /**
    * P-0129: show what the server's config says, and send nothing back.
    * Runs after a reload and when the Workspace lock ends, where the local
-   * selection may be older than the config.
+   * selection may be older than the config, and after an operation that
+   * replaced the config (P-0131). The latter keeps a path that is typed but
+   * not loaded, also over later unlocks, until the field is used again.
    */
   const alignWithServer = useCallback(
-    (config: Record<string, unknown>) => {
+    (
+      config: Record<string, unknown>,
+      { keepTypedPath = false }: { keepTypedPath?: boolean } = {},
+    ) => {
       if (columnsRef.current.length === 0) return; // no data shown yet
-      dataLoad.resetField();
+      if (keepTypedPath) dataLoad.keepField();
+      else dataLoad.resetField();
+      columnsRef.current = allColumnsRef.current;
+      setColumns(allColumnsRef.current);
       const data = config.data as Record<string, unknown> | undefined;
       const split = config.split as Record<string, unknown> | undefined;
       const nextTarget = (data?.target as string | undefined) ?? null;
@@ -333,6 +346,8 @@ export function useDataPanel({
       const nextCv = { ...INITIAL_CV_STATE, ...parseSplitToCv(split, data) };
       const nextBlocked = parseSplitToBlocked(split);
       lastUserStrategyRef.current = null;
+      // The cache subscriber above may run again before this renders.
+      cvRef.current = nextCv;
       setTarget(nextTarget);
       setTask(nextTask);
       onTaskChanged?.(nextTask);
@@ -351,11 +366,11 @@ export function useDataPanel({
     ],
   );
 
-  // P-0129: a menu or a dialog opened before the lock can still call these.
+  // P-0129, P-0131: a menu or a dialog opened before can still call these.
   const unlessLocked =
     <A extends unknown[]>(handler: (...args: A) => void) =>
     (...args: A) => {
-      if (!configLocked) handler(...args);
+      if (!inputsOff) handler(...args);
     };
 
   return {
@@ -390,7 +405,7 @@ export function useDataPanel({
     handleLoadPathByValue: dataLoad.handleLoadPathByValue,
     handleUpload: dataLoad.handleUpload,
     handleTargetChange: async (value: string) => {
-      if (!configLocked) await handleTargetChange(value);
+      if (!inputsOff) await handleTargetChange(value);
     },
     targetChangeBlocked: targetSelecting || writePending,
     handleTaskChange: unlessLocked(handleTaskChange),
