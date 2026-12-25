@@ -38,22 +38,44 @@ def test_passes():
     pass
 """
 
+# Neither the removal nor a later look at the basetemp is permitted.
 _REFUSES_REMOVAL = """
+import os
 import shutil
 
 
-def _refuse(path, *args, **kwargs):
-    raise PermissionError(13, "refused by the test", str(path))
+def test_passes(tmp_path_factory):
+    base = str(tmp_path_factory.mktemp("shared").parent)
+    real_stat = os.stat
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "refused by the test", str(path))
+
+    def stat(path, *args, **kwargs):
+        return (refuse if str(path) == base else real_stat)(path, *args, **kwargs)
+
+    def rmtree(path, *args, **kwargs):
+        os.stat = os.lstat = stat
+        refuse(path)
+
+    shutil.rmtree = rmtree
+"""
+
+_REMOVES_IT_ITSELF = """
+import shutil
 
 
 def test_passes(tmp_path_factory):
-    tmp_path_factory.mktemp("shared")
-    shutil.rmtree = _refuse
+    shutil.rmtree(tmp_path_factory.mktemp("shared").parent)
 """
 
 
 def _run(
-    tmp_path: Path, source: str, *options: str, given: str | None = None
+    tmp_path: Path,
+    source: str,
+    *options: str,
+    given: str | None = None,
+    basetemp: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """Run ``source`` as a one-file suite; return the child and its basetemp."""
     sample = tmp_path / "sample" / "test_sample.py"
@@ -72,9 +94,14 @@ def _run(
         "conftest",
     ]
     command += ["-c", str(_REPO / "pyproject.toml"), "--rootdir", str(_REPO)]
-    command += ["--basetemp", given or str(base), *options, str(sample)]
+    command += ["--basetemp", given or str(base)] if basetemp else []
+    command += [*options, str(sample)]
     path = os.pathsep.join([str(_REPO / "tests"), str(_REPO / "src")])
     env = {**os.environ, "PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"}
+    env["PYTEST_DEBUG_TEMPROOT"] = str(
+        base.parent
+    )  # where a run without the option writes
+    env.pop("PYTEST_ADDOPTS", None)
     child = subprocess.run(
         command,
         cwd=_REPO,
@@ -110,6 +137,19 @@ def test_the_retention_override_keeps_everything(tmp_path: Path) -> None:
     assert _names(base) == {"own.txt", "shared.txt"}
 
 
+def test_a_run_without_the_option_keeps_its_files(tmp_path: Path) -> None:
+    child, base = _run(tmp_path, _USES_BOTH, basetemp=False)
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert _names(base.parent) == {"own.txt", "shared.txt"}
+
+
+def test_a_basetemp_the_tests_removed_is_not_reported(tmp_path: Path) -> None:
+    child, base = _run(tmp_path, _REMOVES_IT_ITSELF)
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert not base.exists()
+    assert "could not remove basetemp" not in child.stdout + child.stderr
+
+
 def test_an_unused_basetemp_is_left_alone(tmp_path: Path) -> None:
     """pytest empties a given basetemp on first use only; here it was never used."""
     base = tmp_path / "given" / "t"
@@ -141,4 +181,9 @@ def test_a_failed_removal_is_reported_and_does_not_fail_the_run(
     child, base = _run(tmp_path, _REFUSES_REMOVAL, *options)
     assert child.returncode == 0, child.stdout + child.stderr
     assert base.exists()
-    assert "could not remove basetemp" in child.stdout + child.stderr
+    lines = [
+        line
+        for line in child.stderr.splitlines()
+        if "could not remove basetemp" in line
+    ]
+    assert len(lines) == 1, child.stdout + child.stderr

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -15,6 +16,20 @@ from lizystudio.server import create_app
 
 
 @pytest.hookimpl(trylast=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Under an explicit --basetemp, drop a passing test's tmp_path at its end (#847).
+
+    pytest keeps the last three runs in a directory it chose, but never removes a given
+    one. ``-o tmp_path_retention_policy=all`` still keeps everything.
+    """
+    chosen = config.option.override_ini or []
+    if config.option.basetemp and not any(
+        option.startswith("tmp_path_retention_policy=") for option in chosen
+    ):
+        config._tmp_path_factory._retention_policy = "failed"  # type: ignore[attr-defined]
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Remove an explicit --basetemp after a fully passing run (#847).
 
@@ -25,18 +40,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
     if not config.option.basetemp or exitstatus != 0:
         return
-    if config.getini("tmp_path_retention_policy") != "failed":
-        return
+    factory = config._tmp_path_factory  # type: ignore[attr-defined]
     # The path pytest resolved and emptied: the option can name another directory.
-    base = config._tmp_path_factory._basetemp  # type: ignore[attr-defined]
-    if base is None:
+    base = factory._basetemp
+    if factory._retention_policy != "failed" or base is None:
         return
     try:
         shutil.rmtree(base)
     except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not os.path.lexists(base):
+            return  # a test removed it already
         # Not a warning: ``-W error`` would turn a passing run into a failing one.
-        if base.exists():
-            print(f"could not remove basetemp {base}: {exc}", file=sys.stderr)
+        print(f"could not remove basetemp {base}: {exc}", file=sys.stderr)
 
 
 @pytest.fixture(autouse=True)
