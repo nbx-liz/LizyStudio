@@ -1651,7 +1651,7 @@ HISTORY P-0130（2026-12-24 accepted）。使った id の台帳を `jobs_dir/.u
 | v3-36a | 台帳、予約と引き直し、前の版の id の取り込み、推論の書く順序、台帳を消さない削除 | ✅ merged 2026-12-24（`e791d8c`、0.12.0 で release） | #860 |
 
 **DoD:**
-- [x] P-0130 の Acceptance Criteria 1〜13 を PR の CI で満たす（#860）
+- [ ] P-0130 の Acceptance Criteria 1〜13 を PR の CI で満たす（#860 で merge 済み。review の最後に出た test の不足 2 件が #862 で残っている）
 
 ---
 
