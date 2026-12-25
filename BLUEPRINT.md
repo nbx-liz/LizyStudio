@@ -429,6 +429,8 @@ paused  → failed       (複数 paused の recover)
 - **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
 - **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
 
+**起動するデータ（P-0133）:** 起動する 5 つの route（`/fit`、`/tune`、`/unpause`、`/retune`、`/resume`）は、workspace のデータを `WorkspaceState.launch_view()` で 1 回だけ取り、照合したその view を `LaunchData`（frame、path、view の時点の reset epoch）として launcher に渡す。worker は workspace のデータを読み直さない。subprocess の子はその path を、thread の Re-tune / Resume はその frame を、thread の Fit / Tune / unpause は同じ view から取った `dataframe` を使う。確認のあとに別のデータが読み込まれても、job は確かめたデータで学習し、workspace は新しいデータを見せる。Re-tune / Resume の子は、前の worker を待ったあと、起動のデータがない（subprocess では path がない）、今の workspace にない、view のあと launcher の入口までに reset があった、のどれかなら、学習せずに `failed` になる。launcher の入口より後の reset は、受付の取り消しで止まる（P-0119）。
+
 `n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
 #### 3.4.3 DataRef（データ参照）

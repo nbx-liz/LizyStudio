@@ -2366,6 +2366,7 @@ def test_start_retune_async_subprocess_path_when_openmp_present(
         boundary_threshold: Any,
         epoch: int,
         token: Any,  # P-0119: the admitted run token
+        data: Any,
     ) -> Any:
         called["invoked"] = True
         called["parent_id"] = parent_job.job_id

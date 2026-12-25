@@ -60,6 +60,7 @@ from lizystudio.security import (
     read_upload_checked,
     validate_path_within,
 )
+from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import (
     analyze_columns,
     compute_split_preview,
@@ -733,6 +734,7 @@ def workspace_fit(
             dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
+            data=LaunchData.from_view(view),
         ),
     )
     return {"job_id": job_id}
@@ -826,6 +828,7 @@ def workspace_tune(
             dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
+            data=LaunchData.from_view(view),
         ),
     )
     return {"job_id": job_id}

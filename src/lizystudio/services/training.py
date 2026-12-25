@@ -36,6 +36,7 @@ from lizystudio.services._job_warnings import current_collector
 from lizystudio.services._training_core import (  # noqa: F401
     _JOIN_TIMEOUT,
     CancelledError,
+    LaunchData,
     PreviousJobStillRunningError,
     _fail_escaped_job,
     _join_previous_thread,
@@ -426,6 +427,7 @@ class _Run:
         token: RunToken,
         job: Job,
         epoch: int,
+        data: LaunchData,
     ) -> None:
         self.ws = ws
         self.job_store = job_store
@@ -433,6 +435,7 @@ class _Run:
         self.token = token
         self.job = job
         self.epoch = epoch
+        self.data = data
 
     def guarded(self, body: Any) -> None:
         """Run *body*; an escaping exception fails the run through its token
@@ -458,6 +461,7 @@ class _Run:
             self.broadcaster,
             token=self.token,
             epoch=self.epoch,
+            data=self.data,
             **kwargs,
         )
 
@@ -482,6 +486,7 @@ def start_fit_async(
     dataframe: Any,
     job: Job,
     reset_gen: int,
+    data: LaunchData | None = None,
 ) -> str:
     """Admit *job*, then spawn its fit worker thread (P-0119).
 
@@ -493,6 +498,8 @@ def start_fit_async(
     # P-0114: capture the workspace reset generation before the join, so a
     # reset during the join (or any time later) fences this launch's writes.
     epoch = ws.current_epoch()
+    if data is None:
+        data = LaunchData.from_view(ws.launch_view())
     token = _admit_or_raise(
         job_store,
         broadcaster,
@@ -505,7 +512,7 @@ def start_fit_async(
 
     use_subprocess = should_use_subprocess()
 
-    run = _Run(ws, job_store, broadcaster, token, job, epoch)
+    run = _Run(ws, job_store, broadcaster, token, job, epoch, data)
 
     def _run() -> None:
         if use_subprocess:
@@ -547,6 +554,7 @@ def start_tune_async(
     job: Job,
     reset_gen: int,
     resume_from_existing_study: bool = False,
+    data: LaunchData | None = None,
 ) -> str:
     """Admit *job*, then spawn its tune worker thread (P-0119).
 
@@ -559,6 +567,8 @@ def start_tune_async(
     # P-0114: captured per invocation (``/unpause`` re-enters with the same
     # job id) and before the join; see :func:`start_fit_async`.
     epoch = ws.current_epoch()
+    if data is None:
+        data = LaunchData.from_view(ws.launch_view())
     unpause = resume_from_existing_study
     token = _admit_or_raise(
         job_store,
@@ -572,7 +582,7 @@ def start_tune_async(
 
     use_subprocess = should_use_subprocess()
 
-    run = _Run(ws, job_store, broadcaster, token, job, epoch)
+    run = _Run(ws, job_store, broadcaster, token, job, epoch, data)
     resume = resume_from_existing_study
 
     def _run() -> None:
