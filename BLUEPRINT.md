@@ -231,6 +231,10 @@ class BackendCore(Protocol):
     def verify_checkpoint_compatibility(self, job_dir: Any) -> None: ...  # H-0068
         # pickle / sidecar 互換性を確認できないときは backends.exceptions.CheckpointIncompatibleError を raise
     def verify_study_continuable(self, storage: str, study_name: str) -> None: ...  # P-0116 D4, P-0117 D3
+    def verify_study_resumable(self, storage_path: Path, study_name: str) -> None: ...  # P-0136
+    def copy_study_for_resume(
+        self, storage_path: Path, study_name: str, to_path: Path, to_name: str
+    ) -> None: ...  # P-0136
         # unpause の起動前に、tune(resume=True) が拒否する study を CheckpointIncompatibleError で拒否する
         # lizyml adapter は、SQLite の study の隣の checkpoint sidecar（model_meta.json の lizyml_version）が
         # 今の lizyml と major.minor で違う study も拒否する（P-0117 D3 (A-2)）
@@ -402,7 +406,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-1**: `active_job_id` は同時に高々 1 つの job を保持し、持てるのは INV-LC-3 の 3 つ（`pending` の予約、受付を通った live な run、`paused` の job）だけである。release は completion / cancel / exception / SIGKILL / WebSocket 切断 / browser 閉じる の 6 経路すべてで、どれも primitive の commit・settle・abort・force_release が行う（`paused` だけは例外で slot を保持し続ける — `POST /unpause` のための Optuna sqlite を所有しているため）。例外は Q1: thread mode で force-release された worker は次の協調点まで計算を続ける（何も commit しない）。
 - **INV-2**: `meta.json` は atomic write（tmpfile + `fsync` + `os.replace` + parent-dir `fsync`、`storage/versions.py:write_versioned_json`）。`kill -9` mid-write でも JSON 整合性が破れない。
 - **INV-3**: 上記の合法遷移以外は primitive の唯一の status 書き込み点が `IllegalTransitionError` で reject する（P-0119。旧 `JobStore.set_status` は削除）。
-- **INV-4**: `paused` job は trial-level checkpoint（Optuna sqlite `storage` + `study_name`）+ `meta.json` から完全復元可能（Re-tune / Resume の子 job は `storage` を持たないので、一時停止を受け付けない。P-0128）。`load_if_exists=True` で同 study に re-attach し trial 番号が monotonic に蓄積される（`tests/integration/test_tune_resume_round_trip.py`）。
+- **INV-4**: `paused` job は trial-level checkpoint（Optuna sqlite `storage` + `study_name`）+ `meta.json` から完全復元可能（Re-tune の子 job は `storage` を持たない。Resume の子 job は自分の `storage` を持つ（P-0136）。どちらの子も一時停止は受け付けない。P-0128）。`load_if_exists=True` で同 study に re-attach し trial 番号が monotonic に蓄積される（`tests/integration/test_tune_resume_round_trip.py`）。
 - **INV-5**: cancel observation は monotonic — `is_cancel_requested(job_id)` が一度 True を返したら、その run の terminal commit まで連続 True。CANCEL を消すのは terminal を書いた commit / settle / abort / recover だけである（P-0119。force_release は子が読むため消さない）。200 で受け付けた cancel は失われない（INV-LC-4）。
 - **INV-6**: subprocess crash recovery — 子 process が SIGKILL で死ぬと、親の reconcile が run token の commit として `failed`（CANCEL があれば `cancelled`）を書き、slot を release する（P-0119。専用 watchdog は audit の結果不要と判明）。
 - **INV-7**: WebSocket 切断は active slot を release **しない**。進行中 job は subscriber 数に依らず terminal まで走り、restart 越しに paused slot を復元する。
@@ -1834,7 +1838,7 @@ Results Panel の完了/失敗 Tune Job 表示には、以下のアクション�
 | 状態 | UI | 説明 |
 |------|----|------|
 | Completed (tune) | `Re-tune (+N trials)` ボタン | 同じ job を parent として新 child job を起動。Optuna study を継続 |
-| Failed (tune) | `Resume (X trials remaining)` ボタン | 最後の checkpoint から study を復元 |
+| Failed (tune) | `Resume` ボタン | 新 child job が、元の job の study を写して残りの試行だけを続ける（P-0136） |
 | 子孫/祖先が存在 | `Lineage` セクション（JobLineageTree） | ツリーノードクリックで Workspace の表示対象 job を切り替え |
 
 実体は `frontend/src/components/retune/` の共有コンポーネント（`RetuneActionButton`, `ResumeActionButton`, `JobLineageTree`）。同じコンポーネントを Jobs 画面（§4.3.2 / §4.3.3）からも import しているため、両画面の挙動は厳密に一致する。
@@ -2006,11 +2010,11 @@ Optimization History → Best Params → Score → Learning Curve → Plots（�
 | 状態 | ボタン | 説明 | 無効化条件 |
 |------|--------|------|-----------|
 | Completed (tune) | `Re-tune (+N trials)` | Optuna study を継続して追加 N trials を実行。child job として記録 | model.pkl が存在しないとき |
-| Failed (tune) | `Resume (X trials remaining)` | 最後の checkpoint から study を復元し残り trials を実行 | 同上 |
+| Failed (tune) | `Resume` | 元の job の study を写し、残りの試行だけを続ける。試行がすべて済んでいれば最後の Fit だけを行う（P-0136） | なし。続けられない study は server が理由つきで断る |
 
-いずれのボタンもクリックするとダイアログが開き、n_trials を入力する（デフォルトは元 tune の n_trials / 残り trials）。送信すると `POST /api/jobs/{id}/retune` または `POST /api/jobs/{id}/resume` が呼ばれ、新しい child job が作成される。child job は `parent_job_id` で parent を参照する。
+いずれのボタンもクリックするとダイアログが開く。Re-tune では n_trials を入力する（デフォルトは元 tune の n_trials）。Resume に入力欄はない（P-0136）。送信すると `POST /api/jobs/{id}/retune` または `POST /api/jobs/{id}/resume` が呼ばれ、新しい child job が作成される。child job は `parent_job_id` で parent を参照する。
 
-**多世代 resume（H-0062 Decision 2026-04-14 で許可）**: `parent_job_id` を既に持つ child に対する Re-tune / Resume は **許可される**。A → B → C → ... と自由に鎖を伸ばして良い。各 child は自分自身の `model.pkl` を持ち、Optuna study をその時点の状態から継続するため技術的制約はない。UX 上、ユーザーが「最新の結果からさらに tune を続ける」という自然な期待に合わせるための変更。Lineage tree の最大深度 20 は維持（cascade delete 再帰ガードのため）。
+**多世代 resume（H-0062 Decision 2026-04-14 で許可）**: `parent_job_id` を既に持つ child に対する Re-tune / Resume は **許可される**。A → B → C → ... と自由に鎖を伸ばして良い。Re-tune の child は自分自身の `model.pkl` から、Resume の child は自分自身の `optuna.db` から study を継続する。失敗した Resume の child は、その child を Resume すれば続きから始まる。失敗した Re-tune の child は自分の study を持たないので、Resume は `CHECKPOINT_MISSING` で断られる（P-0136）。UX 上、ユーザーが「最新の結果からさらに tune を続ける」という自然な期待に合わせるための変更。Lineage tree の最大深度 20 は維持（cascade delete 再帰ガードのため）。
 
 ##### Lineage Tree 表示（H-0062 Phase B）
 
@@ -2121,7 +2125,7 @@ file の削除は可能な分だけ行う。file system が拒んで directory �
 | **Export ▸** | Export ダイアログを開く | Completed（Fit / Tune） |
 | **Re-fit ▸** | Config を Workspace の Model Panel にロードし、Workspace に遷移 | Completed / Failed |
 | **Pause** | 実行中 Tune を次の trial 完了時に paused に遷移（ダイアログなし、`PauseCircle` アイコン）(P-0099 v3-20f)。round の途中でも止まる（P-0128） | Running（Tune のみ。Re-tune / Resume の子 job を除く） |
-| **Resume** | paused Tune を同じ Optuna study から再開（in-place。ダイアログなし、`PlayCircle` アイコン）。failed→child job を作る既存 **Resume (X trials remaining)**（§4.3.3「Re-tune / Resume アクション」、lineage）とは責務が別 (P-0099 v3-20f) | Paused（Tune のみ。Re-tune / Resume の子 job を除く。子は続きから再開できないので、Cancel だけを出し、案内の文を変える。P-0128） |
+| **Resume** | paused Tune を同じ Optuna study から再開（in-place。ダイアログなし、`PlayCircle` アイコン）。failed→child job を作る既存 **Resume**（§4.3.3「Re-tune / Resume アクション」、lineage）とは責務が別 (P-0099 v3-20f) | Paused（Tune のみ。Re-tune / Resume の子 job を除く。子は続きから再開できないので、Cancel だけを出し、案内の文を変える。P-0128） |
 | **Delete** | ジョブの削除。確認ダイアログあり | 全状態（Running 以外） |
 | **Cancel** | 実行中 / paused ジョブのキャンセル。確認ダイアログあり（paused 用に本文を切り替え）(P-0099 v3-20c) | Running / Paused |
 
@@ -2657,7 +2661,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | POST | `/api/jobs/{job_id}/pause` | Running Tune を paused に遷移（次の trial 完了時）。Fit ジョブは `JOB_NOT_PAUSEABLE`、live な run が無い（`pending` / `paused` / 終端）か cancel が保留中なら `JOB_NOT_RUNNING`（P-0099 v3-20d / P-0119）。準備中の job も live な run なので受け付け、最初の callback で止まる。round の途中では、次に終わった試行で round を `open` のまま残して止まり、試行の途中では止まらない（P-0128）。Re-tune / Resume の子 job（`parent_job_id` あり）は、flag を書く前に `JOB_NOT_PAUSEABLE`（P-0128） |
 | POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。`open` の round は残りの試行だけを走らせる。paused の Re-tune / Resume の子 job は、データの検査より前に `JOB_NOT_PAUSEABLE` で拒否し、paused のまま残す（P-0128）。job のデータと違うデータが読み込まれていれば、ほかの検査のあとに 409 `DATA_MISMATCH` で拒否し、job は paused のまま（P-0125）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
 | POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062）。親と違うデータが読み込まれていれば、子を作る前に 409 `DATA_MISMATCH`（P-0125） |
-| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る）。親と違うデータの扱いは `retune` と同じ（P-0125） |
+| POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る）。親と違うデータの扱いは `retune` と同じ（P-0125）。body は `{}` で、`n_trials` を含めば 422。子は親の `optuna.db` の写しを自分の directory に持ち、`tuning.re_tune` の計画の残りだけを unpause と同じ規則で続ける。親の study には書かない。続けられない study は、子を作る前に断る（`CHECKPOINT_MISSING` / `PICKLE_INCOMPATIBLE`、P-0136） |
 | GET | `/api/jobs/{job_id}/lineage` | ジョブ系譜のサブツリー（H-0062） |
 | DELETE | `/api/jobs/{job_id}` | ジョブを削除（query: `cascade=true` で子孫も削除） |
 
@@ -3091,14 +3095,14 @@ lizystudio_active_jobs 0.0
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
 | `PICKLE_PREFLIGHT_FAILED` | Tune 開始前の pickle 事前検証失敗（書き込み権限/picklable 検査）(H-0062) | 400 |
-| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134） | 400 |
+| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134）。`/resume` も子を作る前に同じ 2 つの理由で拒否し、`study_not_resumable` には、記録された round がない study と、最後の round の全試行が失敗した study を含む（P-0136） | 400 |
 | `REFIT_REQUIRED` | 旧い backend の版で作ったモデルで、その操作に必要なものが無い。再 Fit が必要（P-0116 D4）。`details.kind` は `shap_per_fold_state_missing`（SHAP の重要度と plot）または `export_param_names`（Tune した job の export-code、`details.names` に該当する名前） | 400 |
 | `PARENT_LOCKED` | 同一 parent への Re-tune/Resume が既に実行中 (H-0062) | 409 |
 | `PARENT_HAS_ACTIVE_CHILDREN` | DELETE 対象 parent に active children がある（cascade=true 必須）(H-0062) | 409 |
-| `CHECKPOINT_MISSING` | Re-tune/Resume 対象 job に model.pkl が存在しない (H-0062) | 400 |
+| `CHECKPOINT_MISSING` | Re-tune 対象 job に model.pkl が存在しない (H-0062)。Resume 対象 job に `optuna.db`（Re-tune の子にはない）か `model_meta.json`（1 試行も終えていない）が存在しない（P-0136） | 400 |
 | `JOB_NOT_FAILED` | Resume は failed tune job のみ対象 (H-0062) | 400 |
 | `JOB_NOT_RUNNING` | Cancel / Pause は running（または paused — Cancel のみ）job が対象 (P-0099 v3-20c/d) | 400 |
-| `JOB_NOT_PAUSEABLE` | Pause / Unpause は tune job のみ対象（fit job は paused にできない）(P-0099 v3-20d)。Re-tune / Resume の子 job も対象外（続ける study を持たない、P-0128） | 400 |
+| `JOB_NOT_PAUSEABLE` | Pause / Unpause は tune job のみ対象（fit job は paused にできない）(P-0099 v3-20d)。Re-tune / Resume の子 job も対象外（P-0128） | 400 |
 | `JOB_NOT_PAUSED` | Unpause は paused job のみ対象 (P-0099 v3-20d) | 400 |
 | `CANCEL_NOT_PERSISTED` | cancel の CANCEL file を書けなかった。cancel は受け付けていない（P-0119 INV-LC-4） | 500 |
 | `PAUSE_NOT_PERSISTED` | pause の PAUSE file を書けなかった。pause は受け付けていない（P-0119） | 500 |
@@ -3397,7 +3401,9 @@ LizyStudio/
 │   │   ├── data.py            # データ読み込み・カラム分析
 │   │   ├── jobs.py            # Job ライフサイクル + ディスク永続化
 │   │   ├── training.py        # Fit/Tune スレッドオーケストレーション
-│   │   ├── training_retune.py # Re-tune / Resume 実行 (H-0062)
+│   │   ├── training_retune.py # Re-tune 実行、Re-tune / Resume の起動 (H-0062)
+│   │   ├── training_resume.py # Resume 実行 (P-0136)
+│   │   ├── _tune_body.py      # Tune と Resume が共用する実行部分 (P-0136)
 │   │   ├── subprocess_runner.py # Fit/Tune サブプロセス実行 (H-0036)
 │   │   ├── _child_entry.py    # 子 process の入口と、server の終了の見張り (P-0126)
 │   │   ├── openmp_detect.py   # OpenMP ランタイム検出 (H-0036)

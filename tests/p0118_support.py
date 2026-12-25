@@ -156,6 +156,7 @@ def run_job(
     unpause: bool = False,
     parent: Job | None = None,
     n_trials: int = 2,
+    resume: bool = False,
 ) -> Job:
     """Run *job* the way the launchers do, under *budget* bytes.
 
@@ -170,8 +171,10 @@ def run_job(
             extra["resume_from_existing_study"] = True
         if parent is not None:
             extra.update(
-                mode="retune", parent_job_id=parent.job_id, retune_n_trials=n_trials
+                mode="resume" if resume else "retune", parent_job_id=parent.job_id
             )
+            if not resume:
+                extra["retune_n_trials"] = n_trials
         return run_job_in_subprocess(
             job=job,
             job_store=store,
@@ -192,6 +195,10 @@ def run_job(
         "sink": admitted_sink(store, job, broadcaster),
     }
     if parent is not None:
+        if resume:
+            from lizystudio.services.training_resume import run_resume
+
+            return run_resume(parent_job_id=parent.job_id, child_job=job, **common)
         return run_retune(
             parent_job=parent,
             child_job=job,
@@ -205,6 +212,18 @@ def run_job(
     return run_tune(
         job=job, config=job.config, resume_from_existing_study=unpause, **common
     )
+
+
+def fail_after_trials(patch: pytest.MonkeyPatch, count: int) -> None:
+    """Interrupt an open round just before the next trial is allocated."""
+    ask = optuna.Study.ask
+
+    def stop(self: optuna.Study, *args: Any, **kwargs: Any) -> Any:
+        if len(self.trials) == count:
+            raise RuntimeError("synthetic interruption before next trial")
+        return ask(self, *args, **kwargs)
+
+    patch.setattr(optuna.Study, "ask", stop)
 
 
 #: The text of an estimate's error (``None``: the spy's own), and what a refusal

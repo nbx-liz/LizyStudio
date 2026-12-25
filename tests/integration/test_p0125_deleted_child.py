@@ -16,7 +16,7 @@ import pytest
 
 from lizystudio.api import workspace as workspace_api
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
-from lizystudio.services import training_retune
+from lizystudio.services import training_resume, training_retune
 from lizystudio.services._job_sinks import ChildOutcomeSink
 from lizystudio.services.jobs import Job, JobStore
 from tests.lifecycle_seed import admit_running, admitted_sink
@@ -70,7 +70,8 @@ def test_a_deleted_child_gets_no_checkpoint_and_the_parent_relaunches(
     parent = env.parent(route)
     url = f"/api/jobs/{parent.job_id}/{route}"
     reached, release, ended = (threading.Event() for _ in range(3))
-    core = training_retune._run_job_core
+    module = training_resume if route == "resume" else training_retune
+    core = module._run_job_core
 
     def held(**kwargs: Any) -> Job:
         reached.set()
@@ -80,7 +81,7 @@ def test_a_deleted_child_gets_no_checkpoint_and_the_parent_relaunches(
         finally:
             ended.set()
 
-    env.patch.setattr(training_retune, "_run_job_core", held)
+    env.patch.setattr(module, "_run_job_core", held)
     env.patch.setattr(workspace_api, "_RESET_WAIT_TIMEOUT", 0.2)
     with env.app("thread") as client:
         load(client, env.data)

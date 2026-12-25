@@ -91,6 +91,8 @@ flowchart TB
     svcJobs[services/jobs.py<br/>JobStore]
     svcTrain[services/training.py]
     svcRetune[services/training_retune.py]
+    svcResume[services/training_resume.py]
+    svcTuneBody[services/_tune_body.py]
     svcSubp[services/subprocess_runner.py]
     svcData[services/data.py]
     svcInf[services/inference.py<br/>InferenceStore]
@@ -131,6 +133,9 @@ flowchart TB
 
   svcTrain --> svcJobs & svcWs & svcSubp & svcOMP & svcRetune & base & types & metrics
   svcRetune --> svcJobs & svcWs & svcTrain & svcOMP & base & types & metrics
+  svcTrain --> svcTuneBody
+  svcRetune --> svcResume --> svcTuneBody
+  svcResume --> svcJobs & svcData & base
   svcSubp --> svcJobs & svcData & registry & wsProg
   svcJobs --> base & types & metrics & security
   svcInf --> svcJobs & svcData & base & types & security

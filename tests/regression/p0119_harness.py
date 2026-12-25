@@ -113,8 +113,10 @@ class FakeTrainer:
             "preflight_checkpoint_dir",
             "verify_checkpoint_compatibility",
             "verify_study_continuable",
+            "verify_study_resumable",
         ):
             monkeypatch.setattr(backend, name, lambda *a, **k: None)
+        monkeypatch.setattr(backend, "copy_study_for_resume", self._copy_study)
         # P-0118: ``POST /fit`` estimates; the fake model needs no memory.
         monkeypatch.setattr(
             backend,
@@ -125,6 +127,13 @@ class FakeTrainer:
         monkeypatch.setattr(backend, "plot", self._plot)
         monkeypatch.setattr(backend, "tune", self.tune)
         monkeypatch.setattr(backend, "fit", self.fit)
+
+    @staticmethod
+    def _copy_study(source: Path, _name: str, target: Path, _to_name: str) -> None:
+        target.write_bytes(source.read_bytes())
+        target.with_name("model_meta.json").write_bytes(
+            source.with_name("model_meta.json").read_bytes()
+        )
 
     @staticmethod
     def _export(_model: Any, path: str) -> str:

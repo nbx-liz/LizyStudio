@@ -250,6 +250,10 @@ def _write_child_args(
         args_dict["retune_n_trials"] = retune_n_trials
         args_dict["retune_expand_boundary"] = retune_expand_boundary
         args_dict["retune_boundary_threshold"] = retune_boundary_threshold
+    elif mode == "resume":
+        if parent_job_id is None:
+            raise ValueError("resume mode requires parent_job_id")
+        args_dict["parent_job_id"] = parent_job_id
 
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -737,6 +741,19 @@ def _child_dispatch(
             progress_path,
             broadcaster_any,
             sink,
+        )
+        return
+    if mode == "resume":
+        from lizystudio.services.training_resume import run_resume
+
+        run_resume(
+            parent_job_id=args["parent_job_id"],
+            child_job=job,
+            job_store=job_store,
+            backend=adapter,
+            dataframe=dataframe,
+            broadcaster=broadcaster_any,
+            sink=sink,
         )
         return
     if job_type not in ("fit", "tune"):

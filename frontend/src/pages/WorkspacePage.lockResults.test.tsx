@@ -328,12 +328,40 @@ describe("Re-tune and Resume", () => {
         way.call,
       ]);
       expect(server.sent[0].body).toMatchObject({ split: { n_splits: 8 } });
+      if (way.call === "resume") expect(server.sent[1].body).toEqual({});
       expect(field).toBeDisabled();
       expect(unlockedOnce).toHaveBeenCalledTimes(0);
       expect(mockToast.info).toHaveBeenCalledTimes(0);
       expect(mockToast.error).toHaveBeenCalledTimes(0);
     },
   );
+
+  it("resumes a failed child without a trial-count input", async () => {
+    server.jobs.job_failed.parent_job_id = "job_tuned";
+    const user = userEvent.setup();
+    openPage("/?job_id=job_failed");
+    await waitFor(() => expect(resume()).toBeEnabled());
+    await user.click(resume());
+    expect(screen.getByRole("dialog").querySelector("input")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start Resume" }));
+    await screen.findByTestId("running-info-bar");
+    await settle();
+    expect(server.sent).toEqual([{ call: "resume", body: {} }]);
+  });
+
+  it("shows the Resume refusal from the server", async () => {
+    const message =
+      "The job keeps no study of its own. Start from the original job.";
+    server.resumeError = message;
+    const user = userEvent.setup();
+    openPage("/?job_id=job_failed");
+    await waitFor(() => expect(resume()).toBeEnabled());
+    await user.click(resume());
+    await user.click(screen.getByRole("button", { name: "Start Resume" }));
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledTimes(1));
+    expect(mockToast.error).toHaveBeenCalledWith(`Resume failed: ${message}`);
+    expect(server.sent).toEqual([{ call: "resume", body: {} }]);
+  });
 
   it.each(ways)(
     "$call confirmed after the lock began sends nothing",

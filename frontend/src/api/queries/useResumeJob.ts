@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ResumeRequestBody, resumeJob } from "@/api/jobs";
+import type { components } from "@/api/generated/schema";
+import { resumeJob } from "@/api/jobs";
 import { queryKeys } from "../queryKeys";
 
 export interface ResumeJobVariables {
   jobId: string;
-  body: ResumeRequestBody;
+  body: components["schemas"]["ResumeRequest"];
 }
 
 /**

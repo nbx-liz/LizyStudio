@@ -104,6 +104,7 @@ def test_launchers_capture_before_the_join(
     monkeypatch.setattr(training, "run_fit", run_thread)
     monkeypatch.setattr(training, "run_tune", run_thread)
     monkeypatch.setattr(training_retune, "run_retune", run_thread)
+    monkeypatch.setattr(training_retune, "run_resume", run_thread)
     module = training_retune if relaunch else training
     monkeypatch.setattr(module, "_join_previous_thread", replace)
     common = dict(
@@ -114,13 +115,12 @@ def test_launchers_capture_before_the_join(
         **extra,
     )
     if relaunch:
+        if route == "retune":
+            common.update(n_trials=1, expand_boundary=None, boundary_threshold=None)
         training_retune.start_retune_async(
             **common,
             parent_job=parent,
             child_job=child,
-            n_trials=1,
-            expand_boundary=None,
-            boundary_threshold=None,
             mode="retune" if route == "retune" else "resume",
         )
     else:

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from lizystudio.backends.types import DataRef, TuningSummary
 from lizystudio.services.jobs import JobStore
 from tests.lifecycle_seed import admitted_sink, seed_job
+from tests.p0136_support import seed_study_files
 
 pytestmark = pytest.mark.integration
 
@@ -104,7 +105,7 @@ def _make_failed_tune_job(
     if with_checkpoint:
         job_dir = job_store.jobs_dir / job.job_id
         job_dir.mkdir(parents=True, exist_ok=True)
-        (job_dir / "model.pkl").write_bytes(b"fake pickle payload")
+        seed_study_files(job_dir, job.job_id)
 
     return job.job_id
 
@@ -333,142 +334,6 @@ def test_resume_rejects_failed_job_without_checkpoint(
     assert res.json()["error"]["code"] == "CHECKPOINT_MISSING"
 
 
-# ---------------------------------------------------------------------------
-# n_trials auto-computation helper
-# ---------------------------------------------------------------------------
-
-
-def test_auto_remaining_trials_subtracts_completed(
-    client: TestClient, sample_data_ref: DataRef
-) -> None:
-    """_auto_remaining_trials computes N - completed, clamped at >= 1."""
-    from lizystudio.api.retune import _auto_remaining_trials
-
-    parent_id = _make_failed_tune_job(
-        client,
-        sample_data_ref,
-        completed_trials=40,
-        original_n_trials=100,
-    )
-    app = client.app  # type: ignore[union-attr]
-    job_store: JobStore = app.state.job_store
-    parent = job_store.get(parent_id)
-    assert parent is not None
-    assert _auto_remaining_trials(parent) == 60
-
-
-def test_auto_remaining_trials_clamped_when_overshoot(
-    client: TestClient, sample_data_ref: DataRef
-) -> None:
-    from lizystudio.api.retune import _auto_remaining_trials
-
-    parent_id = _make_failed_tune_job(
-        client,
-        sample_data_ref,
-        completed_trials=200,  # somehow more than the original request
-        original_n_trials=50,
-    )
-    app = client.app  # type: ignore[union-attr]
-    job_store: JobStore = app.state.job_store
-    parent = job_store.get(parent_id)
-    assert parent is not None
-    assert _auto_remaining_trials(parent) == 1
-
-
-def test_auto_remaining_trials_with_no_tune_result(
-    client: TestClient, sample_data_ref: DataRef
-) -> None:
-    """Trial-0 crash: tune failed before any trial committed.
-
-    When ``tune_result`` is None the subtraction must still return at
-    least 1 so the dialog shows a sensible default.
-    """
-    from lizystudio.api.retune import _auto_remaining_trials
-
-    app = client.app  # type: ignore[union-attr]
-    job_store: JobStore = app.state.job_store
-    job = job_store.create(
-        backend_name="lizyml",
-        config={
-            "task": "binary",
-            "target": "y",
-            "tuning": {"optuna": {"params": {"n_trials": 100}}},
-        },
-        data_ref=sample_data_ref,
-        job_type="tune",
-    )
-    job.status = "failed"
-    job.tune_result = None
-    seed_job(job_store, job)
-
-    parent = job_store.get(job.job_id)
-    assert parent is not None
-    assert _auto_remaining_trials(parent) == 100
-
-
-def test_auto_remaining_trials_multi_round_uses_n_rounds(
-    client: TestClient, sample_data_ref: DataRef
-) -> None:
-    """H-0062 CRITICAL-2: Phase A multi-round parents must compute
-    ``expected_total = n_rounds * n_trials`` so a crash mid-round-2 does
-    not produce the absurd "1 remaining" that the naive single-round
-    subtraction yields.
-
-    Scenario: n_rounds=3 x n_trials=50 = 150 expected trials, the tune
-    failed after 80 cumulative trials (round 2 partial). Remaining must
-    be 70, not 1.
-    """
-    from lizystudio.api.retune import _auto_remaining_trials
-
-    app = client.app  # type: ignore[union-attr]
-    job_store: JobStore = app.state.job_store
-    job = job_store.create(
-        backend_name="lizyml",
-        config={
-            "task": "binary",
-            "target": "y",
-            "tuning": {
-                "optuna": {"params": {"n_trials": 50}},
-                "re_tune": {"n_rounds": 3},
-            },
-        },
-        data_ref=sample_data_ref,
-        job_type="tune",
-    )
-    job.status = "failed"
-    job.tune_result = TuningSummary(
-        best_params={"lr": 0.1},
-        best_score=0.7,
-        trials=[{"number": i} for i in range(80)],
-        metric_name="auc",
-        direction="maximize",
-    )
-    seed_job(job_store, job)
-
-    parent = job_store.get(job.job_id)
-    assert parent is not None
-    assert _auto_remaining_trials(parent) == 70
-
-
-def test_auto_remaining_trials_legacy_single_round_unchanged(
-    client: TestClient, sample_data_ref: DataRef
-) -> None:
-    """Legacy parents without re_tune still behave as n_rounds=1."""
-    from lizystudio.api.retune import _auto_remaining_trials
-
-    parent_id = _make_failed_tune_job(
-        client,
-        sample_data_ref,
-        completed_trials=42,
-        original_n_trials=100,
-    )
-    app = client.app  # type: ignore[union-attr]
-    job_store: JobStore = app.state.job_store
-    parent = job_store.get(parent_id)
-    assert parent is not None
-    assert _auto_remaining_trials(parent) == 58
-
-
 def test_lineage_tree_marks_truncated_at_max_depth(
     client: TestClient, sample_data_ref: DataRef
 ) -> None:
@@ -585,7 +450,7 @@ def test_retune_response_shows_in_children_list(
     assert child_id in children
 
 
-def test_resume_success_auto_computes_remaining_trials(
+def test_resume_success_without_a_trial_count(
     client: TestClient, sample_data_ref: DataRef
 ) -> None:
     parent_id = _make_failed_tune_job(
@@ -597,20 +462,19 @@ def test_resume_success_auto_computes_remaining_trials(
     app = client.app  # type: ignore[union-attr]
     job_store: JobStore = app.state.job_store
 
-    # Omit n_trials in the body so the endpoint has to compute 100 - 40 = 60.
     res = client.post(f"/api/jobs/{parent_id}/resume", json={})
     assert res.status_code == 200
     child_id = res.json()["job_id"]
     assert job_store.get(child_id) is not None
 
 
-def test_resume_success_with_explicit_n_trials(
+def test_resume_refuses_explicit_n_trials(
     client: TestClient, sample_data_ref: DataRef
 ) -> None:
     parent_id = _make_failed_tune_job(client, sample_data_ref)
     res = client.post(f"/api/jobs/{parent_id}/resume", json={"n_trials": 15})
-    assert res.status_code == 200
-    assert res.json()["parent_job_id"] == parent_id
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 # ---------------------------------------------------------------------------
