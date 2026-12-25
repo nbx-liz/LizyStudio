@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Load Preset, Undo, Redo, Import and Apply to Fit now change the whole Workspace page (P-0131, #727). The Data panel kept its own target, task and columns, so the next save and the next Fit put them back: a regression preset loaded on a binary page trained a binary model.
 - Loading a preset keeps the excluded columns and column types you set. They were dropped from the saved configuration (P-0131).
 - The evaluation metrics of a loaded configuration stay as they are when its task can use them. A change of task used to select all metrics (P-0131).
-- The metrics of the Tune tab can be changed only once the suggested ones have loaded, or could not be loaded. A change made before that saved a list without them (P-0131).
+- When a configuration has no Tune metrics of its own, and the page does not have the suggested ones for its task yet, the metrics of the Tune tab cannot be changed until those have loaded or failed to load. A change made before that saved a list without them (P-0131).
 - Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
 - Opening a job at the moment it is deleted answers `404 JOB_NOT_FOUND`. It could answer `500` (P-0132).
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
