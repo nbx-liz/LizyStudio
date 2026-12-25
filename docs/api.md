@@ -96,6 +96,12 @@ explicitly) or `model.params.n_estimators` (default leaves). A Fit that cannot
 be estimated is refused the same way, with an empty `path` and the reason in
 `message`. `PUT /config` does not estimate.
 
+**A seed outside 0 to 4294967295 (P-0135).** With a budget set, `POST /fit`
+answers `422 VALIDATION_ERROR` with one entry whose `path` is the seed's setting
+(for example `training.seed`), and no job is created. With the budget `off`, and
+always on `POST /tune`, the job starts and fails with `BACKEND_INPUT_REJECTED`
+before any model is trained. `PUT /config` saves such a seed.
+
 A `422` on these four routes can also be the legacy envelope under
 `application/json`: a request body that cannot be parsed (FastAPI request
 validation). The OpenAPI schema lists both media types for those 422s.
@@ -260,7 +266,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `FILE_INVALID` | File read error | 400 |
 | `PATH_NOT_FOUND` | Path does not exist | 400 |
 | `BACKEND_ERROR` | ML backend library error | 500 |
-| `BACKEND_INPUT_REJECTED` | The backend refused the user's data, e.g. a column name an export-code project cannot hold or a category value or feature name a saved model cannot hold (P-0117 D2, #829). `details`: `backend_code` (lizyml's code), `reason`, `recovery_hint`, `context` (an allowlisted subset). Also the WebSocket `error.code` of a Fit or Tune job that fails this way | 400 |
+| `BACKEND_INPUT_REJECTED` | The backend refused the user's data, e.g. a column name an export-code project cannot hold or a category value or feature name a saved model cannot hold (P-0117 D2, #829), or, on a job, a seed outside 0 to 4294967295 (P-0135). `details`: `backend_code` (lizyml's code), `reason`, `recovery_hint`, `context` (an allowlisted subset). Also the WebSocket `error.code` of a Fit or Tune job that fails this way | 400 |
 | `TRAINING_MEMORY_REFUSED` | A training was stopped before it started: its estimated memory is over the budget, it cannot be estimated, or a Tune can reach a GPU, where the budget cannot be checked (P-0118). Only on a job: its `error` and the WebSocket `error.code`. `POST /fit` answers `422 VALIDATION_ERROR` instead. A Tune whose every trial was stopped fails with `TUNING_FAILED` | — |
 | `MODEL_ARTIFACT_INVALID` | The backend cannot read a stored model, in a shape lizyml names: an unknown `category_identity_version`, a corrupted `identity_columns`, a pickle whose checksum differs from the recorded one, a `format_version` it does not read (P-0117 D2), or an `analysis_context.pkl` that cannot be unpickled (`reason` `unreadable_analysis_context`, P-0121). Any other load failure (an I/O failure, a missing or unparsable file) keeps its earlier answer: 500 `BACKEND_ERROR` on the routes that go through `backend_error_from`, and 500 `EXPORT_ERROR` on `POST /api/jobs/{job_id}/export` (model or report). `details` as for `BACKEND_INPUT_REJECTED`; the message is fixed text and holds no local path | 409 |
 | `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); the output-path check runs before that catch and is not covered. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |

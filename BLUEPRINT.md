@@ -483,9 +483,9 @@ class DataRef:
 
 **H-0062 Phase B 追加ファイル:**
 - `model.pkl`: Tune 実行中に各 trial 完了毎に atomic rename で上書き保存される（クラッシュ耐性のための best-effort）。加えて `Model.tune()` が `self._study` をセットしてから `return` する前に、**確定版の最終 save を必ず 1 回実行する**。lizyml の `Model.tune()` は study を関数末尾でのみ内部フィールドに代入する契約のため、毎 trial save だけだと pickle に `_study=None` しか残らず、Re-tune / Resume で `load_checkpoint()` した Model が `lizyml: Cannot resume tuning: no previous tune() call` を発生させる（H-0062 Bugfix 2026-04-14）。再tune / resume 時はこの最終 save をソース・オブ・トゥルースとして `load_checkpoint()` でモデル状態（Optuna study 含む）を復元する。
-- `model_meta.json`: pickle schema version + saved_at + lizyml/lightgbm/optuna のバージョン記録。lizyml の major.minor が今の runtime と違うと、`PICKLE_INCOMPATIBLE` で load を拒否する（`pickle_compat.py`、`kind = "lizyml_version_mismatch"`）。たとえば lizyml 0.21 で作った Tune の retune は、lizyml 0.24 では拒否される（job の行は残る。P-0117 D1）。
+- `model_meta.json`: pickle schema version + saved_at + lizyml/lightgbm/optuna のバージョン記録。lizyml の major.minor が今の runtime と違うと、`PICKLE_INCOMPATIBLE` で load を拒否する（`pickle_compat.py`、`kind = "lizyml_version_mismatch"`）。たとえば lizyml 0.24 で作った Tune の retune と、0.24 で 1 試行でも終えてから一時停止した Tune の unpause は、lizyml 0.27 では拒否される（job の行は残る。P-0117 D1、P-0135）。
 
-**`model/` の保存形式（lizyml の `format_version`）:** `model/` は lizyml が書き、形式は lizyml が持つ。lizyml 0.21〜0.24 は `format_version` 5 で書き、lizyml 0.20 以前はそれを読めない（一方向）。0.21 以降は形式 1〜4 も読み、予測する。そのため、0.20 や 0.21 で作った job は 0.24 でも開け、推論・export-code・モデルの export ができる（`tests/fixtures/lizyml020/`、P-0117 D1）。ただし、0.21 以降でモデルを export すると形式 5 になり、0.20 以前では読めない。lizyml を上げる前に job の保存先をバックアップする。
+**`model/` の保存形式（lizyml の `format_version`）:** `model/` は lizyml が書き、形式は lizyml が持つ。lizyml 0.21〜0.27 は `format_version` 5 で書き、lizyml 0.20 以前はそれを読めない（一方向）。0.21 以降は形式 1〜4 も読み、予測する。そのため、0.20、0.21、0.24 で作った job は 0.27 でも開け、推論・export-code・モデルの export ができる（`tests/fixtures/lizyml020/`・`lizyml021/`・`lizyml024/`、P-0117 D1、P-0135）。ただし、0.21 以降でモデルを export すると形式 5 になり、0.20 以前では読めない。lizyml を上げる前に job の保存先をバックアップする。
 - `meta.json.parent_job_id`: Re-tune / Resume の child job では parent の job_id を参照する。非 child job では `null`。
 - **`CANCEL` / `PAUSE`（P-0119）:** cancel / pause の flag file。立てるのも消すのも親の primitive だけである（子は読むだけ）。force-release した終端の job の dir には `CANCEL` が残る場合がある（子が読むため消さない）。終端の job の flag は誰も読まない。
 - **subprocess の子が準備中に死んだとき（P-0119、#697 窓1）:** 子の stdout / stderr は親が開いた `execution.log` に追記される。子が `_child_main` の準備（引数の読み込みからデータの読み込みまで）で終われば、`execution.log` にはそれまでに子が書いたもの（空のこともある）だけが残り、`--- captured Python logger records ---` の節は無い。job の status と `error` は親の reconcile の commit が書く（CANCEL があれば `cancelled`、無ければ `failed`、error は `Subprocess exited with code N without persisting a terminal status`）。
@@ -2579,7 +2579,7 @@ Workspace の揮発状態を管理する。
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118） |
+| POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118）。予算があるとき、範囲外の seed の Fit も同じ 422 で拒否し、`path` はその seed の項目になる（P-0135） |
 | POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行 |
 
 レスポンス（共通）: `{ "job_id": "job_042" }`
@@ -3152,14 +3152,14 @@ lizystudio_active_jobs 0.0
 
 | 区分 | 条件（lizyml の code と `context`） | Studio の例外 | API | job |
 |---|---|---|---|---|
-| 入力の誤り | `SERIALIZATION_FAILED` で `surface == "export_code"`（列名）、`column` を持つ（保存できないカテゴリ値。`reason` が `empty_feature_name`・`line_break_in_feature_name`・`equals_sign_at_feature_names_edge` のものは、保存できない列名として列名の変更を案内する、#829）、または `type` と `reason`/`where` を持つ（値）。`DATA_SCHEMA_INVALID` で `column` を持つ | `BackendInputError` | 400 `BACKEND_INPUT_REJECTED` | error code `BACKEND_INPUT_REJECTED` |
-| 成果物の破損 | `DESERIALIZATION_FAILED` で、lizyml 0.24.0 の実際の raise 箇所の形に合うもの: `category_identity_version` を持つ（未知の identity version）、`identity_columns` を持つ（壊れた identity_columns）、`file`・`expected`・`actual` をすべて持つ（pickle の SHA-256 が記録と違う。`persistence/loader.py` `_verify_and_read_pkl`）、`format_version`・`supported` をすべて持つ（読めない format_version。`persistence/loader.py` `load`）、`reason == "unreadable_pickle"` かつ `file == "analysis_context.pkl"`（unpickle できない `analysis_context.pkl`、Studio の reason は `unreadable_analysis_context`。P-0121 (D)、#829） | `BackendArtifactError` | 409 `MODEL_ARTIFACT_INVALID` | error code `MODEL_ARTIFACT_INVALID` |
-| それ以外 | 上のどれにも合わないもの。未知の code、未知の `context` の形、`context` が `path` だけのもの（無いディレクトリ、無い・parse できない `metadata.json`）、無い・unpickle できない `fit_result.pkl` と `refit_model.pkl`、 `file` だけのもの（pickle を読む I/O の失敗）、`MODEL_NOT_FIT`、`CONFIG_INVALID` を含む | 元の例外のまま | 500 `BACKEND_ERROR`（`details.type` だけ） | 今までどおり |
+| 入力の誤り | `SERIALIZATION_FAILED` で `surface == "export_code"`（列名）、`column` を持つ（保存できないカテゴリ値。`reason` が `empty_feature_name`・`line_break_in_feature_name`・`equals_sign_at_feature_names_edge` のものは、保存できない列名として列名の変更を案内する、#829）、または `type` と `reason`/`where` を持つ（値）。`DATA_SCHEMA_INVALID` で `column` を持つ。`CONFIG_INVALID` で `reason == "seed_out_of_range"`（範囲外の seed。P-0135） | `BackendInputError` | 400 `BACKEND_INPUT_REJECTED` | error code `BACKEND_INPUT_REJECTED` |
+| 成果物の破損 | `DESERIALIZATION_FAILED` で、lizyml 0.27.0 の実際の raise 箇所の形に合うもの: `category_identity_version` を持つ（未知の identity version）、`identity_columns` を持つ（壊れた identity_columns）、`file`・`expected`・`actual` をすべて持つ（pickle の SHA-256 が記録と違う。`persistence/loader.py` `_verify_and_read_pkl`）、`format_version`・`supported` をすべて持つ（読めない format_version。`persistence/loader.py` `load`）、`reason == "unreadable_pickle"` かつ `file == "analysis_context.pkl"`（unpickle できない `analysis_context.pkl`、Studio の reason は `unreadable_analysis_context`。P-0121 (D)、#829） | `BackendArtifactError` | 409 `MODEL_ARTIFACT_INVALID` | error code `MODEL_ARTIFACT_INVALID` |
+| それ以外 | 上のどれにも合わないもの。未知の code、未知の `context` の形、`context` が `path` だけのもの（無いディレクトリ、無い・parse できない `metadata.json`）、無い・unpickle できない `fit_result.pkl` と `refit_model.pkl`、 `file` だけのもの（pickle を読む I/O の失敗）、`MODEL_NOT_FIT`、上の seed の行に合わない `CONFIG_INVALID` を含む | 元の例外のまま | 500 `BACKEND_ERROR`（`details.type` だけ） | 今までどおり |
 
 - 保存モデルを読む全経路は、`backend_error_from` か export の `except BackendRefusalError` で、この表の 409 を返す。export（model と report）の分類されない失敗は `BACKEND_ERROR` ではなく、固定の message の 500 `EXPORT_ERROR`（§6.1）になる。入力の誤りの 400 は、この保証の明示の例外で、利用者が読み込ませたデータの値を `error.details.context`（許可した key、200 文字まで）と `error.message`（lizyml の message、上限なし）で返す。
 - 入力の誤りの規則は、`context` に `path` があれば使わない（lizyml の message をそのまま渡すため）。
 - 入力の誤りの `reason` は、lizyml の `context["reason"]` が token（`[a-z][a-z0-9_]*`）ならそれを使い、そうでなければ行の既定の reason を使う。分類しなかったエラーも、adapter が code と reason を WARNING で log に残す。
-- 入力の誤りの `context` は、許可した key（列名、値、その型など）だけを渡す。値は利用者が読み込ませたデータそのものなので、同じ利用者に返してよい。文字列は 200 文字までにする。`path` と `exception` は渡さない。
+- 入力の誤りの `context` は、許可した key（列名、値、その型など。seed の行は項目名の `field` だけ）だけを渡す。値は利用者が読み込ませたデータそのものなので、同じ利用者に返してよい。文字列は 200 文字までにする。`path` と `exception` は渡さない。
 - 成果物の破損の `context` は、行ごとに安全と分かる値だけを渡す（区切りを含まない file 名、int の `format_version`・`supported`）。lizyml が保存値を `repr()` した文字列（identity の marker など。壊れた marker はパスを含みうる）は渡さない。reason は行の既定の reason に固定する。message は固定の文言で、lizyml の message（成果物の絶対パスを含みうる）を渡さない。
 - NaN と無限大の float は文字列にする。そのため、エラーの本文は常に正しい JSON になる。
 - 表を使うのは adapter の `fit`、`tune`、`export_model`、`export_code`、`load_model`、`predict` である。`create_model` などそれ以外の method が投げる拒否は、`BACKEND_ERROR` のまま。
