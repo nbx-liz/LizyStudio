@@ -55,7 +55,15 @@ def install_trial_spy(setattr_: Any) -> None:
             record(f"trial {current}")
             recorded = True
             if os.environ.get(STOP_TRIAL) == str(current):
-                stop()
+
+                def stop_after_iteration(_: Any) -> None:
+                    record(f"trial {current} iteration")
+                    stop()
+
+                kwargs["callbacks"] = [
+                    *(kwargs.get("callbacks") or []),
+                    stop_after_iteration,
+                ]
         return real_train(*args, **kwargs)
 
     def tune(self: Model, *args: Any, **kwargs: Any) -> Any:

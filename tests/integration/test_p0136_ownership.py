@@ -280,6 +280,60 @@ def test_revoked_child_during_copy_publishes_nothing(
         join_worker(client)
 
 
+@pytest.mark.parametrize("revoke", ["cancel", "reset"])
+def test_revoked_child_at_publication_keeps_both_or_neither(
+    env: RelaunchEnv, revoke: str
+) -> None:
+    parent = env.parent("resume", open_resume=True)
+    gate = Gate(timeout=15)
+    with env.app("thread") as client:
+        load(client, env.data)
+        store = store_of(client)
+        write_files = store.write_files_if_live
+
+        def held_write(job_id: str, token: Any, write: Any) -> bool:
+            result = write_files(job_id, token, write)
+            if result and (store.job_dir(job_id) / "model_meta.json").is_file():
+                gate.hold()
+            return result
+
+        with env.patch.context() as patch:
+            patch.setattr(store, "write_files_if_live", held_write)
+            started = resume(client, parent)
+            assert started.status_code == 200, started.text
+            child = started.json()["job_id"]
+            directory = store.job_dir(child)
+            workspace, _, _ = app_parts(client)
+            worker = workspace.previous_job_thread()
+            assert worker is not None
+            try:
+                with held_worker(gate):
+                    assert (directory / "model_meta.json").is_file()
+                    if revoke == "cancel":
+                        assert (
+                            client.post(f"/api/jobs/{child}/cancel").status_code == 200
+                        )
+                    else:
+                        with short_reset_wait(patch, 0.2):
+                            assert (
+                                client.post("/api/workspace/reset").status_code == 200
+                            )
+            finally:
+                worker.join(60)
+                assert not worker.is_alive()
+        assert client.get(f"/api/jobs/{child}").json()["status"] == "cancelled"
+        assert (directory / "model_meta.json").exists() == (
+            directory / "optuna.db"
+        ).exists()
+        assert not (directory / ".resume-copy").exists()
+        wait_parent_free(store, parent.job_id)
+        wait_slot_free(store)
+        if revoke == "reset":
+            load(client, env.data)
+        assert finish(client, resume(client, parent))["status"] == "completed"
+        join_worker(client)
+
+
 def test_snapshot_survives_parent_removal(env: RelaunchEnv) -> None:
     parent = env.parent("resume", open_resume=True)
     capture = hold_capture(env, after=True)

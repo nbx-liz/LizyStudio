@@ -45,14 +45,14 @@ def _install_study(
             staging / "optuna.db",
             _build_optuna_study_name(child_id),
         )
-        # The final database becomes visible only after its version record.
-        for filename in ("model_meta.json", "optuna.db"):
-            if not store.write_files_if_live(
-                child_id,
-                sink.token,
-                partial(os.replace, staging / filename, child_dir / filename),
-            ):
-                raise CancelledError
+
+        def publish() -> None:
+            os.replace(staging / "model_meta.json", child_dir / "model_meta.json")
+            os.replace(staging / "optuna.db", child_dir / "optuna.db")
+
+        # Keep the ordered publication together under the lifecycle lock.
+        if not store.write_files_if_live(child_id, sink.token, publish):
+            raise CancelledError
     finally:
         with suppress(FileNotFoundError):
             shutil.rmtree(staging)

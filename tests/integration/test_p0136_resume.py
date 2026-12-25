@@ -90,7 +90,7 @@ def test_resume_owns_and_finishes_the_planned_study(
     if isinstance(stop, int):
         assert prior_trials[-1].state == TrialState.RUNNING
         assert prior_trials[-1].params
-        assert records(record)[-1] == f"trial {stop}"
+        assert records(record)[-2:] == [f"trial {stop}", f"trial {stop} iteration"]
     path = store.job_dir(parent.job_id) / "optuna.db"
     before = path.read_bytes()
     record.unlink()
@@ -169,7 +169,9 @@ def test_failed_resume_child_can_resume_itself(
             join_worker(client)
         assert failed["status"] == "failed"
         assert records(record) == (
-            ["trial 3"] if mode == "thread" else ["trial 3", "trial 4"]
+            ["trial 3"]
+            if mode == "thread"
+            else ["trial 3", "trial 4", "trial 4 iteration"]
         )
         child = store_of(client).get(failed["job_id"])
         assert child is not None
