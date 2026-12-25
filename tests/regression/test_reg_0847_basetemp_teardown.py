@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[2]
 
 _USES_BOTH = """
@@ -36,15 +38,22 @@ def test_passes():
     pass
 """
 
-_LOCKS_THE_PARENT = """
+_REFUSES_REMOVAL = """
+import shutil
+
+
+def _refuse(path, *args, **kwargs):
+    raise PermissionError(13, "refused by the test", str(path))
+
+
 def test_passes(tmp_path_factory):
     tmp_path_factory.mktemp("shared")
-    tmp_path_factory.getbasetemp().parent.chmod(0o500)
+    shutil.rmtree = _refuse
 """
 
 
 def _run(
-    tmp_path: Path, source: str, *options: str
+    tmp_path: Path, source: str, *options: str, given: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """Run ``source`` as a one-file suite; return the child and its basetemp."""
     sample = tmp_path / "sample" / "test_sample.py"
@@ -63,7 +72,7 @@ def _run(
         "conftest",
     ]
     command += ["-c", str(_REPO / "pyproject.toml"), "--rootdir", str(_REPO)]
-    command += ["--basetemp", str(base), *options, str(sample)]
+    command += ["--basetemp", given or str(base), *options, str(sample)]
     path = os.pathsep.join([str(_REPO / "tests"), str(_REPO / "src")])
     env = {**os.environ, "PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"}
     child = subprocess.run(
@@ -92,6 +101,7 @@ def test_a_failing_run_keeps_only_the_failed_tests_directory(tmp_path: Path) -> 
     child, base = _run(tmp_path, _ONE_FAILS)
     assert child.returncode == 1, child.stdout + child.stderr
     assert _names(base) == {"evidence.txt"}
+    assert not [p.name for p in base.iterdir() if p.name.startswith("test_passes")]
 
 
 def test_the_retention_override_keeps_everything(tmp_path: Path) -> None:
@@ -110,11 +120,25 @@ def test_an_unused_basetemp_is_left_alone(tmp_path: Path) -> None:
     assert _names(base) == {"callers.txt"}
 
 
-def test_a_failed_removal_is_reported_and_does_not_fail_the_run(tmp_path: Path) -> None:
-    try:
-        child, base = _run(tmp_path, _LOCKS_THE_PARENT)
-    finally:
-        (tmp_path / "given").chmod(0o700)
+def test_only_the_directory_pytest_used_is_removed(tmp_path: Path) -> None:
+    """pytest reads ``link/../t`` as text; the kernel follows the link elsewhere."""
+    (tmp_path / "real" / "inner").mkdir(parents=True)
+    (tmp_path / "real" / "t").mkdir()
+    (tmp_path / "real" / "t" / "callers.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "inner")
+    child, _ = _run(tmp_path, _USES_BOTH, given=f"{tmp_path}/link/../t")
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert _names(tmp_path / "real" / "t") == {"callers.txt"}
+    assert not (tmp_path / "t").exists()
+
+
+@pytest.mark.parametrize(
+    "options", [(), ("-W", "error")], ids=["default", "warnings-as-errors"]
+)
+def test_a_failed_removal_is_reported_and_does_not_fail_the_run(
+    tmp_path: Path, options: tuple[str, ...]
+) -> None:
+    child, base = _run(tmp_path, _REFUSES_REMOVAL, *options)
     assert child.returncode == 0, child.stdout + child.stderr
     assert base.exists()
     assert "could not remove basetemp" in child.stdout + child.stderr

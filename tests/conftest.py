@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
-import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,19 +23,20 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     that never used it has not emptied it, and the directory is left alone.
     """
     config = session.config
-    given = config.option.basetemp
-    if not given or exitstatus != 0:
+    if not config.option.basetemp or exitstatus != 0:
         return
     if config.getini("tmp_path_retention_policy") != "failed":
         return
-    if config._tmp_path_factory._basetemp is None:  # type: ignore[attr-defined]
+    # The path pytest resolved and emptied: the option can name another directory.
+    base = config._tmp_path_factory._basetemp  # type: ignore[attr-defined]
+    if base is None:
         return
     try:
-        shutil.rmtree(given)
-    except FileNotFoundError:
-        return
+        shutil.rmtree(base)
     except OSError as exc:
-        warnings.warn(f"could not remove basetemp {given}: {exc}", stacklevel=1)
+        # Not a warning: ``-W error`` would turn a passing run into a failing one.
+        if base.exists():
+            print(f"could not remove basetemp {base}: {exc}", file=sys.stderr)
 
 
 @pytest.fixture(autouse=True)
