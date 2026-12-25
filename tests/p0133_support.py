@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from lizystudio.api import jobs as jobs_api
 from lizystudio.api import workspace as workspace_api
-from lizystudio.services import subprocess_runner, training, training_retune
+from lizystudio.services import training, training_retune
 from lizystudio.services.data import make_data_ref
 from lizystudio.services.jobs import Job
 from lizystudio.services.workspace import WorkspaceState
@@ -30,6 +31,7 @@ from tests.p0125_support import (
     store_of,
     write_data,
 )
+from tests.p0126_hold import CHILD_MODULES
 from tests.p0126_support import Children
 from tests.regression.p0119_harness import CHILD_WAIT, Call, Gate, Reaper, join_worker
 
@@ -41,6 +43,7 @@ NO_PATH = (
 RELAUNCHES = tuple(ROUTES)
 LAUNCHES = ("fit", "tune", *RELAUNCHES)
 RECORD = "P0133_FIT_FILE"
+PATH_RECORD = "P0133_PATH_FILE"
 
 
 def fingerprint(frame: pd.DataFrame) -> str:
@@ -70,6 +73,22 @@ def install_fit_recorder(setattr_: Any) -> None:
     setattr_(LifecycleMixin, "fit", fit_model)
 
 
+def install_path_recorder() -> None:
+    """Record the file passed to the real child's data loader."""
+    if not any(module in sys.orig_argv for module in CHILD_MODULES):
+        return
+    from lizystudio.services import data
+
+    load = data.load_dataframe
+
+    def record_path(path: str) -> pd.DataFrame:
+        with open(os.environ[PATH_RECORD], "a", encoding="utf-8") as out:
+            out.write(f"{path}\n")
+        return load(path)
+
+    data.load_dataframe = record_path
+
+
 class LaunchEnv(RelaunchEnv):
     def __init__(self, tmp_path: Path, patch: pytest.MonkeyPatch) -> None:
         super().__init__(tmp_path, patch)
@@ -78,7 +97,9 @@ class LaunchEnv(RelaunchEnv):
         self.b = write_data(tmp_path / "loaded-b.parquet", self.other)
         self.c = write_data(tmp_path / "loaded-c.parquet", self.frame)
         self.fits = tmp_path / "fits.txt"
+        self.path_records = tmp_path / "paths.txt"
         patch.setenv(RECORD, str(self.fits))
+        patch.setenv(PATH_RECORD, str(self.path_records))
         install_fit_recorder(patch.setattr)
 
         # Combine the real-child holds with the existing training spy.
@@ -89,21 +110,21 @@ class LaunchEnv(RelaunchEnv):
             out.write(spy_site.read_text())
             out.write(
                 "\nfrom tests.p0133_support import install_fit_recorder\n"
+                "from tests.p0133_support import install_path_recorder\n"
                 "install_fit_recorder(setattr)\n"
+                "install_path_recorder()\n"
             )
-        self.paths: list[str] = []
-        run = subprocess_runner.run_job_in_subprocess
 
-        def record_path(**kwargs: Any) -> Any:
-            self.paths.append(kwargs["data_path"])
-            return run(**kwargs)
-
-        patch.setattr(subprocess_runner, "run_job_in_subprocess", record_path)
+    @property
+    def paths(self) -> list[str]:
+        if not self.path_records.exists():
+            return []
+        return self.path_records.read_text().splitlines()
 
     @contextmanager
     def app(self, mode: Mode = "thread") -> Iterator[TestClient]:
         self.fits.unlink(missing_ok=True)
-        self.paths.clear()
+        self.path_records.unlink(missing_ok=True)
         with super().app(mode) as client:
             try:
                 yield client
@@ -124,6 +145,7 @@ class LaunchEnv(RelaunchEnv):
         assert found == fingerprint(self.frame)
         assert (int(pid) == os.getpid()) == (mode == "thread")
         assert self.paths == ([str(path)] if mode == "subprocess" else [])
+        assert len(self.children.all()) == (1 if mode == "subprocess" else 0)
 
 
 @pytest.fixture(name="env")

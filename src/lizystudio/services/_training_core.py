@@ -458,6 +458,9 @@ def start_worker(
         join(ws)
         error = precheck() if precheck is not None else None
         if error is not None:
+            # Publish the failed launch before abort releases the slot to
+            # a newer launch, with the same reset fence as a normal start.
+            ws.note_current_job(token.job_id, epoch=epoch)
             emit_effects(job_store, broadcaster, job_store.abort(token, error))
             return False
         if not job_store.start(token):

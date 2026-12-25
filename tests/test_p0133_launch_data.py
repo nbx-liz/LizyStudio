@@ -240,6 +240,15 @@ def test_retune_precheck_uses_launch_then_live_then_epoch(
     monkeypatch.setattr(training_retune, "run_retune", runner)
     monkeypatch.setattr(training_retune, "_run_retune_subprocess", runner)
     assert store.acquire_parent_lock(parent.job_id, child.job_id)
+    epoch = ws.current_epoch()
+    notes: list[tuple[str, int, str | None]] = []
+    note = ws.note_current_job
+
+    def record_note(job_id: str, *, epoch: int) -> bool:
+        notes.append((job_id, epoch, store.active_job_id))
+        return note(job_id, epoch=epoch)
+
+    monkeypatch.setattr(ws, "note_current_job", record_note)
     training_retune.start_retune_async(
         ws=ws,
         job_store=store,
@@ -264,3 +273,5 @@ def test_retune_precheck_uses_launch_then_live_then_epoch(
     assert ws.previous_job_thread() is None
     assert store.active_job_id is None
     assert store.get_locked_child(parent.job_id) is None
+    assert notes == [(child.job_id, epoch, child.job_id)]
+    assert ws.current_job_id == (child.job_id if ws.current_epoch() == epoch else None)

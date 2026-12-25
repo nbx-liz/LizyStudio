@@ -293,9 +293,7 @@ def start_retune_async(
         precheck=lambda: _retune_precheck(ws, data, use_subprocess, epoch),
     )
     if not started:
-        # Early-fail path (after the join, as before P-0119): the abort
-        # settled the child; point the workspace at it and free the parent.
-        ws.note_current_job(child_job.job_id, epoch=epoch)
+        # The early-fail path settled the child; free the parent.
         job_store.release_parent_lock(parent_job.job_id)
     return child_job.job_id
 

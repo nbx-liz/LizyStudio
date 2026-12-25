@@ -6854,3 +6854,4 @@ P-0125 の照合は、route と学習の直前という今の場所に残す。�
 
 - Codex critique: 3 round（`ls-p0133-critique-20261224T155934Z-8a5cb37a`）、どれも CHANGES_REQUESTED。最後の round の major 3 件への答えは、acceptance の 2 行と、答えが変わる場合の 1 つの明記で、本文に入れた。loop は上限で終わり、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-25 **Accepted**（owner、[#851 comment 8039814820](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039814820)）。承認された英語の本文は [comment 8039729805](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039729805)。
+- 実装での補足（PR #866 の review round 1）: データがなくて始まらない Re-tune / Resume は、`current_job_id` を slot を放したあとに書いていた。その間に始まった新しい Fit の id を、古い子の id で上書きできる。変更前の code でも起きる。`start_worker` が slot を放す前に書くようにした。単独の起動のあとの値、答え、子の状態は変わらない。

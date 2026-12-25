@@ -10,6 +10,7 @@ import pytest
 
 from tests.p0118_support import MODES, Mode
 from tests.p0125_support import finish, load, store_of
+from tests.p0126_support import needs_proc
 from tests.p0133_support import (
     LAUNCHES,
     RELAUNCHES,
@@ -24,9 +25,9 @@ from tests.p0133_support import (
     workspace_of,
 )
 from tests.p0133_support import launch_env as launch_env
-from tests.regression.p0119_harness import CHILD_WAIT, Call, Gate
+from tests.regression.p0119_harness import CHILD_WAIT, Call, Gate, join_worker
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_proc]
 
 
 @pytest.mark.parametrize("route", LAUNCHES)
@@ -83,7 +84,6 @@ def test_unpause_uses_the_loaded_path_when_the_stored_one_is_gone(
         actor = Call(lambda: launch(client, "unpause", parent))
         try:
             child = env.children.held_at("startup")
-            assert env.paths == [str(env.a)]
         finally:
             env.children.release("startup")
             response = actor.result(CHILD_WAIT)
@@ -113,11 +113,13 @@ def test_worker_still_checks_the_data_it_gets(
     with env.app(mode) as client:
         load(client, env.a)
         done = finish(client, launch(client, route, parent))
+        join_worker(client, CHILD_WAIT)
         assert done["status"] == "failed"
         assert done["error"].startswith("DATA_MISMATCH: "), done["error"]
         assert env.trainings == 0
         assert env.tunings == 0
         assert env.paths == ([str(env.b)] if mode == "subprocess" else [])
+        assert len(env.children.all()) == (1 if mode == "subprocess" else 0)
         assert_workspace_data(client, env.a, env.frame)
         if route != "unpause":
             child = assert_child_free(client, parent)

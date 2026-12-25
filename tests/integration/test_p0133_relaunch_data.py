@@ -7,6 +7,7 @@ import pytest
 from lizystudio.services.workspace import WorkspaceState
 from tests.p0118_support import MODES, Mode
 from tests.p0125_support import assert_mismatch, load
+from tests.p0126_support import needs_proc
 from tests.p0133_support import (
     RELAUNCHES,
     LaunchEnv,
@@ -19,7 +20,7 @@ from tests.p0133_support import (
 from tests.p0133_support import launch_env as launch_env
 from tests.regression.p0119_harness import CHILD_WAIT, Call, Gate
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, needs_proc]
 
 
 @pytest.mark.parametrize("route", RELAUNCHES)
