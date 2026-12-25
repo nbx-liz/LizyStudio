@@ -60,6 +60,7 @@ from lizystudio.security import (
     read_upload_checked,
     validate_path_within,
 )
+from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import (
     analyze_columns,
     compute_split_preview,
@@ -199,8 +200,8 @@ def workspace_reset(
     request can no longer be admitted) and cancel the active job; (2)
     wait for its slot, and force-release it if it does not drain, which
     ends the job ``cancelled``; (3) clear the workspace. The workspace is
-    cleared *after* the slot wait so the shutting-down runner still sees
-    live ``ws.dataframe`` / ``ws.model`` references.
+    cleared *after* the slot wait, once the current run has drained or its
+    admission has been revoked.
 
     P-0129: a launch can take the slot between (2) and (3), from the
     workspace that is about to be cleared; (1) and (2) then run again.
@@ -733,6 +734,7 @@ def workspace_fit(
             dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
+            data=LaunchData.from_view(view),
         ),
     )
     return {"job_id": job_id}
@@ -826,6 +828,7 @@ def workspace_tune(
             dataframe=dataframe,
             job=job,
             reset_gen=reset_gen,
+            data=LaunchData.from_view(view),
         ),
     )
     return {"job_id": job_id}

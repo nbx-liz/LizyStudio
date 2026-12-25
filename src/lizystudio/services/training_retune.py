@@ -31,6 +31,7 @@ from lizystudio.services._job_lifecycle_types import AdmissionRefused, RunToken
 from lizystudio.services._job_sinks import OutcomeSink, ParentCommitSink, emit_effects
 from lizystudio.services._job_warnings import current_collector
 from lizystudio.services._training_core import (
+    LaunchData,
     _fail_escaped_job,
     _join_previous_thread,
     _prepare_autofit_config,
@@ -164,6 +165,7 @@ def _run_retune_subprocess(
     boundary_threshold: float | None,
     epoch: int,
     token: RunToken,
+    data: LaunchData | None = None,
 ) -> Job:
     """Execute a Re-tune child job in a subprocess (H-0062).
 
@@ -186,14 +188,17 @@ def _run_retune_subprocess(
             "(ws.data_ref.path is empty)"
         ),
         epoch=epoch,
+        data=data,
     )
 
 
-def _retune_inline_error(ws: WorkspaceState, use_subprocess: bool) -> str | None:
-    """Why the retune cannot start with the workspace as it is, or ``None``."""
-    if ws.dataframe is None:
+def _retune_inline_error(
+    dataframe: Any, path: str | None, use_subprocess: bool
+) -> str | None:
+    """Why the retune cannot start with these inputs, or ``None``."""
+    if dataframe is None:
         return "No data loaded in workspace; cannot re-tune"
-    if use_subprocess and (ws.data_ref is None or not ws.data_ref.path):
+    if use_subprocess and not path:
         # Subprocess path reads the dataframe from disk in the child, so an
         # in-memory-only dataset cannot be re-tuned under OpenMP without
         # first being saved; the thread path would be ~8x slower.
@@ -201,6 +206,24 @@ def _retune_inline_error(ws: WorkspaceState, use_subprocess: bool) -> str | None
             "Re-tune requires a file-backed dataset when OpenMP is active; "
             "please re-upload or save the current data before retrying"
         )
+    return None
+
+
+def _retune_precheck(
+    ws: WorkspaceState, data: LaunchData, use_subprocess: bool, epoch: int
+) -> str | None:
+    """After the join, require data and refuse a reset since the view."""
+    error = _retune_inline_error(data.dataframe, data.path, use_subprocess)
+    if error is not None:
+        return error
+    ref = ws.data_ref
+    error = _retune_inline_error(
+        ws.dataframe, ref.path if ref is not None else None, use_subprocess
+    )
+    if error is not None:
+        return error
+    if data.epoch != epoch:
+        return "No data loaded in workspace; cannot re-tune"
     return None
 
 
@@ -216,6 +239,7 @@ def start_retune_async(
     boundary_threshold: float | None,
     mode: Literal["retune", "resume"],
     reset_gen: int,
+    data: LaunchData | None = None,
 ) -> str:
     """Admit the Re-tune / Resume child and spawn its worker (H-0062, P-0119).
 
@@ -235,6 +259,8 @@ def start_retune_async(
 
     # P-0114: the workspace reset generation, captured before the join.
     epoch = ws.current_epoch()
+    if data is None:
+        data = LaunchData.from_view(ws.launch_view())
     try:
         token = job_store.admit(
             child_job.job_id, expect="pending", reset_gen=reset_gen, slot_rule="claim"
@@ -254,6 +280,7 @@ def start_retune_async(
         epoch=epoch,
         token=token,
         use_subprocess=use_subprocess,
+        data=data,
     )
     started = start_worker(
         ws=ws,
@@ -263,7 +290,7 @@ def start_retune_async(
         run=run,
         epoch=epoch,
         join=lambda w: _join_previous_thread(w),
-        precheck=lambda: _retune_inline_error(ws, use_subprocess),
+        precheck=lambda: _retune_precheck(ws, data, use_subprocess, epoch),
     )
     if not started:
         # Early-fail path (after the join, as before P-0119): the abort
@@ -285,6 +312,7 @@ def _retune_worker(
     epoch: int,
     token: RunToken,
     use_subprocess: bool,
+    data: LaunchData,
 ) -> Callable[[], None]:
     """The retune worker thread body."""
     n_trials, expand_boundary, boundary_threshold = params
@@ -305,9 +333,9 @@ def _retune_worker(
         ws.note_current_job(child_job.job_id, epoch=epoch)
         try:
             if use_subprocess:
-                _run_retune_subprocess(**retune, epoch=epoch, token=token)
+                _run_retune_subprocess(**retune, epoch=epoch, token=token, data=data)
             else:
-                _retune_in_thread(retune, epoch=epoch, token=token)
+                _retune_in_thread(retune, epoch=epoch, token=token, data=data)
         except Exception as exc:  # noqa: BLE001
             _settle_retune_crash(retune, exc, mode=mode, epoch=epoch, token=token)
         finally:
@@ -323,7 +351,9 @@ def _retune_worker(
     return _run
 
 
-def _retune_in_thread(retune: dict[str, Any], *, epoch: int, token: RunToken) -> None:
+def _retune_in_thread(
+    retune: dict[str, Any], *, epoch: int, token: RunToken, data: LaunchData
+) -> None:
     """Thread mode: run the retune in this worker and record its outcome."""
     ws = retune["ws"]
     job_store = retune["job_store"]
@@ -333,7 +363,7 @@ def _retune_in_thread(retune: dict[str, Any], *, epoch: int, token: RunToken) ->
         child_job=retune["child_job"],
         job_store=job_store,
         backend=ws.backend,
-        dataframe=ws.dataframe,
+        dataframe=data.dataframe,
         n_trials=retune["n_trials"],
         expand_boundary=retune["expand_boundary"],
         boundary_threshold=retune["boundary_threshold"],
