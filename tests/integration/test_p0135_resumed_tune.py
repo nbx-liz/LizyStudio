@@ -13,15 +13,20 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("seed", [None, 4294967295], ids=["default", "upper"])
 def test_unpause_keeps_the_trials_and_samples_new_parameters(
-    mode: Mode, tune: Tune
+    mode: Mode, seed: int | None, tune: Tune
 ) -> None:
     space = {
         "learning_rate": {"type": "float", "low": 0.01, "high": 0.2, "log": True},
         "max_depth": {"type": "int", "low": 3, "high": 8},
         "feature_fraction": {"type": "float", "low": 0.5, "high": 1.0},
     }
-    tune.start(tune_config(n_trials=8, space=space))
+    config = tune_config(n_trials=8, space=space)
+    if seed is not None:
+        config["training"]["seed"] = seed
+        config["split"]["random_state"] = seed
+    tune.start(config)
     paused = tune.run(mode, pause_in=3, budget=None)
     assert paused.status == "paused", paused.error
     before = _kept(tune.trials)

@@ -15,9 +15,10 @@ from typing import Any
 
 import optuna
 import pandas as pd
+import plotly.io as pio
 import pytest
 from fastapi.testclient import TestClient
-from lizyml import Model
+from lizyml import Model, PredictionResult
 
 from lizystudio.server import create_app
 from lizystudio.services.jobs import JobStore
@@ -104,25 +105,47 @@ def test_metrics_and_every_plot_of_024_jobs_keep_working(
     for plot_type in EXPECTED_PLOTS[job_id]:
         res = legacy_client.get(f"/api/jobs/{job_id}/plot/{plot_type}")
         assert res.status_code == 200, f"{plot_type}: {res.text}"
+        figure = pio.from_json(res.json()["plotly_json"])
+        assert len(figure.data) > 0, plot_type
 
 
 @pytest.mark.parametrize("job_id", COMPLETED_JOBS)
 def test_inference_and_exports_of_024_jobs_keep_working(
-    legacy_client: TestClient, tmp_path: Path, job_id: str
+    legacy_client: TestClient,
+    tmp_path: Path,
+    job_id: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data = tmp_path / "infer.csv"
     shutil.copyfile(LEGACY_DATA, data)
     frame = pd.read_csv(data)
 
-    inference = legacy_client.post(
-        "/api/inference/run",
-        json={
-            "job_id": job_id,
-            "data": {"source_type": "path", "path": str(data)},
-            "return_shap": True,
-        },
-    )
+    results: list[PredictionResult] = []
+    real_predict = Model.predict
+
+    def predict(
+        self: Model, X: pd.DataFrame, *, return_shap: bool = False
+    ) -> PredictionResult:
+        result = real_predict(self, X, return_shap=return_shap)
+        results.append(result)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Model, "predict", predict)
+        inference = legacy_client.post(
+            "/api/inference/run",
+            json={
+                "job_id": job_id,
+                "data": {"source_type": "path", "path": str(data)},
+                "return_shap": True,
+            },
+        )
     assert inference.status_code == 200, inference.text
+    (result,) = results
+    assert result.shap_values is not None
+    assert result.shap_values.ndim == 2
+    assert result.shap_values.shape[0] == len(frame)
+    assert result.shap_values.shape[1] > 0
 
     code = legacy_client.get(f"/api/jobs/{job_id}/export-code")
     assert code.status_code == 200, code.text
