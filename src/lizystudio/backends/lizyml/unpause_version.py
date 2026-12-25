@@ -29,6 +29,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
+
 from lizystudio.backends.exceptions import CheckpointIncompatibleError
 
 from .pickle_compat import MODEL_META, collect_pickle_versions, major_minor
@@ -120,6 +122,16 @@ def verify_sidecar_minor(path: Path, *, state: str) -> None:
     current = collect_pickle_versions()["lizyml_version"]
     saved_mm = major_minor(saved) if isinstance(saved, str) else None
     current_mm = major_minor(current)
+    if state == "failed" and isinstance(saved, str):
+        # Resume requires a parseable version, including legitimate build suffixes.
+        try:
+            parsed = Version(saved)
+        except InvalidVersion:
+            saved_mm = None
+        else:
+            saved_mm = (
+                (parsed.major, parsed.minor) if len(parsed.release) >= 2 else None
+            )
     if saved_mm is not None and current_mm is not None and saved_mm == current_mm:
         return
     raise _refusal(

@@ -69,6 +69,8 @@ def count_admission(store: JobStore, patch: pytest.MonkeyPatch) -> Counter[str]:
         ("config", 422, "VALIDATION_ERROR", None, None),
         ("corrupt_meta", 400, "PICKLE_INCOMPATIBLE", "corrupt_meta", None),
         ("version", 400, "PICKLE_INCOMPATIBLE", "lizyml_version_mismatch", "0.24"),
+        ("0x.27y", 400, "PICKLE_INCOMPATIBLE", "lizyml_version_mismatch", "0x.27y"),
+        ("0.27y.0", 400, "PICKLE_INCOMPATIBLE", "lizyml_version_mismatch", "0.27y.0"),
         ("legacy", 400, "PICKLE_INCOMPATIBLE", "study_not_resumable", "legacy"),
         ("unreadable", 400, "PICKLE_INCOMPATIBLE", "study_not_resumable", "unreadable"),
         (
@@ -234,9 +236,11 @@ def alter_parent(
         seed_job(store, parent)
     elif case == "corrupt_meta":
         meta.write_text("{")
-    elif case in ("version", "previous_version"):
+    elif case in ("version", "previous_version", "0x.27y", "0.27y.0"):
         record = json.loads(meta.read_text())
-        record["lizyml_version"] = "0.24.0"
+        record["lizyml_version"] = (
+            "0.24.0" if case in ("version", "previous_version") else case
+        )
         meta.write_text(json.dumps(record))
     elif case == "legacy":
         with closing(sqlite3.connect(db)) as conn, conn:

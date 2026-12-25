@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -14,10 +16,17 @@ from lizyml.tuning import read_study_lineage
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
 from lizystudio.services.training import _prepare_tune_config
-from tests.p0118_support import study_of, study_url
-from tests.p0125_support import RelaunchEnv, finish, load, store_of
+from tests.integration.test_p0136_refusals import count_admission
+from tests.p0118_support import study_of, study_url, wait_parent_free, wait_slot_free
+from tests.p0125_support import RelaunchEnv, files_of, finish, load, store_of
 from tests.p0133_support import held_call
-from tests.regression.p0119_harness import Call, Gate, join_worker
+from tests.regression.p0119_harness import (
+    Call,
+    Gate,
+    app_parts,
+    join_worker,
+    short_reset_wait,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -121,6 +130,154 @@ def test_missing_database_is_never_recreated(env: RelaunchEnv, when: str) -> Non
         finally:
             gate.release.set()
             join_worker(client)
+
+
+@pytest.mark.parametrize("remove", ["parent", "sidecar"])
+def test_missing_sidecar_respects_database_precedence(
+    env: RelaunchEnv, remove: str
+) -> None:
+    parent = env.parent("resume", open_resume=True)
+    gate = Gate(timeout=10)
+    with env.app() as client:
+        load(client, env.data)
+        store = store_of(client)
+        directory = store.job_dir(parent.job_id)
+        meta = directory / "model_meta.json"
+        before = files_of(directory)
+        read = Path.read_bytes
+
+        def held_read(path: Path) -> bytes:
+            if path == meta:
+                gate.hold()
+            return read(path)
+
+        env.patch.setattr(Path, "read_bytes", held_read)
+        counts = count_admission(store, env.patch)
+
+        def disappear() -> None:
+            if remove == "parent":
+                deleted = client.delete(f"/api/jobs/{parent.job_id}")
+                assert deleted.status_code == 200, deleted.text
+                assert not directory.exists()
+            else:
+                meta.unlink()
+
+        response = held_call(gate, lambda: resume(client, parent), disappear)
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "CHECKPOINT_MISSING"
+        if remove == "parent":
+            assert response.json()["error"]["message"] == (
+                f"Job {parent.job_id} keeps no study of its own (optuna.db is missing),"
+                " as happens with a Re-tune child. Start from the original job."
+            )
+            assert not directory.exists()
+            assert store.list() == []
+        else:
+            assert response.json()["error"]["message"] == (
+                f"Job {parent.job_id} has no model_meta.json, which means no trial "
+                "finished. Start a new Tune."
+            )
+            del before["model_meta.json"]
+            assert files_of(directory) == before
+        assert counts == Counter()
+        assert store.get_child_job_ids(parent.job_id) == []
+        assert store.get_locked_child(parent.job_id) is None
+        assert store.active_job_id is None
+
+
+def test_cascade_delete_after_install_does_not_recreate_study(env: RelaunchEnv) -> None:
+    parent = env.parent("resume", open_resume=True)
+    gate = Gate(timeout=10)
+    rmtree = shutil.rmtree
+
+    def hold_cleanup(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).name == ".resume-copy":
+            gate.hold()
+        rmtree(path, *args, **kwargs)
+
+    env.patch.setattr(shutil, "rmtree", hold_cleanup)
+    with env.app("thread") as client:
+        load(client, env.data)
+        store = store_of(client)
+        started = resume(client, parent)
+        assert started.status_code == 200, started.text
+        child = started.json()["job_id"]
+        directory = store.job_dir(child)
+        try:
+            with held_worker(gate):
+                assert (directory / "optuna.db").is_file()
+                deleted = client.delete(f"/api/jobs/{parent.job_id}?cascade=true")
+                assert deleted.status_code == 200, deleted.text
+                assert set(deleted.json()["removed_job_ids"]) == {parent.job_id, child}
+                assert not store.job_dir(parent.job_id).exists()
+                assert not directory.exists()
+        finally:
+            join_worker(client)
+        if directory.exists():
+            assert {path.name for path in directory.iterdir()} <= {"execution.log"}
+        assert store.get(child) is None
+
+
+@pytest.mark.parametrize("revoke", ["cancel", "reset", "reset_delete"])
+def test_revoked_child_during_copy_publishes_nothing(
+    env: RelaunchEnv, revoke: str
+) -> None:
+    parent = env.parent("resume", open_resume=True)
+    gate = Gate(timeout=15)
+    copy = optuna.copy_study
+
+    def held_copy(**kwargs: Any) -> None:
+        copy(**kwargs)
+        gate.hold()
+
+    with env.app("thread") as client:
+        load(client, env.data)
+        store = store_of(client)
+        with env.patch.context() as patch:
+            patch.setattr(optuna, "copy_study", held_copy)
+            started = resume(client, parent)
+            assert started.status_code == 200, started.text
+            child = started.json()["job_id"]
+            directory = store.job_dir(child)
+            workspace, _, _ = app_parts(client)
+            worker = workspace.previous_job_thread()
+            assert worker is not None
+            try:
+                with held_worker(gate):
+                    assert (directory / ".resume-copy" / "optuna.db").is_file()
+                    assert not (directory / "optuna.db").exists()
+                    if revoke == "cancel":
+                        assert (
+                            client.post(f"/api/jobs/{child}/cancel").status_code == 200
+                        )
+                    else:
+                        with short_reset_wait(patch, 0.2):
+                            assert (
+                                client.post("/api/workspace/reset").status_code == 200
+                            )
+                        if revoke == "reset_delete":
+                            assert (
+                                client.delete(f"/api/jobs/{child}").status_code == 200
+                            )
+                            assert not directory.exists()
+            finally:
+                # Reset clears the workspace's reference to this worker.
+                worker.join(60)
+                assert not worker.is_alive()
+        for name in ("optuna.db", "model_meta.json", ".resume-copy"):
+            assert not (directory / name).exists(), name
+        if revoke == "reset_delete":
+            if directory.exists():
+                assert {path.name for path in directory.iterdir()} <= {"execution.log"}
+            assert store.get(child) is None
+        else:
+            assert client.get(f"/api/jobs/{child}").json()["status"] == "cancelled"
+        wait_parent_free(store, parent.job_id)
+        wait_slot_free(store)
+        if revoke != "cancel":
+            load(client, env.data)
+        assert finish(client, resume(client, parent))["status"] == "completed"
+        join_worker(client)
 
 
 def test_snapshot_survives_parent_removal(env: RelaunchEnv) -> None:

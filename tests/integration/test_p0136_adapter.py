@@ -1,5 +1,6 @@
 """Resume's adapter boundary works with read-only URI paths and locked files."""
 
+import json
 import shutil
 import sqlite3
 from contextlib import closing
@@ -50,4 +51,16 @@ def test_exclusively_locked_study_refuses_without_writes(tmp_path: Path) -> None
         assert error.value.kind == "study_not_resumable"
         assert "Start a new Tune" in str(error.value)
         assert "locked" not in str(error.value).lower()
+    assert files_of(tmp_path) == before
+
+
+@pytest.mark.parametrize("suffix", ["+local", ".dev3+local", "a1", "rc1"])
+def test_build_suffix_keeps_the_same_minor(tmp_path: Path, suffix: str) -> None:
+    seed_study_files(tmp_path, "parent")
+    meta = tmp_path / "model_meta.json"
+    record = json.loads(meta.read_text())
+    record["lizyml_version"] += suffix
+    meta.write_text(json.dumps(record))
+    before = files_of(tmp_path)
+    LizyMLAdapter().verify_study_resumable(tmp_path / "optuna.db", "studio-tune-parent")
     assert files_of(tmp_path) == before

@@ -53,6 +53,8 @@ def _capture(storage_path: Path) -> Iterator[Path]:
         try:
             data = sidecar.read_bytes()
         except FileNotFoundError as exc:
+            if not storage_path.exists():
+                raise ResumeSourceMissingError("optuna.db") from exc
             raise ResumeSourceMissingError("model_meta.json") from exc
         except OSError as exc:
             logger.warning("Resume cannot read the sidecar: %s", exc, exc_info=True)

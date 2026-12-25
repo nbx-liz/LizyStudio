@@ -22,6 +22,7 @@ from tests.p0136_support import (
     STOP_BETWEEN,
     STOP_FIT,
     STOP_TRIAL,
+    STOP_TRIAL_START,
     enable_trial_spy,
     records,
 )
@@ -88,6 +89,8 @@ def test_resume_owns_and_finishes_the_planned_study(
     )
     if isinstance(stop, int):
         assert prior_trials[-1].state == TrialState.RUNNING
+        assert prior_trials[-1].params
+        assert records(record)[-1] == f"trial {stop}"
     path = store.job_dir(parent.job_id) / "optuna.db"
     before = path.read_bytes()
     record.unlink()
@@ -110,6 +113,11 @@ def test_resume_owns_and_finishes_the_planned_study(
             (i, n, n) for i, n in enumerate(budgets, 1)
         ]
         assert len(copied.trials) == sum(budgets)
+        if isinstance(stop, int):
+            interrupted = copied.trials[stop]
+            assert interrupted.number == prior_trials[-1].number
+            assert interrupted.params == prior_trials[-1].params
+            assert interrupted.state == TrialState.FAIL
         assert records(record) == [*(f"trial {i}" for i in missing), "fit"]
         for earlier, later in zip(prior_trials, copied.trials, strict=False):
             assert (earlier.number, earlier.params, earlier.values) == (
@@ -152,7 +160,7 @@ def test_failed_resume_child_can_resume_itself(
     with env.app(mode) as client:
         load(client, env.data)
         with monkeypatch.context() as patch:
-            patch.setenv(STOP_TRIAL, "4")
+            patch.setenv(STOP_TRIAL_START if mode == "thread" else STOP_TRIAL, "4")
             if mode == "subprocess":
                 patch.setenv(KILL, "1")
             failed = finish(
@@ -160,7 +168,9 @@ def test_failed_resume_child_can_resume_itself(
             )
             join_worker(client)
         assert failed["status"] == "failed"
-        assert records(record) == ["trial 3"]
+        assert records(record) == (
+            ["trial 3"] if mode == "thread" else ["trial 3", "trial 4"]
+        )
         child = store_of(client).get(failed["job_id"])
         assert child is not None
         lineage = read_study_lineage(

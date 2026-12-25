@@ -70,6 +70,14 @@ def run_resume(
 ) -> Job:
     """Copy a checked capture and continue the inherited Tune plan."""
 
+    def pickle_preflight(adapter: BackendAdapter, directory: Path) -> None:
+        if not job_store.write_files_if_live(
+            child_job.job_id,
+            sink.token,
+            partial(_run_pickle_preflight, adapter, directory),
+        ):
+            raise CancelledError
+
     def execute(cb: ProgressCallback) -> tuple[FitSummary, TuningSummary | None, str]:
         require_job_data(dataframe, child_job.data_ref, training=True)
         if job_store.get(parent_job_id) is None:
@@ -95,7 +103,7 @@ def run_resume(
             study_name=_build_optuna_study_name(child_job.job_id),
             cb=cb,
             resume_from_existing_study=True,
-            pickle_preflight=_run_pickle_preflight,
+            pickle_preflight=pickle_preflight,
         )
 
     return _run_job_core(

@@ -231,14 +231,15 @@ class BackendCore(Protocol):
     def verify_checkpoint_compatibility(self, job_dir: Any) -> None: ...  # H-0068
         # pickle / sidecar 互換性を確認できないときは backends.exceptions.CheckpointIncompatibleError を raise
     def verify_study_continuable(self, storage: str, study_name: str) -> None: ...  # P-0116 D4, P-0117 D3
-    def verify_study_resumable(self, storage_path: Path, study_name: str) -> None: ...  # P-0136
-    def copy_study_for_resume(
-        self, storage_path: Path, study_name: str, to_path: Path, to_name: str
-    ) -> None: ...  # P-0136
         # unpause の起動前に、tune(resume=True) が拒否する study を CheckpointIncompatibleError で拒否する
         # lizyml adapter は、SQLite の study の隣の checkpoint sidecar（model_meta.json の lizyml_version）が
         # 今の lizyml と major.minor で違う study も拒否する（P-0117 D3 (A-2)）
         # 保存先にその job の study がなく（lineage が absent）sidecar もなければ、試行が 1 つもないので受け付ける（P-0134）
+    def verify_study_resumable(self, storage_path: Path, study_name: str) -> None: ...  # P-0136
+    def copy_study_for_resume(
+        self, storage_path: Path, study_name: str, to_path: Path, to_name: str
+    ) -> None: ...  # P-0136
+        # Resume の起動前と子の worker で、続けられない study を拒否する（要求の順と条件は P-0136 の 4）。親の directory には書かない
     def preflight_checkpoint_dir(self, job_dir: Any) -> None: ...  # H-0062
         # tune 開始前に書き込み権限と picklable 性を検証。問題があれば PICKLE_PREFLIGHT_FAILED を raise
 

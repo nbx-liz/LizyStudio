@@ -17,6 +17,7 @@ from tests.p0125_support import RelaunchEnv
 
 RECORD = "P0136_RECORD"
 STOP_TRIAL = "P0136_STOP_TRIAL"
+STOP_TRIAL_START = "P0136_STOP_TRIAL_START"
 STOP_BETWEEN = "P0136_STOP_BETWEEN"
 STOP_FIT = "P0136_STOP_FIT"
 KILL = "P0136_KILL"
@@ -44,7 +45,7 @@ def install_trial_spy(setattr_: Any) -> None:
         nonlocal current, recorded
         trial = real_ask(self, *args, **kwargs)
         current, recorded = trial.number, False
-        if os.environ.get(STOP_TRIAL) == str(current):
+        if os.environ.get(STOP_TRIAL_START) == str(current):
             stop()
         return trial
 
@@ -53,6 +54,8 @@ def install_trial_spy(setattr_: Any) -> None:
         if current is not None and not recorded:
             record(f"trial {current}")
             recorded = True
+            if os.environ.get(STOP_TRIAL) == str(current):
+                stop()
         return real_train(*args, **kwargs)
 
     def tune(self: Model, *args: Any, **kwargs: Any) -> Any:
