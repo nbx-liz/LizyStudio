@@ -70,7 +70,7 @@ A workspace-consistency release: while a job holds the workspace, its configurat
 ### Internal
 
 - The pickle compatibility matrix of the Nightly run fails when a past lizyml version was not verified, and names it. Such a version dropped out, and the run still reported success (#836).
-- A passing test run removes the directory it was given with `--basetemp`, if it used it. `-o tmp_path_retention_policy=all` keeps it, and a removal that fails is reported without failing the run (#847).
+- A passing test run removes the directory it was given with `--basetemp`, if it used it and the retention policy is `failed`, now the default for such a run. Another `-o tmp_path_retention_policy` keeps the directory, and a removal that fails is reported without failing the run (#847).
 - The browser test of the stored configuration view counts the config writes from before the page opens, so a write in flight no longer makes its setup time out (#845).
 
 ## [0.11.0] - 2026-12-23
