@@ -6342,7 +6342,7 @@ worker が動いている間、`current_job_id` はその job を指し、`?job_
 
 - Codex critique: 2 round（`ls-p0127-critique-20261223T042615Z-6db3554a`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#617 comment 7980032039](https://github.com/nbx-liz/LizyStudio/issues/617#issuecomment-7980032039)）。
-- **Implementation（2026-12-23）:** `start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。
+- **Implementation（2026-12-23）:** PR #844（`d1d7b22`、2026-12-23 merge、0.12.0 で release）で実装した。`start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。
 
 ### P-0128: Tune の一時停止を、実行中の round の次の試行の終わりで効かせる（Change Gate: 状態遷移、Issue #719）
 
@@ -6445,6 +6445,7 @@ test は実 lizyml で走らせる。一時停止の要求は、狙った試行�
 
 - Codex critique: 2 round（`ls-p0128-critique-20261223T104730Z-d6d5f1d2`）、どちらも CHANGES_REQUESTED。重い指摘は 2 round とも Acceptance Criteria と test についてで、設計の誤りの指摘はない。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#719 comment 7990091522](https://github.com/nbx-liz/LizyStudio/issues/719#issuecomment-7990091522)）。あわせて起票した Issue: 重複した試行 = nbx-liz/LizyML#482、子 job の一時停止 = #848、最初の試行の前の 2 回の一時停止 = #849。
+- **Implementation（2026-12-23）:** PR #850（`b40bdd7`、2026-12-23 merge、0.12.0 で release）で実装した。
 
 ### P-0129: 学習中の Workspace の lock を、開き直した画面と残りの書き込み口にも効かせる（Change Gate: API の拒否と応答・共有状態の不変条件、Issue #843）
 
@@ -6572,6 +6573,7 @@ P-0089 は「job が動いている間、workspace の config は変わらず、
 
 - Codex critique: 2 round（`ls-p0129-critique-20261223T123527Z-63068aad`）、どちらも CHANGES_REQUESTED。relational の Loop 判定（`ls-p0129-critique-r3-20261223T131138Z-e729b496`）は `CONVERGING`、推奨は `redirect`。owner の決定で 3 round 目は行わず、test の手順と内部の処理順を実装の PR に移した。この版は 2 round 目の指摘を反映して縮小したもので、再 critique はしていない。
 - 2026-12-23 **Accepted**（owner、[#843 comment 7993939267](https://github.com/nbx-liz/LizyStudio/issues/843#issuecomment-7993939267)）。関連して起票した Issue: 起動中のデータの変化 = #851。
+- **Implementation（2026-12-24）:** PR #852（server、`8f3526a`、2026-12-24 merge）と PR #853（画面、`9319c0d`、2026-12-24 merge）で実装した。どちらも 0.12.0 で release。
 
 ### P-0130: job と推論の id を 1 回しか使わない（Change Gate: 共有状態の不変条件・所有権、Issue #819）
 
@@ -6673,6 +6675,7 @@ DC8 の test（6 と 7 の (b)）は、予防の形で合格とする。同じ i
 
 - Codex critique: 3 round（`ls-p0130-critique-20261223T142220Z-a8387575`）、どれも CHANGES_REQUESTED（major 11、7、5 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#819 comment 7999354120](https://github.com/nbx-liz/LizyStudio/issues/819#issuecomment-7999354120)）。
+- **Implementation（2026-12-24）:** PR #860（`e791d8c`、2026-12-24 merge、0.12.0 で release）で実装した。review の最後に出た test の不足 2 件は #862。
 
 ### P-0131: config 全体を置き換える操作のあと、Data 欄を保存の config に合わせる（Change Gate: 画面間のデータフロー・共有状態の不変条件、Issue #727）
 
@@ -6793,6 +6796,7 @@ config 全体を置き換える操作のあと、Data 欄、Model 欄、保存�
 - Codex critique: 3 round（`ls-p0131-critique-20261224T095934Z-9bc34546`）、どれも CHANGES_REQUESTED（major 9、9、6 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#727 comment 8029723109](https://github.com/nbx-liz/LizyStudio/issues/727#issuecomment-8029723109)）。
 - 実装（PR #863）で、P-0124 の「同じ preset を 2 回続けて読み込むと、同じ結果の書き込みを毎回送る」という受け入れた費用が狭まった。Acceptance Criteria 8 のため、preset にも保存の config にも Tune の設定がなければ、2 回目は何も送らない。`tuning: {}` を持つ古い preset は、今も毎回 1 回送る。
+- **Implementation（2026-12-25）:** PR #863（`561d1ba`、2026-12-25 merge、0.12.0 で release）で実装した。review で見つけ、この Proposal で直していないものは #868〜#871。
 
 ### P-0132: job の directory を lifecycle lock の 1 区間で消す（Change Gate: 所有権・共有状態の不変条件、Issue #856）
 
@@ -6881,6 +6885,7 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 - Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
 - 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
+- **Implementation（2026-12-25）:** PR #864（`fccb53c`、2026-12-25 merge、0.12.0 で release）で実装した。
 
 ### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
 
@@ -6975,6 +6980,7 @@ P-0125 の照合は、route と学習の直前という今の場所に残す。�
 - Codex critique: 3 round（`ls-p0133-critique-20261224T155934Z-8a5cb37a`）、どれも CHANGES_REQUESTED。最後の round の major 3 件への答えは、acceptance の 2 行と、答えが変わる場合の 1 つの明記で、本文に入れた。loop は上限で終わり、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-25 **Accepted**（owner、[#851 comment 8039814820](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039814820)）。承認された英語の本文は [comment 8039729805](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039729805)。
 - 実装での補足（PR #866 の review round 1）: データがなくて始まらない Re-tune / Resume は、`current_job_id` を slot を放したあとに書いていた。その間に始まった新しい Fit の id を、古い子の id で上書きできる。変更前の code でも起きる。`start_worker` が slot を放す前に書くようにした。単独の起動のあとの値、答え、子の状態は変わらない。
+- **Implementation（2026-12-25）:** PR #866（`2e09b96`、2026-12-25 merge、0.12.0 で release）で実装した。
 
 ### P-0134: 最初の試行の前に一時停止した Tune は、いつでも再開できる（Change Gate: 状態遷移、Issue #849）
 
@@ -7058,3 +7064,4 @@ lizyml adapter の `verify_study_continuable` は順序を変えない。保存�
 
 - Codex critique: 3 round、最後は APPROVE。
 - 2026-12-25 **Accepted**（owner、[#849 comment 8039815811](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039815811)）。承認された英語の本文は [comment 8039730755](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039730755)。
+- **Implementation（2026-12-25）:** PR #867（`8c27ec6`、2026-12-25 merge、0.12.0 で release）で実装した。

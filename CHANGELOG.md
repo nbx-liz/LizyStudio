@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
+A workspace-consistency release: while a job holds the workspace, its configuration cannot change, however the page was opened (P-0129); after a preset, Undo, Redo, Import or Apply to Fit the whole page shows the configuration that is stored (P-0131); and a started job trains on the data that its request checked (P-0133). Pausing a Tune now takes effect at the next trial (P-0128). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.24.0,<0.25.0`.
+
+### Upgrade notes
+
+- **More workspace writes are refused while a job runs (P-0129, #843).** `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running. A script that loads the next data during a training has to wait for its end. Details are under Changed.
+- **`current_job_id` in `GET /api/workspace/status` can name a job that is still running (P-0127, #617).** It used to change only when a job ended or the workspace was reset. A client that reads the results of that job has to check the job's status first.
+- **A paused Re-tune or Resume job cannot be resumed any more (P-0128, #848).** Cancel it, and start again from its original job. A paused Tune that was started as a new job is not affected.
+- **The jobs directory gets a `.used_ids` folder (P-0130, #819).** Keep it, and include it in backups of the jobs directory. Under Fixed is what it does and what it cannot cover.
+
 ### Fixed
 
 - The Workspace returns to a training that is still running (P-0127, #617). After a browser reload, or on the way back from the Jobs page, it used to come back empty or show the previous job's results as if they were the running job's. `GET /api/workspace/status` now names a job in `current_job_id` from its launch, not from its end. `has_result` is as before: a launch leaves it alone, and a job's end or a reset can change it. When a worker thread cannot be started, the id stays on that job.
@@ -24,18 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A path typed into the data field but not loaded is no longer saved as the path of the data with the next edit (P-0129).
 - `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job cannot be read, names another job, or has a value of a wrong type that makes the reader reject the file: the reset clears the workspace, and the start leaves that job out. Malformed `warnings` do not reject the file; they are still read as an empty list (P-0129).
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
-- A new job or inference never gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
+- A new job or inference no longer gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
+  - An id can still repeat in three cases: it was deleted before the first start of this version; an older version runs on the same jobs directory; or the `.used_ids` folder was lost. After the last two, the next start of this version records only the ids of the jobs and inferences that are still there.
 - An inference whose files cannot all be written no longer appears in the history (P-0130).
 - Load Preset, Undo, Redo, Import and Apply to Fit now change the whole Workspace page (P-0131, #727). The Data panel kept its own target, task and columns, so the next save and the next Fit put them back: a regression preset loaded on a binary page trained a binary model.
 - Loading a preset keeps the excluded columns and column types you set. They were dropped from the saved configuration (P-0131).
 - The evaluation metrics of a loaded configuration stay as they are when its task can use them. A change of task used to select all metrics (P-0131).
 - When a configuration has no Tune metrics of its own, and the page does not have the suggested ones for its task yet, the metrics of the Tune tab cannot be changed until those have loaded or failed to load. A change made before that saved a list without them (P-0131).
 - Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
-- Opening a job at the moment it is deleted answers `404 JOB_NOT_FOUND`. It could answer `500` (P-0132).
+- Opening a job at the moment it is deleted no longer answers `500`. The answer is `404 JOB_NOT_FOUND` when the job's record is found to be gone; a request that read the record just before can still answer `200` with the job but without its result (P-0132).
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
 - Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
 - A Re-tune or a Resume of a failed Tune that is starting while the workspace is reset and data is loaded again no longer trains; its job fails with "No data loaded in workspace; cannot re-tune" when the reset came before the job was launched (P-0133).
 - A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
+- The preview of a Parquet file shows a missing value as an empty cell also in a category, a nullable number or boolean, a date or a duration column (#855). `GET /api/workspace/data/preview` answered `500` when a previewed row had one, so the Workspace page could not use the file.
+- A live-progress connection that has nothing to send ends once a keepalive ping, sent every 30 seconds, finds that its client is gone (#622). It stayed open until the server stopped, and could keep the server from stopping.
 
 ### Added
 
@@ -49,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
 - `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused, like the other config writes. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running, and still work while a Tune is paused. A script that loaded the next data during a training has to wait for its end (P-0129, #843).
 - A workspace write that a reset overtakes answers `409 WORKSPACE_RESET` and saves nothing. It used to write into the cleared workspace (P-0129).
+
+### Internal
+
+- The pickle compatibility matrix of the Nightly run fails when a past lizyml version was not verified, and names it. Such a version dropped out, and the run still reported success (#836).
+- A passing test run with an explicit `--basetemp` removes that directory at its end (#847).
+- The browser test of the stored configuration view counts the config writes from before the page opens, so a write in flight no longer makes its setup time out (#845).
 
 ## [0.11.0] - 2026-12-23
 

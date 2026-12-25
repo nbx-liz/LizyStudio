@@ -1606,7 +1606,7 @@ HISTORY P-0127（2026-12-23 accepted）。`current_job_id` を、job の終わ�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-33a | `start_worker` の起動時の書き込み、今回の mount の取得だけを使う復元、E2E 2 経路、安定していた 2 本の `@ci-flaky` の除去 | ✅ merged 2026-12-23（`d1d7b22`） | #844 |
+| v3-33a | `start_worker` の起動時の書き込み、今回の mount の取得だけを使う復元、E2E 2 経路、安定していた 2 本の `@ci-flaky` の除去 | ✅ merged 2026-12-23（`d1d7b22`、0.12.0 で release） | #844 |
 
 **DoD:**
 - [x] P-0127 の Acceptance Criteria 1〜9 を PR の CI で満たす
@@ -1620,7 +1620,7 @@ HISTORY P-0128（2026-12-23 accepted）。一時停止は、実行中の round �
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-34a | adapter の中の一時停止、子 job の Pause / Resume の拒否、再開後の試行の番号 | ✅ merged 2026-12-23（`b40bdd7`） | #850 |
+| v3-34a | adapter の中の一時停止、子 job の Pause / Resume の拒否、再開後の試行の番号 | ✅ merged 2026-12-23（`b40bdd7`、0.12.0 で release） | #850 |
 
 **DoD:**
 - [x] P-0128 の Acceptance Criteria 1〜12 を PR の CI で満たす
@@ -1633,8 +1633,8 @@ HISTORY P-0129（2026-12-23 accepted）。学習中と一時停止中は、開�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | ✅ merged 2026-12-24（`8f3526a`） | #852 |
-| v3-35b | 画面: `active_job` による lock、lock の間の config の送信の停止、表示する job の維持 | ✅ merged 2026-12-24（`9319c0d`） | #853 |
+| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | ✅ merged 2026-12-24（`8f3526a`、0.12.0 で release） | #852 |
+| v3-35b | 画面: `active_job` による lock、lock の間の config の送信の停止、表示する job の維持 | ✅ merged 2026-12-24（`9319c0d`、0.12.0 で release） | #853 |
 
 **DoD:**
 - [x] v3-35a が P-0129 の Acceptance Criteria 1〜4 と 12 を満たす
@@ -1648,10 +1648,10 @@ HISTORY P-0130（2026-12-24 accepted）。使った id の台帳を `jobs_dir/.u
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-36a | 台帳、予約と引き直し、前の版の id の取り込み、推論の書く順序、台帳を消さない削除 | 🚧 実装中 | — |
+| v3-36a | 台帳、予約と引き直し、前の版の id の取り込み、推論の書く順序、台帳を消さない削除 | ✅ merged 2026-12-24（`e791d8c`、0.12.0 で release） | #860 |
 
 **DoD:**
-- [ ] P-0130 の Acceptance Criteria 1〜13 を PR の CI で満たす
+- [x] P-0130 の Acceptance Criteria 1〜13 を PR の CI で満たす（#860）
 
 ---
 
@@ -1661,10 +1661,10 @@ HISTORY P-0131（2026-12-24 accepted）。Load Preset、Undo、Redo、Import、A
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-37a | 画面: 答えの config への追従、書き込みの間の入力の停止、preset の列の設定、評価の metrics の選び直し | 🚧 実装済み・PR 待ち | — |
+| v3-37a | 画面: 答えの config への追従、書き込みの間の入力の停止、preset の列の設定、評価の metrics の選び直し | ✅ merged 2026-12-25（`561d1ba`、0.12.0 で release） | #863 |
 
 **DoD:**
-- [ ] P-0131 の Acceptance Criteria 1〜15 を PR の CI で満たす
+- [x] P-0131 の Acceptance Criteria 1〜15 を PR の CI で満たす（#863）
 
 ---
 
@@ -1674,7 +1674,7 @@ HISTORY P-0132（2026-12-24 accepted）。削除を lock の中に入れ、`meta
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-38a | 削除の区間、`meta.json` を先に消す、`get` と `get_log` の再確認、flag の method 2 つの lock、残った directory の warning | ✅ 2026-12-25 マージ（`fccb53c`） | #864 |
+| v3-38a | 削除の区間、`meta.json` を先に消す、`get` と `get_log` の再確認、flag の method 2 つの lock、残った directory の warning | ✅ merged 2026-12-25（`fccb53c`、0.12.0 で release） | #864 |
 
 **DoD:**
 - [x] P-0132 の Acceptance Criteria 1〜10 を満たす（9 の 1500 組の競合は手元で測る）
@@ -1687,7 +1687,7 @@ HISTORY P-0133（2026-12-25 accepted）。起動する route が workspace の�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-39a | `LaunchData`、5 つの route の view、launcher の `data`、待ちのあとの確認 | ✅ 2026-12-25 マージ（`2e09b96`） | #866 |
+| v3-39a | `LaunchData`、5 つの route の view、launcher の `data`、待ちのあとの確認 | ✅ merged 2026-12-25（`2e09b96`、0.12.0 で release） | #866 |
 
 **DoD:**
 - [x] P-0133 の Acceptance Criteria 1〜8 を満たす
@@ -1700,10 +1700,10 @@ HISTORY P-0134（2026-12-25 accepted）。unpause の前の確認が、study も
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-40a | `verify_study_continuable` の最後の step に `absent` で sidecar がない場合を足す | 🚧 実装済み・PR 待ち | #867 |
+| v3-40a | `verify_study_continuable` の最後の step に `absent` で sidecar がない場合を足す | ✅ merged 2026-12-25（`8c27ec6`、0.12.0 で release） | #867 |
 
 **DoD:**
-- [ ] P-0134 の Acceptance Criteria 1〜8 を満たす
+- [x] P-0134 の Acceptance Criteria 1〜8 を満たす（#867）
 
 ---
 
