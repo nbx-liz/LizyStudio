@@ -44,14 +44,19 @@ export function FoldPreview({
   cvKey,
   debounceMs = DEBOUNCE_MS,
 }: FoldPreviewProps) {
-  const [result, setResult] = useState<PreviewResult | null>(null);
+  const [result, setResult] = useState<PreviewResult | "loading" | null>(null);
 
   useEffect(() => {
-    setResult(null);
-    if (!enabled) return;
+    if (!enabled) {
+      setResult(null);
+      return;
+    }
+    // Once a request has started, keep loading through subsequent debounces.
+    setResult((previous) => (previous === null ? null : "loading"));
 
     let cancelled = false;
     const timer = setTimeout(async () => {
+      setResult("loading");
       try {
         const preview = await fetchSplitPreview();
         if (!cancelled) setResult({ cvKey, preview, error: null });
@@ -69,7 +74,7 @@ export function FoldPreview({
 
   if (!enabled) return null;
 
-  if (!result || result.cvKey !== cvKey) {
+  if (result === "loading" || (result && result.cvKey !== cvKey)) {
     return (
       <p
         className="text-xs text-muted-foreground animate-pulse"
@@ -80,7 +85,8 @@ export function FoldPreview({
     );
   }
 
-  const { preview, error } = result;
+  const preview = result?.preview;
+  const error = result?.error;
   if (error) {
     return (
       <p className="text-xs text-destructive" data-testid="fold-preview-error">
