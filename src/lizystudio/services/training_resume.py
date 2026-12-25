@@ -54,6 +54,9 @@ def _install_study(
         if not store.write_files_if_live(child_id, sink.token, publish):
             raise CancelledError
     finally:
+        # A worker process has its own lock and can stop between the two renames.
+        if not (child_dir / "optuna.db").exists():
+            (child_dir / "model_meta.json").unlink(missing_ok=True)
         with suppress(FileNotFoundError):
             shutil.rmtree(staging)
 

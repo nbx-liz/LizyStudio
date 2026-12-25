@@ -19,7 +19,9 @@ from lizystudio.services.training import _prepare_tune_config
 from tests.integration.test_p0136_refusals import count_admission
 from tests.p0118_support import study_of, study_url, wait_parent_free, wait_slot_free
 from tests.p0125_support import RelaunchEnv, files_of, finish, load, store_of
+from tests.p0126_support import wait_for
 from tests.p0133_support import held_call
+from tests.p0136_support import PUBLICATION_FLAG, enable_publication_hold
 from tests.regression.p0119_harness import (
     Call,
     Gate,
@@ -328,6 +330,47 @@ def test_revoked_child_at_publication_keeps_both_or_neither(
         assert not (directory / ".resume-copy").exists()
         wait_parent_free(store, parent.job_id)
         wait_slot_free(store)
+        if revoke == "reset":
+            load(client, env.data)
+        assert finish(client, resume(client, parent))["status"] == "completed"
+        join_worker(client)
+
+
+@pytest.mark.parametrize("revoke", ["cancel", "reset"])
+def test_subprocess_revoked_between_publication_renames(
+    env: RelaunchEnv, revoke: str
+) -> None:
+    parent = env.parent("resume", open_resume=True)
+    flag = enable_publication_hold(env)
+    with env.app("subprocess") as client:
+        load(client, env.data)
+        store = store_of(client)
+        started = resume(client, parent)
+        assert started.status_code == 200, started.text
+        child = started.json()["job_id"]
+        directory = store.job_dir(child)
+        workspace, _, _ = app_parts(client)
+        worker = workspace.previous_job_thread()
+        assert worker is not None
+        try:
+            wait_for(flag.exists, "child sidecar publication")
+            assert (directory / "model_meta.json").is_file()
+            assert not (directory / "optuna.db").exists()
+            if revoke == "cancel":
+                assert client.post(f"/api/jobs/{child}/cancel").status_code == 200
+            else:
+                assert client.post("/api/workspace/reset").status_code == 200
+        finally:
+            worker.join(60)
+            assert not worker.is_alive()
+        assert client.get(f"/api/jobs/{child}").json()["status"] == "cancelled"
+        assert (directory / "model_meta.json").exists() == (
+            directory / "optuna.db"
+        ).exists()
+        assert not (directory / ".resume-copy").exists()
+        wait_parent_free(store, parent.job_id)
+        wait_slot_free(store)
+        env.patch.delenv(PUBLICATION_FLAG)
         if revoke == "reset":
             load(client, env.data)
         assert finish(client, resume(client, parent))["status"] == "completed"

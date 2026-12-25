@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,39 @@ STOP_TRIAL_START = "P0136_STOP_TRIAL_START"
 STOP_BETWEEN = "P0136_STOP_BETWEEN"
 STOP_FIT = "P0136_STOP_FIT"
 KILL = "P0136_KILL"
+PUBLICATION_FLAG = "P0136_PUBLICATION_FLAG"
+
+
+def install_publication_hold() -> None:
+    replace = os.replace
+
+    def held_replace(source: Any, dest: Any, *args: Any, **kwargs: Any) -> None:
+        replace(source, dest, *args, **kwargs)
+        flag = os.environ.get(PUBLICATION_FLAG)
+        if (
+            flag
+            and Path(source).parent.name == ".resume-copy"
+            and Path(dest).name == "model_meta.json"
+        ):
+            Path(flag).touch()
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                time.sleep(0.02)
+            raise AssertionError("publication hold did not receive a signal")
+
+    os.replace = held_replace
+
+
+def enable_publication_hold(env: RelaunchEnv) -> Path:
+    flag = env.tmp_path / "sidecar-published"
+    env.patch.setenv(PUBLICATION_FLAG, str(flag))
+    site = Path(os.environ["PYTHONPATH"]) / "sitecustomize.py"
+    with site.open("a", encoding="utf-8") as file:
+        file.write(
+            "\nfrom tests.p0136_support import install_publication_hold\n"
+            "install_publication_hold()\n"
+        )
+    return flag
 
 
 def install_trial_spy(setattr_: Any) -> None:
