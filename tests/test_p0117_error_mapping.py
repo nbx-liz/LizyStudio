@@ -93,6 +93,47 @@ def _bad_config() -> LizyMLError:
     return _raised(lambda: Model({"task": "binary"}))
 
 
+def _seed_refusal() -> LizyMLError:
+    from tests.p0118_support import binary_frame, fit_config
+
+    config = fit_config()
+    config["training"]["seed"] = -1
+    return _raised(lambda: Model(config, data=binary_frame()).estimate_memory())
+
+
+def test_a_seed_refusal_is_an_input_error_with_only_its_field() -> None:
+    exc = _seed_refusal()
+    assert exc.code == ErrorCode.CONFIG_INVALID
+    assert exc.context["reason"] == "seed_out_of_range"
+    found = classify(exc)
+
+    assert found.error_class == "input"
+    assert found.backend_code == "CONFIG_INVALID"
+    assert found.reason == "seed_out_of_range"
+    assert found.remedy == (
+        "Set the seed to a whole number from 0 to 4294967295, then run again"
+    )
+    assert found.context == {"field": "training.seed"}
+
+
+@pytest.mark.parametrize("reason", [None, "seed_out_of_range_extra", "other", 7])
+def test_other_config_invalid_reasons_stay_unclassified(reason: Any) -> None:
+    real = _seed_refusal()
+    context = dict(real.context)
+    if reason is None:
+        del context["reason"]
+    else:
+        context["reason"] = reason
+    exc = LizyMLError(real.code, real.user_message, context=context)
+
+    found = classify(exc)
+    assert found.error_class == "unclassified"
+    assert found.backend_code == "CONFIG_INVALID"
+    assert found.remedy is None
+    assert found.context == {}
+    assert translated(exc) is None
+
+
 # --- input refusals no Studio route reaches ----------------------------------
 
 
@@ -159,7 +200,9 @@ def test_a_free_text_reason_is_replaced_by_the_rule_default() -> None:
 
 def test_a_code_the_table_does_not_know_stays_generic_with_its_code() -> None:
     exc = _bad_config()
-    assert all(rule.code != "CONFIG_INVALID" for rule in RULES)
+    (rule,) = [rule for rule in RULES if rule.code == "CONFIG_INVALID"]
+    assert not rule.matches(exc.context)
+    assert rule.matches(_seed_refusal().context)
 
     found = classify(exc)
 

@@ -230,6 +230,20 @@ class Rule:
 #: matches no row is ``unclassified``.  Each artifact row names the lizyml
 #: raise site whose context shape it matches, as of lizyml 0.27.0.
 RULES: tuple[Rule, ...] = (
+    # core/_seed_range.py _refuse: the seed field and its allowed range.
+    Rule(
+        "CONFIG_INVALID",
+        lambda context: (
+            isinstance(context.get("reason"), str)
+            and context["reason"] == "seed_out_of_range"
+        ),
+        "input",
+        "seed_out_of_range",
+        "Set the seed to a whole number from 0 to 4294967295, then run again",
+        lambda context: (
+            {"field": _json_safe(context["field"])} if "field" in context else {}
+        ),
+    ),
     Rule(
         "SERIALIZATION_FAILED",
         _surface_is("export_code"),
