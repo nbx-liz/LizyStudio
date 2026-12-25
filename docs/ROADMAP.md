@@ -182,6 +182,7 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
+- **P-0136** (🔄 実装中、Issue #733, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
 - **P-0135** (🔄 実装中、Issue #876, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。
 - **P-0134** (✅ merged to develop 2026-12-25、PR #867 `8c27ec6`、0.12.0 で release, Issue #849 closed, PLAN v3-40): 最初の試行の前に 2 回以上一時停止した Tune を再開できる。確認が読み取りで作った空の `optuna.db` を、保存に失敗した study とみなさない（Change Gate: state-machine）。
 - **P-0133** (✅ merged to develop 2026-12-25、PR #866 `2e09b96`、0.12.0 で release, Issue #851 closed, PLAN v3-39): 起動した job が、要求が確かめたデータで学習する。確認のあとに読み込まれた別のデータで、起動し直しが `DATA_MISMATCH` で失敗しなくなる（Change Gate: concurrency-ownership, shared-state-invariant）。

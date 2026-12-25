@@ -7164,3 +7164,179 @@ lizyml の範囲を `>=0.24.0,<0.25.0` から `>=0.27.0,<0.28.0` に上げる。
 
 - Codex critique: 3 round と差分の確認 1 回、最後は APPROVE。
 - 2026-12-25 **Accepted**（owner、[#876 comment 8064935721](https://github.com/nbx-liz/LizyStudio/issues/876#issuecomment-8064935721)）。
+
+### P-0136: 失敗した Tune の Resume は、残りの試行だけを続ける（Change Gate: API・状態遷移・所有権、Issue #733）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted（2026-12-25）
+- **Related**: Issue #733、H-0062（Re-tune と Resume）、P-0116 D3/D4（unpause の続け方と起動前の確認）、P-0117 D3（版の確認）、P-0119（受付と親の lock）、P-0125（データの照合）、P-0126（server と一緒に終わる子）、P-0132（削除）、P-0134
+
+Gate-category: state-machine, concurrency-ownership
+
+#### Purpose
+
+失敗した Tune を `/resume` すると、多くの場合に始められないか、頼んでいない試行を足す。原因は 2 つある。
+
+1. **続ける相手が違う。** `/resume` は checkpoint の中のモデルが持つ study を続ける。モデルが study を持つのは `Model.tune` が 1 回返ったあとなので、round 1 の途中で止まった Tune には続ける study がない。途中の試行は job の `optuna.db` に残っているが、使っていない。
+2. **残りの数が違う。** 残りを `job.tune_result` から数えるが、失敗した job に `tune_result` はない。round ごとの予算（`re_tune.n_trials`）も見ていない。
+
+同じことを unpause は正しく行っている（P-0116 D3）。Resume もその規則で続ける。続けるのは、親の study の写しである。
+
+#### 測定（`f73ec62`、lizyml 0.27.0、本物の worker）
+
+親は subprocess で動かし、試行の途中で process を終わらせるか、学習を失敗させた。round 1 は 4 試行。「設計」は、親の study を子の directory に写し、unpause の経路で続けた試作。
+
+| 失敗した親 | study | 今の `/resume` | 設計 |
+|---|---|---|---|
+| 1 round、3 試行目で停止 | round 1 が開いている（2/4） | 子が失敗。`this Model holds no study` | round 1 を終える。計 4 試行 |
+| 1 round、1 試行目で停止 | round 1 が開いている（0/4） | checkpoint がないので断る | 同じ |
+| 2 round（4 + 3）、round 1 で停止 | round 1 が開いている（2/4） | 子が失敗。同じ文 | round 1 を終え、round 2 を行う。計 7 試行 |
+| 2 round（4 + 3）、round 2 で停止 | round 2 が開いている（1/3） | 子が失敗。`round 2 was started with n_trials=3` | round 2 を終える。計 7 試行 |
+| 2 round（4 + 8）、round 2 で停止 | round 2 が開いている（1/8） | 予定どおり完了（送る数 8 が偶然一致） | 同じ。計 12 試行 |
+| 1 round が済み、最後の Fit で失敗 | 完了 | 完了。ただし 4 試行を余分に行う | 0 試行。保存された結果を戻し、最後の Fit だけ行う |
+| 2 round（4 + 3）が済み、最後の Fit で失敗 | 完了 | 完了。ただし 8 試行を余分に行う | 同上 |
+| 1 round、全試行が失敗 | round 1 が失敗 | 子が失敗。`this Model holds no study` | 起動前に断る |
+
+- どの場合も、設計では親の `optuna.db` は 1 byte も変わらなかった。完了した子は、親を消したあとも Re-tune できた。
+- 止まったときに動いていた試行（`RUNNING`）は、写しでも `RUNNING` のまま残り、続けるときに lizyml が失敗として記録して予算に数える。unpause と同じ。
+- 親の file を `mode=ro` で開き、SQLite の backup で 1 時点の写しを取り、そこから写しても、結果は同じだった。ない file を開くと error になり、file はできない。
+- 書き込みの確定中に process が消えた file（journal が残る）は、`mode=ro` では error になり、file も journal も変わらない。`mode=rw` では読むだけで親の file が書き直された。
+- 写す時間は 7 試行以下で 0.6 秒以内、100 試行で 2.5 秒、1000 試行で 19 秒。
+
+#### 設計
+
+1. **子は自分の study を持つ。** 写しは 2 段で作る。
+   - まず、親の `model_meta.json` と、`optuna.db` の 1 時点の写し（snapshot）を一時 directory に取る。親の file は `mode=ro` で開き、SQLite の backup を 1 回で行う。ない file は作らず、親の file には書かない。ここまでが取り込みで、途中で file がなければ「親が消えた」として扱う。あとの確認と写しは、この snapshot だけを読み、親の directory を見ない。
+   - 次に、snapshot から Optuna の公開関数 `copy_study` で子の study を作る。名前は子の job id から作る今の規則どおり。子の directory の仮の名前の file に写し終えてから `optuna.db` に置き換えるので、途中で止まっても半端な study は残らない。
+   - 版の記録 `model_meta.json` は、`optuna.db` より先に子に置く。`optuna.db` があれば版の記録もある。`model.pkl` は写さず、読まない。
+2. **続け方は unpause と同じ。** 子の worker は、`_run_job_core` の中で次の順に行う。どこで失敗しても、理由つきの `failed` が今の outcome の経路（subprocess でも）で子に残る。
+   1. データの照合（`require_job_data`）。合わなければ何も写さない。
+   2. 親の directory を job id から引き、snapshot を取る。親がなければ `The original job was deleted` で失敗する。
+   3. snapshot に対して 4 の 6 と 7 の確認をもう一度行い、同じ snapshot から子に写す。
+   4. `run_tune` の実行部分を、`resume=True` と子の保存先で動かす。checkpoint、図、モデルも子の directory に書く。
+
+   round の回数と予算は、子が受け継いだ config の `tuning.re_tune` と、study に記録された予算から決まる（`study_continuation.py` のまま）。
+3. **試行数を受け取らない。** `n_trials` を `ResumeRequest` の項目から除く。`n_trials` を含む要求は、値が `null` でも 422 `VALIDATION_ERROR` で断る。body の形は今の要求検査と同じ（`error.details.errors`、`error.message` は `Request validation failed`）で、その entry の `msg` を `Resume takes no n_trials: it runs the trials the Tune has left. Use Re-tune on the completed job to add trials.` とする。`PydanticCustomError` を使う（`ValueError` では entry に例外の object が入り、JSON にできない）。画面のボタンは `{}` を送る（今は `n_trials` を送っている）。`_auto_remaining_trials` は消す。
+4. **起動前の確認。** 次の順で確かめる。断るときは子を作らず、親の lock も実行の枠も取らない。
+
+   | 順 | 条件 | 応答 |
+   |---|---|---|
+   | 1 | 親が `failed` でない | 400 `JOB_NOT_FAILED`（今と同じ） |
+   | 2 | Tune でない | 400 `INVALID_PARAM`（今と同じ） |
+   | 3 | `optuna.db` がない | 400 `CHECKPOINT_MISSING`。Re-tune の子と、この変更の前に作られた Resume の子は自分の study を持たないので、ここで断り、元の job から始めるよう案内する。study を読むと file ができるため、読む前に確かめる |
+   | 4 | `model_meta.json` がない | 400 `CHECKPOINT_MISSING`。1 試行も終えていない Tune がここに当たる。新しい Tune を案内する |
+   | 5 | config が今の検査に通らない | 422 `VALIDATION_ERROR`（今と同じ） |
+   | 6 | `model_meta.json` を読めない、または lizyml の minor が違う | 400 `PICKLE_INCOMPATIBLE`、`details.kind` は今の値（`corrupt_meta`、`lizyml_version_mismatch`） |
+   | 7 | study を続けられない（下） | 400 `PICKLE_INCOMPATIBLE`、`details.kind` は `study_not_resumable`。文が理由と新しい Tune を言う |
+   | 8 | 読み込んだデータが違う | 409 `DATA_MISMATCH`（今と同じ） |
+
+   404、409 `PARENT_LOCKED`、409 `JOB_CONFLICT` と、データを読み込んでいないときに子が失敗する動きは、今と同じ。
+
+   7 は、1 の snapshot を一時 directory に取って読む。確認のあとで親が消えても、親の directory に file はできない。断る study:
+   - unpause が断るもの（記録がない、読めない、矛盾する、番号のない開いた round）
+   - 記録された round が 1 つもないもの
+   - **最後の round が、全試行の失敗で閉じたもの**（owner の決定）
+   - file を読み取り専用で開けないもの（書き込みの確定中に process が消えたものを含む）。例外の内容は log に書く
+
+   **以前の版が書いた study は 4 か 6 で断られる。** 以前の `/resume` と、その子の Re-tune は、元の job の study に round や試行を足していた。それを元の job の続きとして引き受けない。公開済みの版が使う lizyml は 0.24 以下（v0.12.0 で `>=0.24.0,<0.25.0`）で、本案は 0.27 への追従（P-0135）と同じ版で出す。`model_meta.json` は元の job 自身の worker が書いた版を持つので、6 が断る。版の記録がなければ 4 が断る。本案のあとは、失敗した job の study に別の job は書かない。そのため、足された round を見分ける条件は要らない。#878 のあとの未公開の `develop` で失敗し、Resume した job だけは見分けない。
+5. **確認は Resume 専用にする。** adapter に method を 2 つ足し、`BackendAdapter` Protocol に載せる。unpause の `verify_study_continuable` と `require_continuable` は変えない。
+   - `verify_study_resumable(storage_path, study_name)`: 6 と 7。
+   - `copy_study_for_resume(storage_path, study_name, to_path, to_name)`: snapshot、6 と 7 の確認、写し。確認と写しは同じ snapshot を使う。
+6. **起動の経路。** 子の受付（空いた枠を取る）、親の lock、join、起動直後の検査は、今の `start_retune_async` と共用する。`n_trials` などの Re-tune の引数は、Resume では渡さない。thread と subprocess のどちらも、同じ関数 `run_resume` を呼ぶ。subprocess には mode `resume` を足し、親の job id を渡す。`run_tune` と `run_resume` が使う実行部分は、独立した module に移す（`training_retune.py` は `training.py` を import しない、INV-TR-1。`training.py` の今の再 export は残す）。Re-tune の引数と検査は変えない。job id、結果、状態の書き込みは、どちらの方式でも子のもの。
+7. **失敗した子も Resume できる。** 子は自分の study を持つので、途中で失敗したら、その子を Resume すれば続きから始まる。元の job を Resume すると、元の job が止まった所から始まる。画面では、子に対する Resume の無効化をやめる。Re-tune の子なら 3 で断られ、server の文が画面に出る。
+8. **画面。** `ResumeActionButton` の表示は `Resume`、読み上げ用の名前は今のまま。dialog から入力欄を除き、残りの試行を続けること、試行が済んでいれば最後の学習だけを行うこと、新しい job ができることを書く。`remainingRetuneTrials` は消す。
+9. **文書。** BLUEPRINT、`docs/api.md`、OpenAPI と生成した型、CHANGELOG。
+
+**所有権:** 本案のあとは、失敗した job の study に書くのは、その job 自身の worker だけになる。Resume は読むだけなので、親を起動前に確かめたあとで、別の Resume や、その子の Re-tune が親の study を変えることはない。次の場合も、子は自分の写しだけに書く。
+
+- **server が落ち、前の subprocess がまだ終わっていない:** その process が書くのは親の study だけ。子は snapshot の時点から続ける。そのあとに前の process が書いた試行は、子には入らない。前の process も server と一緒に終わる（P-0126）ので、その間は短い。
+- **写す前に親が消えた:** 子が `The original job was deleted` という文で失敗する。親の directory にも子の directory にも、写しのための file は新しくできない。snapshot を取ったあとなら、子はそのまま続けられる。
+- **子の Delete と Reset:** 仮の file からの置き換えと `model_meta.json` の写しは、今の `write_files_if_live` の中で行う。写している間に子が消えたら、置き換えない。ただし subprocess の worker は server と lock を共有しないので、確認と置き換えの間に cascade の Delete が入ると、消した directory に file が残りうる。今の checkpoint の写しと同じ隙間で、#626 で扱う。
+
+**変える既存 test:**
+
+| test | 変える点 |
+|---|---|
+| `tests/integration/test_p0126_restart.py::test_a_tune_cut_off_in_its_automatic_fit_can_be_resumed` | 「3 試行になる」を「2 試行のまま」に。前の試行が同じこと、表示が study と一致することの assert は残す |
+| `tests/test_retune_api.py` の `test_resume_success_*` 2 件 | 数の指定なしで子ができる test と、数の指定が 422 で断られる test に |
+| `tests/test_retune_api.py` と `tests/regression/test_reg_0163_api_error_branches.py` の `_auto_remaining_trials` の test（5 件と 2 件） | 関数ごと消す。残りの数の規則は、下の受け入れ条件 1 が本物の study で確かめる |
+| `tests/test_p0116_relaunch_gate.py`、`test_reg_0163…` の rebind の競合、`tests/regression/test_reg_0625_relaunch_data_mismatch.py`、`tests/regression/test_reg_0819_late_writers.py`、`tests/test_p0133_launch_data.py`、`tests/integration/test_p0133_reset_and_no_data.py` の `/resume` の場合 | body から `n_trials` を除き、確かめる関門まで届くように、続けられる study と `model_meta.json` を用意する。config の検査の test は `split.method` の assert を残す。`test_reg_0625…` の「データの不一致より先に断る」例は、`n_trials` の代わりに 7 の拒否を使う。ほかの assert は変えない |
+| `tests/p0125_support.py` の `body_of`（P-0125、P-0126 の test が使う）、`tests/p0133_support.py` | `/resume` の body を `{}` に。待ち合わせの差し込み先を、Resume が実際に通る関数に。`tests/integration/test_p0125_refusals.py` と `test_p0125_saved_jobs.py` はこれを通して変わる。0.21 の job が、同じデータでも違うデータでも版で断られることは残す |
+| `tests/integration/test_p0118_relaunch.py` の 2 件 | 予定が済んだ親に試行を足すことを前提にしている。試行ごとの予算の test は、round が開いた親を使う。自動の Fit の test は、試行の学習が 0 回であることを確かめる |
+| `tests/integration/test_p0118_tune_other_stops.py`、`tests/integration/test_p0128_pause_app.py`、`tests/integration/test_p0125_same_data.py`、`tests/integration/test_p0125_deleted_child.py`、`tests/integration/test_p0125_worker_check.py` の Resume の場合 | round が開いた親を使い、Resume の経路を通す。`test_p0128_pause_app.py` は、一時停止を断ることを残し、最後の試行数は親の予定から求める。ほかも確かめる性質は変えない |
+| `ResumeActionButton.test.tsx`、`job-config.test.ts`（消した関数の assert だけ）、`src/api/jobs.test.ts`、`queries.test.ts`、`WorkspacePage.lockResults.test.tsx` と、子の Resume が無効であることを確かめる test | 試行数の表示、入力、送信の assert を、入力欄がなく body が `{}` であることの assert に。子でも Resume を押せることの assert に |
+
+ここにない既存 test が設計と矛盾したら、実装を止めて owner に確認する。
+
+#### Compatibility
+
+- **API:** `n_trials` を送る要求は 422 になる。`{}` は今と同じ。`BackendAdapter` に method が 2 つ増える。
+- **結果:** 予定が済んだ Tune の Resume は、試行を足さない。試行を足すには、完了した子を Re-tune する。
+- **進捗の表示:** Resume の間の試行の一覧は、unpause と同じく続きの試行から始まる。完了後の結果には、親で終わった試行も並ぶ。
+- **保存の形式:** job の directory の中身の種類は変わらない。Resume の子にも `optuna.db` ができる。
+- **今までに失敗した Tune:** 4 の確認をすべて通れば続けられる。公開済みの版（v0.12.0 以前）で失敗した Tune は断られ、新しい Tune を案内する。版の記録がなければ `CHECKPOINT_MISSING`、あれば lizyml の版の違いで `PICKLE_INCOMPATIBLE`。以前の `/resume` や Re-tune が作った、自分の study を持たない子は続けられない。
+- **Re-tune、unpause、pause:** 変わらない。
+
+#### Firing rate
+
+本案の拒否は、続けられない要求を fail-closed で断る検査である。試行を行わずに結果を戻す分岐は、unpause に既にある規則（P-0116 D3）を Resume にも使うもので、これが `skip` に当たる。
+
+母数は、起動前の確認を通って worker まで届いた Resume の実行。測定の表の 2 行は、この分岐に届くことを示すだけで、割合ではない。
+
+Firing rate: unmeasurable before implementation (Issue #733 found no failed Tune job on disk, so there is no recorded population of failed studies to replay; measurable when real failed Tunes that kept their optuna.db are available and their lineage is read)
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 予定した round がすべて閉じ、最後の round に完了した試行がある | no | not measured: 実際の失敗した Tune がない。測定の表のうち 2 行がこの分岐を通ることは確かめた | — | — |
+
+#### Alternatives considered
+
+- **親の study を写さず、子がそのまま続ける:** 写す手間はない。ただし、子を Re-tune した worker と、元の job の別の Resume が、同じ study に同時に書ける。親を消すと子の study も消える。子の Re-tune が途中で止まると、元の job の Resume がその round を引き受ける。これらを防ぐには、lock、削除、再起動の扱いを広く変える必要がある。採らない。
+- **`/resume` を unpause と同じく同じ job で続ける:** 失敗した job が履歴に残らなくなる。採らない。
+- **checkpoint を続ける形のまま、残りの数だけ直す:** round 1 の途中で止まった Tune は続けられないまま。採らない。
+- **全試行が失敗した round をやり直す、試行数の指定を残す:** owner が採らないと決めた（[#733 comment 8067137114](https://github.com/nbx-liz/LizyStudio/issues/733#issuecomment-8067137114)）。
+
+#### Acceptance criteria
+
+1〜3 は、本物の lizyml と HTTP の `/resume` で、thread と subprocess の両方。新しい test が今の code で失敗することを確かめる。今も通るものは、わざと壊した版で失敗することを確かめる。
+
+1. **続けられる親。** 測定の表の 6 つと、「round 1 が閉じ、round 2 が始まる前に止まった 2 round の Tune」の計 7 つ。
+   - 子が `completed` になり、round の番号、round ごとの予算、試行の総数が「設計」の列と一致する（7 つ目は計 7 試行）。
+   - 子の worker が学習した試行の番号を記録し、残りの番号と過不足なく一致する。
+   - 親で終わった試行は、番号、条件、値がそのまま子の study にある。親で動いていた試行は、同じ番号のまま失敗になり、予算に数えられる。
+   - 親の study の内容は変わらない。
+2. **試行が済んだ親。** 子で試行の学習は 0 回、最後の Fit だけが行われる。子の結果の best は、親の study の best と同じ。
+3. **失敗した子の Resume。** 子に少なくとも 1 試行を終えさせてから止める（thread では次の試行の開始で予期しない例外、subprocess では process の終了）。子が `failed` で、round が開いていることを確かめてから、その子を Resume する。孫の worker が学習した試行の番号は、残りの番号と一致する。
+4. **断る場合。** それぞれ、前の確認をすべて通る親から 1 つの条件だけを変え、status、code、`details.kind`、理由の文が 4 の表と一致する。子の作成、親の lock の取得、枠の受付は、それぞれ 0 回。親の directory の内容は変わらない。
+   - 1 round の全試行が失敗。2 round の round 2 で全試行が失敗。2 round の round 1 で全試行が失敗し、round 2 が残る。
+   - `optuna.db` がない（file はできない）。Re-tune の子。`model_meta.json` がない、読めない、lizyml の minor が違う。
+   - lizyml が `legacy`、`unreadable`、`inconsistent`、番号のない `open` と答える study。本物の file で作れない状態は、lineage を差し込む。
+   - 記録のない study。round の記録が 1 つもない study。開けない `optuna.db`。
+   - 以前の版の job: 元の job の study に、以前の `/resume` が予定の範囲内の round を足した形。版の記録は lizyml 0.24。6 の文で断られる。
+   - 書き込みの確定中に process が消えた `optuna.db`。file も journal も変わらない。
+   - `n_trials` が数、`null`。entry の `msg` も確かめる。
+5. **所有権。** 差し込んだ待ち合わせで順序を固定する。
+   - **確認と削除:** Delete を、動いている子を調べたあと、file を消す前で止める。その間に Resume を受け付け、子を snapshot の直前で止める。Delete を終えてから子を放す。子は `The original job was deleted` で失敗し、親の `optuna.db` はないまま。
+   - **file だけが消えた:** 存在の確認のあと、読む直前に `optuna.db` だけを消す（directory は残る）。起動前の確認でも worker でも、file はできない。
+   - **snapshot のあとの削除:** 子を、取り込みの直後（確認の前）で止め、親を directory ごと消す。`optuna.db` に置き換える直前で、子の `model_meta.json` が取り込んだ内容と 1 byte も違わないことを確かめる。放すと子は `completed` になる。
+   - **版の再確認:** 起動前の確認のあと、snapshot の前に、親の `model_meta.json` だけを違う minor に書き換える。子を取り込みの直後（確認の前）で止め、止まったことを確かめてから、親の `model_meta.json` を元に戻す。放すと子は 6 の文で失敗し、`optuna.db` はできない。取り込んだものではなく親の file を確かめる worker は、ここで通ってしまう。
+   - **1 時点の写し:** 子を、snapshot の確認のあと、写す前で止める。親の study に別の接続から round を閉じて試行を足す。放したあと、学習の前の子の study は snapshot と一致し、足した試行を含まない。
+   - **worker の再確認:** 起動前の確認のあと、snapshot の前に、親の study に試行を足す。子は 7 の文で失敗し、`optuna.db` はできない。
+   - **半端な写し:** 仮の file に一部の試行を写した所で子を止める。`optuna.db` はできず、その子の Resume は 3 で断られ、元の job は Resume できる。
+   - **2 つの worker:** 完了した子の Re-tune を試行の途中で止め、Reset し、同じデータを読み込み直して、元の job を Resume する。両方の worker が study に届いたことを確かめ、開いた file の path が違うことを assert する。両方を放すと、Re-tune は `cancelled`、Resume の子は `completed` になり、Resume の子の試行の総数は予定どおり。thread で行う（subprocess では Reset が前の process を終わらせる）。
+   - **データの違い:** thread では worker に渡る frame を差し替え、subprocess では受付のあとに file を書き換える（`test_p0125_worker_check.py` と同じ方法）。子は `DATA_MISMATCH` で失敗し、snapshot は 1 度も取られない。
+   - **元の job の削除:** 完了した子の元の job を消したあと、その子を Re-tune できる。
+6. unpause と Re-tune の既存 test が、変更なしで通る（上の表のものを除く）。
+7. 画面: dialog に入力欄がなく、開始すると body が `{}` の要求が 1 回だけ送られる。Jobs の画面と Workspace の両方。失敗した子でも押せる。断られたら server の文が出る。
+8. full CI が通る。
+
+#### Not covered
+
+- **途中で失敗した Re-tune のあと、違う試行数で Re-tune し直すと失敗する。** Re-tune は今も元の job の study に書き、round が開いたまま残るため（測定: 3 で止まり、5 でやり直すと `round 2 was started with n_trials=3`）。#879 で扱う。
+- **元の job を消したあと、Re-tune の子を Re-tune すると失敗する**（測定: `unable to open database file`）。新しい Resume の子では起きなくなる。#880 で扱う。
+- Re-tune と Resume の子の一時停止（#848）、削除のあとに書く worker（#626。計画で次に行う。今の subprocess の worker が書く file すべてにある隙間で、本案は広げない）。
+
+#### Decision
+
+- Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、Compatibility の軽微な 1 文だけ。
+- 2026-12-25 **Accepted**（owner、[#733 comment 8068175535](https://github.com/nbx-liz/LizyStudio/issues/733#issuecomment-8068175535)）。
