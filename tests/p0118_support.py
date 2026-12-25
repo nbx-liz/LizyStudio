@@ -1,6 +1,7 @@
 """Shared data, configs and job runs of the P-0118 memory guard tests.
 
-The estimates below were measured on lizyml 0.24.0 with this data and config
+The estimates below were measured on lizyml 0.24.0, and are the same on 0.27.0,
+with this data and config
 (binary, 300 rows, 3 numeric columns, 4 folds, ``n_estimators`` 20). A Fit
 keeps 5 boosters, a trial 4. Both double with each step of ``max_depth``.
 """

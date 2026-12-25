@@ -1,0 +1,4 @@
+event='training_memory.budget' process=child bytes=4294967296 guard=present
+event='training_memory.decision' point=tune_round outcome=pass budget=4294967296 per_trial=3579139413
+event='training_memory.decision' point=trial ended=3 passed=3 over_budget=0 assessment_failed=0 device_not_cpu=0 unknown=0 interrupted=no
+event='training_memory.decision' point=worker_fit outcome=pass estimate=113621040 budget=4294967296

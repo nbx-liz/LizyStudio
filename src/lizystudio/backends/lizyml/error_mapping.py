@@ -228,7 +228,7 @@ class Rule:
 
 #: The classification table (P-0117 D2).  First match wins; anything that
 #: matches no row is ``unclassified``.  Each artifact row names the lizyml
-#: raise site whose context shape it matches, as of lizyml 0.24.0.
+#: raise site whose context shape it matches, as of lizyml 0.27.0.
 RULES: tuple[Rule, ...] = (
     Rule(
         "SERIALIZATION_FAILED",

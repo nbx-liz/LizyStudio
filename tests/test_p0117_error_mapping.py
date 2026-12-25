@@ -288,7 +288,7 @@ def test_every_rule_names_a_class_reason_and_remedy(rule: Any) -> None:
 @pytest.mark.parametrize(
     "context",
     [
-        # A shape no lizyml 0.24.0 raise site produces.
+        # A shape no lizyml 0.27.0 raise site produces.
         {"something_new": 1},
         # A reason lizyml may add for a load failure.
         {"reason": "brand_new_reason", "file": "fit_result.pkl"},
