@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Finish a paused Tune before the upgrade (P-0135, #876).** lizyml moves from 0.24 to 0.27, and a Tune is continued only by the lizyml minor that wrote it. A Tune that was paused after at least one finished trial, and Re-tune and Resume of an earlier Tune, answer `400 PICKLE_INCOMPATIBLE`; start a new Tune instead. A Tune paused before its first trial can still be resumed. Completed jobs keep their metrics, plots, inference and exports.
+
+### Changed
+
+- lizyml is now `>=0.27.0,<0.28.0` (P-0135, #876).
+
 ### Fixed
 
+- A Tune that is paused early and resumed goes on with new random draws (P-0135, #876). lizyml started its random phase again after a pause, so the first trials after it repeated earlier ones. In a measured Tune of 8 trials paused after 4, 4 different settings were tried before, and 8 now. A search space with few settings can still repeat one.
+- A seed outside 0 to 4294967295 is refused before any training, with the range in the message (P-0135, #876). It used to end as a failed job whose error did not name the setting. While the memory budget is on, a Fit is refused before a job is created, and the answer names the setting.
+- When a Fit or Tune is refused at its start, the Workspace page shows the reason (P-0135, #876). It said only "Config validation failed", for example for a Fit over the memory budget or a search space with an inverted range.
 - The fold preview of a `time_series` or `purged_time_series` split shows the train and valid sizes that the training uses (#870). It ignored Train Size Max, Test Size Max and Purge Gap, and for `time_series` the rows left over when the data cannot be divided evenly. A purged fold with no training rows left is not listed, as lizyml skips it. The page loads the preview again after a changed split is saved, not while the save is under way.
   - Not covered: the limits of `group_time_series`, which count groups and not rows, are still not shown. For a `time_series` split that lizyml refuses, because its gap or test size is too large for the data, the preview still shows sizes; it does not check whether the training can start.
 

@@ -7065,3 +7065,102 @@ lizyml adapter の `verify_study_continuable` は順序を変えない。保存�
 - Codex critique: 3 round、最後は APPROVE。
 - 2026-12-25 **Accepted**（owner、[#849 comment 8039815811](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039815811)）。承認された英語の本文は [comment 8039730755](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039730755)。
 - **Implementation（2026-12-25）:** PR #867（`8c27ec6`、2026-12-25 merge、0.12.0 で release）で実装した。
+
+### P-0135: lizyml 0.27 に追従し、範囲外の seed を直し方つきで断る（Change Gate: 外部依存・API のエラー契約、Issue #876）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted（2026-12-25）
+- **Related**: Issue #876、P-0117（lizyml の error の分類、版をまたぐ job）、P-0118（メモリの予算）、P-0128（round の中の一時停止）、#829（0.24 への追従）
+
+Gate-category: none
+
+#### Purpose
+
+lizyml の範囲を `>=0.24.0,<0.25.0` から `>=0.27.0,<0.28.0` に上げる。得られる主な改善は 2 つ。
+
+1. **再開した Tune が、同じ試行を繰り返さない。** 0.24 では、最初の 10 試行（無作為の試行）の途中で一時停止して再開すると、sampler が同じ乱数列を最初から使う。
+2. **範囲外の seed を、学習の前に断る。** 0.24 では job が始まってから、項目名のない `ValueError` で失敗する。
+
+2 はそのまま上げると、案内が誤る。seed の誤りなのに「メモリの検査を切る」ように勧める。そのうえ画面は、起動が 422 で断られた理由を出さず、`Fit failed: Config validation failed` とだけ表示する（Tune も同じ）。本 Proposal は両方を直す。
+
+#### 測定（develop `5b50db6`、lizyml だけを替えた 2 つの環境）
+
+**再開:** 8 試行の Tune を 4 試行のあとで一時停止し、再開した。thread と subprocess の両方で同じ結果。設定は `tests/p0118_support.py` の `tune_config`（seed はその既定）、予算は `off`、search space は `learning_rate`（0.01〜0.2、log）、`max_depth`（3〜8）、`feature_fraction`（0.5〜1.0）。
+
+| | 0.24.0 | 0.27.0 |
+|---|---|---|
+| 8 試行のうち異なる条件の数 | 4 | 8 |
+
+**既存の backend test を 0.27.0 で実行:** 3,488 件が成功、6 件が失敗。6 件はすべて `test_lizyml_fixture_freshness.py` で、fixture の版と `PAST_VERSIONS` が古いことを知らせるもの。`tests/bench` は実行していない。
+
+**#876 の問い:**
+
+| 上流の変更 | 0.27.0 での LizyStudio の動き | 対応 |
+|---|---|---|
+| (a) 640 桁を超える整数 | `model.params.max_depth` に置いた Tune の job は、`Model.tune` の文（項目の path つき）で失敗する。予算が既定でも `off` でも同じ。0.24 では完了した。Fit は両方の版で、どちらの予算でも完了する。`max_depth` の search space の上限に置くと、両方の版で要求の処理が `OverflowError` で失敗する | なし。現実の設定では起きない |
+| (b) 読めない lineage | 状態の名前は増えていない（0.24.0 と 0.27.0 の `tuning/lineage.py` の差分で確認）。`unreadable` と `inconsistent` は、起動前の確認と worker が同じ関数 `require_continuable` で断る。読み取りの例外は、今と同じくそのまま上がる | なし |
+| (c) 範囲外の seed | 下の表 | 分類の行を足す |
+| (d) `estimate_tune_memory` | 製品の code は呼ばず、予算には `estimate_memory` を使う。呼ぶのは `test_p0118_tune_routes.py` だけで、0.27.0 で通る。変わった `MEMORY_NONE` は、この見積もりの範囲の計算用（上流の差分で確認） | なし |
+| (e) step 0 | `log` のない整数の範囲に `step: 0` を置いた新しい Tune は、両方の版で要求の時点で 422。`log: true` なら lizyml に渡す形から `step` を除くので（保存した config には残る）、両方の版で完了する。上流の変更は、study に保存された step 0 が対象。0.24 の checkpoint の記録がある study は、lineage の確認を通っても版の確認が断り、worker は読まない | なし |
+| (f) sampler の seed | 上の「再開」。古い乱数列を固定した test はない | 回帰 test を足す |
+
+**範囲外の seed（`-1`）:** `training.seed`、`split.random_state`、`training.early_stopping.inner_valid.random_state`、`calibration.params.seed` で同じ形になる。
+
+| | 0.24.0 | 0.27.0、修正なし | 0.27.0、この設計の試作 |
+|---|---|---|---|
+| 予算が既定の Fit | job が失敗。項目名なし | 422。「メモリを見積もれない」「検査を切る」と案内 | 422。`path` が項目、直し方は seed の範囲 |
+| 予算が既定の Tune | 項目によって、job が失敗または完了 | job が `TRAINING_MEMORY_REFUSED`。同じ誤った案内 | job が `BACKEND_INPUT_REJECTED`、直し方は seed の範囲 |
+| 予算 `off` の Fit と Tune | 上と同じ | job が分類なしの `LizyMLError` | job が `BACKEND_INPUT_REJECTED` |
+
+0.24 で `training.early_stopping.inner_valid.random_state = -1` の Tune は完了したが、0.27 では断られる。
+
+#### 設計
+
+1. **分類の行を 1 つ足す**（`backends/lizyml/error_mapping.py`）。code が `CONFIG_INVALID` で、`context["reason"]` が `seed_out_of_range` と等しいときだけ、`input` に分類する。直し方は `Set the seed to a whole number from 0 to 4294967295, then run again`。`context` は `field` だけを通す。ほかの `CONFIG_INVALID` は、今までどおり分類しない。
+2. **Fit の 422 が項目を示す**（`services/memory_guard.py`）。分類された拒否の `context` に `field` があれば `path` に入れ、なければ今と同じ空にする。
+3. **起動を断られた理由を画面に出す**（`frontend/src/pages/WorkspacePage.tsx` の `startJob`）。この処理は Fit と Tune で共通なので、両方を変える。応答が `VALIDATION_ERROR` なら、既にある `getValidationErrors` と `summarizeValidationErrors` で、`Fit failed: ` / `Tune failed: ` のあとに最初の理由を出す。設定の保存と Import が使っているものと同じ。それ以外の失敗の表示は変えない。これで、メモリの予算で断られた Fit（P-0118）と、search space を断られた Tune の理由も画面に出る。
+4. **依存と fixture:** 次を同じ PR で更新する。`pyproject.toml`、`uv.lock`、`tests/fixtures/lizyml/` の撮り直しと README の記録、画面側の写し、過去の版の 3 か所（`scripts/pickle_compat_matrix.sh` と `nightly.yml` の `PAST_VERSIONS`、`tests/bench/test_bench_pickle_compat.py` の `PAST_MINORS`）を `0.24.0 0.25.0 0.26.0` に。
+5. **文書:** BLUEPRINT の `POST /fit` の説明、error の分類表（`CONFIG_INVALID` の扱い）、保存形式の版の範囲、`docs/api.md`、CHANGELOG。
+6. **0.24 の job の見本:** 更新の前に 0.24.0 で作った Fit、完了した Tune、2 試行で一時停止した Tune を `tests/fixtures/lizyml024/` に置く。
+
+**変える既存 test:** `tests/test_p0117_error_mapping.py::test_a_code_the_table_does_not_know_stays_generic_with_its_code` の前提の 1 行（`CONFIG_INVALID` の行が表にない）だけを、「`CONFIG_INVALID` の行は seed の reason だけに合う」に替える。ほかの assert は変えない。
+
+#### Compatibility
+
+- **API:** 新しい code、endpoint、応答の項目はない。範囲外の seed の Fit は、予算があれば job を作らずに 422 `VALIDATION_ERROR` で断り、予算が `off` なら `BACKEND_INPUT_REJECTED` の job になる。Tune は予算によらず `BACKEND_INPUT_REJECTED` の job になる。要求に付いた config は、今と同じく 422 の前に workspace に保存される。
+- **保存済みの job:** 0.24 の Fit と完了した Tune は、指標、図、推論、書き出しが 0.27 で動く。再開（`/unpause`）、完了した Tune の Re-tune（`/retune`）、失敗した Tune の Resume（`/resume`）は、ほかの条件を満たし、0.24 と読める checkpoint の記録（`model_meta.json`）があれば、起動前に 400 `PICKLE_INCOMPATIBLE` で断る（P-0117 D3 のまま。記録のない job の扱いも変えない）。**0.24 で 1 試行でも終えてから一時停止した Tune は、更新後に再開できない。** release note に書く。最初の試行の前に一時停止し、study も checkpoint の記録もない Tune は再開できる（P-0134）。
+- **保存の形式:** 変わらない。0.27.0 で作った Fit でも、`model/metadata.json` の `format_version` は 5、LizyStudio の `meta.json` は 2。
+- **結果:** 一時停止して再開した Tune は、0.24 と違う試行を行う。
+
+#### Alternatives considered
+
+- **分類の行を足さずに版だけ上げる:** seed の誤りに、メモリの検査を切る案内が出る。採らない。
+- **画面か API で seed の範囲を検査する:** lizyml の規則の写しができ、上流の変更でずれる。採らない。
+- **`CONFIG_INVALID` をすべて `input` にする:** 利用者の設定が原因でない拒否まで含みうる。採らない。
+
+#### Acceptance criteria
+
+1. 本物の lizyml、thread と subprocess。「測定」の「再開」と同じ設定の 8 試行の Tune を、4 試行のあとで一時停止し、再開する。同じ job と study が 8 試行で完了し、最初の 4 試行はそのままで、8 つの条件がすべて違う。0.24.0 では、条件が 4 つしかなく失敗する。
+2. 範囲外の seed。入力の path は `training.seed`、`split.random_state`、`training.early_stopping.inner_valid.random_state`（`inner_valid_explicit` は true）、isotonic の `calibration.params.seed`。値は `-1`、`training.seed` は `4294967296` も。
+   - 予算が既定の Fit: 422 `VALIDATION_ERROR`、`validation_errors[].path` が上の path と同じ、文に seed の直し方がある。job はできない。
+   - 予算 `off` の Fit と、両方の予算の Tune: job が `failed`、error に `BACKEND_INPUT_REJECTED` と seed の直し方がある。Tune の試行は 1 つも記録されない。
+   - どの場合も、LightGBM の学習は 1 回も呼ばれない（422 で断る Fit も含む）。
+   - どの文にも `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` が出ない。
+3. `training.seed` と `split.random_state` の両方を `0`、または `4294967295` にした Fit と Tune の job が `completed` になる。
+4. 分類: seed の拒否と同じ形の `context` から `reason` を除いたものと、`reason` を別の語に替えたものは、分類しないまま。本物の reason だけが分類され、渡す `context` は `field` だけ。
+5. 画面: 起動を `VALIDATION_ERROR` で断られた 3 つの場合に、toast が `Fit failed: ` または `Tune failed: ` と最初の理由の文を 1 回だけ表示する。Fit の範囲外の seed、Fit のメモリの予算の超過、Tune の search space の拒否。ほかの code の失敗と、応答のない失敗の表示は、今と同じ。今の code で失敗する。
+6. 0.24 の見本。版の記録（モデルの metadata と checkpoint）が 0.24.0 であることを固定する。
+   - Fit と完了した Tune: 指標と推論（SHAP つき）が動く。図は、見本ごとに固定した一覧と一致し、すべて開ける。書き出した code の ZIP を展開し、中の `predict.py` で見本のデータを予測できる。書き出したモデルも、読み直して予測できる。
+   - 完了した Tune の Re-tune と、一時停止した Tune の再開: 同じデータを読み込んだ状態で 400 `PICKLE_INCOMPATIBLE`、`kind` は `lizyml_version_mismatch`。job は増えず、起動もせず、study は変わらない。元の job はそれぞれ `completed` と `paused` のまま。
+7. `tests/test_lizyml_fixture_freshness.py`、Nightly の pickle の検査の 2 つの step（`tests/bench/test_bench_pickle_compat.py` と `scripts/pickle_compat_matrix.sh`）、full CI が通る。
+
+#### Not covered
+
+- 640 桁を超える整数の分類と、search space に置いたときの `OverflowError`（0.24 から同じ）。
+- `/resume` を 0.24 の本物の失敗した Tune で確かめること。版の確認は `/retune` と同じ関数で行う。
+- `PUT /api/workspace/config` は、範囲外の seed を今と同じく受け付ける。断るのは Fit と Tune のとき。
+
+#### Decision
+
+- Codex critique: 3 round と差分の確認 1 回、最後は APPROVE。
+- 2026-12-25 **Accepted**（owner、[#876 comment 8064935721](https://github.com/nbx-liz/LizyStudio/issues/876#issuecomment-8064935721)）。

@@ -49,13 +49,13 @@ _ANY_LEVER = ("model.params", "Lower Max Depth, Num Leaves or n_estimators")
 
 _DEVICE_REASON = "memory_budget_device_not_cpu"
 #: The ``CONFIG_INVALID`` reasons ``Model.tune`` refuses a budgeted round with
-#: (lizyml 0.24.0), matched exactly.
+#: (lizyml 0.27.0), matched exactly.
 _ROUND_REASONS = frozenset(
     {_DEVICE_REASON, "memory_estimate_unsupported", "invalid_memory_budget"}
 )
 
 
-#: How lizyml 0.24.0 renders the error of a trial it stopped
+#: How lizyml 0.27.0 renders the error of a trial it stopped
 #: (``core/_tune_budget.py`` through ``trial_failure.describe_exception``).
 _REFUSED_TRIAL = (
     "LizyMLError: [TUNING_FAILED] Trial refused by memory_budget_bytes: reason="
