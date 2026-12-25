@@ -6761,3 +6761,97 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 - Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
 - 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
+
+### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted
+- **Related**: Issue #851、P-0125（データの照合）、P-0129（Workspace の lock と `launch_view`）、P-0119（受付、run token）、P-0132（前提の code）
+
+Gate-category: concurrency-ownership, shared-state-invariant
+
+#### Purpose
+
+起動し直し（unpause、Re-tune、Resume）は、読み込まれたデータが job のデータであることを確かめてから worker を始める。確認と job の受付の間に別のデータが読み込まれると、worker はその別のデータを読み、違いを見つけ（P-0125）、学習せずに失敗する。user は何も間違えていない。unpause では害が大きく、一時停止していた Tune が `failed` になる。
+
+**原因:** 要求は workspace のある時点の状態を確かめ、worker は後でもう一度 workspace を読む。その間、データの持ち主がいない。workspace がデータの読み込みを拒むのは受付のあとだけで（P-0129）、一時停止中の job は読み込みを意図して受け付ける。
+
+**測定:** HTTP API と本物の学習で測った。要求を `JobStore.admit` の直前で止め、別のデータを読み込み（200）、要求を進めた。
+
+| route | mode | `develop` | この設計の試作 |
+|---|---|---|---|
+| unpause | thread | completed | completed |
+| unpause | subprocess | **failed**、`DATA_MISMATCH` | completed |
+| Re-tune | thread、subprocess | **failed**、`DATA_MISMATCH` | completed |
+| Resume | thread、subprocess | **failed**、`DATA_MISMATCH` | completed |
+
+Fit と Tune はもう影響を受けない。P-0129 が、slot を取る step で入力を比べ、そこから読み込みを拒む。その subprocess の worker はまだ workspace をもう一度読むが、今はそこで何も変わらない。
+
+#### 設計
+
+1. **要求ごとに view を 1 つ取る。** 起動する 5 つの route（`/fit`、`/tune`、`/unpause`、`/retune`、`/resume`）は、workspace のデータを `WorkspaceState.launch_view()` で 1 回だけ取る。これは workspace の lock の下で全部の field を 1 step で写す。`/fit` と `/tune` はすでにそうしている。P-0125 の照合はその view に対して行う。
+2. **起動は workspace ではなくデータを受け取る。** 変えられない小さな `LaunchData` が、view の frame、その reference の path、view を取った時点の workspace の reset epoch（`WorkspaceState.current_epoch()`）を持つ。`start_fit_async`、`start_tune_async`、`start_retune_async` はそれを keyword `data` で受け取り、worker に渡す。subprocess の子はその path を受け取る。thread の Re-tune と Resume はその frame で学習する。thread の Fit、Tune、unpause は、今と同じく引数 `dataframe` で学習し、route はそれを同じ view から取る。どの worker も workspace のデータをもう一度読まない。ほかのこと（join、reset の柵、状態の記録、結果）は今の workspace に対して行う。frame は今と同じく読むだけ。
+3. **unpause では、job が保存した path ではなく view の path を使う**（今と同じ）。再起動のあとは保存した path がないことがあり、P-0125 は中身を比べる。
+4. **reset は今と同じく Re-tune と Resume を終わらせる。** 前の worker を待ったあと、次のどれかが成り立てば、launcher は子を今の文で失敗にする。
+   - 起動にデータがない（subprocess では path がない）。
+   - 今の workspace にそれがない（今と同じ）。
+   - launcher が入口で取る epoch（今と同じ）が view のものと違う。view と launcher の間に reset があったということで、そのあと何が読み込まれたかは問わない。
+
+   launcher の入口より後の reset に新しい規則は要らない。今と同じく受付を取り消す（`reset_gen`、run token）。`reset_gen` と、workspace の記録を柵で囲む epoch は、今と同じ所で取る。そのため、そのような起動のあとの `current_job_id` も今と同じ。
+5. **`data` がなければ、** launcher は入口で自分で view を取り、subprocess を走らせる補助の関数は、今と同じく渡された workspace を読む。そう呼ぶのは test だけ。
+
+P-0125 の照合は、route と学習の直前という今の場所に残す。新しい view は仕事を省く条件を足さないので、Firing rate は対象外とする。
+
+**保証:** データを確かめた時点から、起動は workspace のデータの後の変化に左右されない。確かめたデータで学習するか、学習しないかのどちらかになる。
+
+#### Impact scope
+
+- `services/_training_core.py`、`services/training.py`、`services/training_retune.py`、`api/jobs.py`、`api/retune.py`、`api/workspace.py`、test、BLUEPRINT §3.4.2（データの照合）、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API の形、OpenAPI、画面、`BackendAdapter`、保存の形式、job の状態、lock の順序、データの読み込みの答えは変えない。
+
+#### Compatibility
+
+- 上の表の起動し直しは、`failed` ではなく `completed` で終わる。
+- job は自分のデータで走り、workspace はその間に読み込まれたデータを見せる。thread の unpause は今もそう動く。job のあとも、workspace は新しいデータを持ち続ける。
+- **reset と新しい読み込みに重なった Re-tune**（確認、reset、同じデータの読み込み、子の作成の順）は、今は worker が同じデータを見つけるので学習する。これからは「No data loaded in workspace; cannot re-tune」で失敗する。user は job を頼んだあとで workspace を消している。起動の前後の reset について測ったほかの 7 つの順序では、答えも子の終わり方も今と同じ。
+- **まれな順序で答えが 1 つ変わる。** データなしで頼まれた Re-tune か Resume が前の worker を待つ間に、reset が終わってデータが読み込まれたとき。今は 409 `JOB_CONFLICT`、これからは 200。どちらも子は `cancelled` で、何も学習しない。
+- **memory:** Re-tune、Resume と subprocess の起動は、確かめた frame を worker が終わるまで持つ。差が出るのは、その間に別のデータを読み込んだときだけ。古い結果は持たない。
+- **今ある test:** 2 つを変える。`test_a_thread_child_whose_data_was_replaced_after_the_check_trains_nothing`（P-0125、2 通り）は、確認のあとに workspace のデータを取り替え、この Proposal がなくす失敗を期待している。別のデータを launcher の `data` で渡す形にして、worker 自身の照合の test として残す。`test_start_retune_async_subprocess_path_when_openmp_present` は、引数が決まった代わりの関数に新しい keyword を足す。`dataframe` で frame を入れる unpause の test と、`data` なしの直接の呼び出しは変えない。
+
+#### 覆えない範囲
+
+- **Re-tune か Resume の待ちの間の reset への答え:** 200 と `cancelled` の子の id。待ちが終わる前にデータがもう一度読み込まれていれば 409 `JOB_CONFLICT`（どちらも測定）。API の説明はどちらにも 409 を約束している。今と同じ。
+- **job を止めたがまだ workspace を消していない reset** の間に子が作られると、子は始まって走り続けることがある。今と同じ。
+- **worker が走っている間の reset** は、worker が次に flag を見たときに効く。それまでに Tune の最初の round が始まることがある。今と同じ。
+- **同じ path のまま disk の上で変わる file:** 子はもう一度読み、違いがあれば P-0125 が拒む。今と同じ。
+- **子が読むときにはもうない file:** 読み込みの error で job が失敗する。今と同じ。reset は upload を消し、upload した file への推論はその file を消す（P-0130 の「覆えない範囲」）。
+- **データを読み込まずに頼んだ Re-tune か Resume** は、要求の直後にデータが読み込まれても、子を今の文で失敗にする。
+- **そのような job の間と後に workspace が見せるデータ:** 新しいほうのデータ。
+- **起動し直しの間の config や探索空間の変更:** 起動し直しは job が保存した config を使う。
+
+#### Alternatives
+
+- **断る**（受付の step でもう一度比べ、409 `DATA_MISMATCH`）: 「workspace は走っている job のデータを見せる」を保てる。ただし Re-tune にはそのとき子の job があり、終わらせるか消すかしなければならない。user は、頼んだときに正しかった job のために、最初のデータを読み込み直すことになる。P-0129 が Fit と Tune で断るのは、config・探索の設定・データが 1 組だから。起動し直しは、データのほかをすべて job から取る。
+- **起動し直しの間はデータの読み込みを断る:** 受付の前にもう 1 つ lock の状態が要る。一時停止中の job は読み込みを受け付けなければならず、そうでないと再起動のあとに再開できない。
+- **job が保存した path を使う:** 再起動のあと upload がなくなっていれば誤り。
+
+#### Acceptance Criteria
+
+2 つの動作の順序を決める test は、片方を決めた場所で gate で止めて、もう片方を始める。両方とも決めた時間のうちに終わること。A は job のデータ、B は同じ形で別の file にある別のデータで、行に断りがなければどちらも HTTP で読み込む。**「A で学習した」** は、学習する process の中の spy が、最後の Fit の model が作られた frame の fingerprint を記録し、それが A のもので、学習の回数が 0 より多いことを指す。subprocess では本物の子を使い、起動し直しでは job が保存したものと違う path から A を読み込む。
+
+| # | 保証 | 順序 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 起動し直しは、確かめたデータを保つ | unpause、Re-tune、Resume を、それぞれ thread と subprocess で。データの確認のあと、launcher に入る前で要求を止める。B を読み込み、200 が返る。要求を進める | 200。job は `completed` で、A で学習した。workspace は B を見せたまま | 6 通りのうち 5 つが `DATA_MISMATCH` で落ちる。thread の unpause は通る |
+| 2 | frame と path は同じ読み込みのもの | unpause、Re-tune、Resume。subprocess で、route が view を取る直前と直後に gate を置く。(a) A の中身を別の file に写した C を 1 つ目の gate で、(b) B を 1 つ目の gate で、(c) C を 2 つ目の gate で読み込む。両方の mode で、(d) `launch_view` は A の view を渡し、workspace 自体は B を持つ | 子が本当に始まった path を確かめる。(a) C の path、A の中身で学習。(b) 409 `DATA_MISMATCH`、子の process はない。(c) A の path、A で学習。(d) A で学習し、子は A の path を受け取る。view のほかに workspace の field を読む route はここで落ちる | (c) は落ちる: 子が C の path を受け取る。(d) は route が view を取らないので届かない |
+| 3 | 受付のあとは何も変わらない | 5 つの route を両方の mode で。`set_data` で lock を通さずに B を workspace に入れる。Fit と Tune では slot を取ったあと launcher の本体が動く前、ほかでは前の worker を待つ間。待ちの間に HTTP で読み込むと 409 `WORKSPACE_LOCKED` | job は `completed` で、A で学習した。launcher の入口の spy は、どの route も、比べた frame と path を持つ `data` を渡すことを確かめる | thread の Re-tune と Resume、subprocess の 5 つ全部で学習が失敗する。spy は 10 通りすべてで落ちる |
+| 4 | unpause は、読み込まれた path を使う | 保存した path がなくなった、一時停止中の Tune。同じ中身を別の path から読み込む。subprocess | 終わりまで進み、A で学習した | 通る。通り続けること |
+| 5 | reset はやはり勝つ | Re-tune と Resume、両方の mode。reset を、(a) 前の worker を待つ間、(b) データの確認のあと子を作る前に行う。(c) は (a)、(d) は (b) のあとに A をもう一度読み込む | (a) 200、子は `cancelled`。(c) 409 `JOB_CONFLICT`、子は `cancelled`。(b) と (d) 200、子は「No data loaded in workspace; cannot re-tune」で `failed`。何も学習しない。slot と親の lock は空く | 測定: (a)(b)(c) は通る。(d) は落ちる: 学習する |
+| 6 | 要求の時点でデータがなければ、job にもない | Re-tune と Resume を、(a) データを読み込まずに、(b) subprocess で、reference に path のない frame で（`set_data`）。さらにそれぞれ、確認と受付の間に A を HTTP で読み込んで | 子は今の文で失敗し、何も学習しない | 後からの読み込みがなければ通る。あれば落ちる: 学習する |
+| 7 | 最後の照合は残る | A を読み込んだまま、launcher に B をデータとして渡す。thread の Re-tune と Resume は `data` で、subprocess の起動し直し 3 つは B の本物の file の path で、thread の unpause は `dataframe` で | `DATA_MISMATCH` で `failed`、学習は 0 回。子では checkpoint の複写もない | `data` には届かない。thread の unpause は通る |
+| 8 | ほかは変わらない | 今ある起動、起動し直し、reset、一時停止、P-0125、P-0129 の test を、上の 2 つのほかは変えずに回す | 通る | 通る |
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0133-critique-20261224T155934Z-8a5cb37a`）、どれも CHANGES_REQUESTED。最後の round の major 3 件への答えは、acceptance の 2 行と、答えが変わる場合の 1 つの明記で、本文に入れた。loop は上限で終わり、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-25 **Accepted**（owner、[#851 comment 8039814820](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039814820)）。承認された英語の本文は [comment 8039729805](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039729805)。
+- 実装での補足（PR #866 の review round 1）: データがなくて始まらない Re-tune / Resume は、`current_job_id` を slot を放したあとに書いていた。その間に始まった新しい Fit の id を、古い子の id で上書きできる。変更前の code でも起きる。`start_worker` が slot を放す前に書くようにした。単独の起動のあとの値、答え、子の状態は変わらない。
