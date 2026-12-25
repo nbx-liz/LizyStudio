@@ -1170,6 +1170,8 @@ Tune 時の評価メトリクスを Fit の `evaluation.metrics` とは独立し
 | Optimization Metric | Segment buttons（single select） | `tuning.evaluation.metrics[0]` | Optuna の objective として使用されるメトリクス。`ui_schema.option_sets.eval_metric[task]` から選択肢生成。`direction` は `metric_direction[task][metric]` から自動判定 |
 | Additional Metrics | Chip buttons（multi-select） | `tuning.evaluation.metrics[1..]` | Optuna が全メトリクスを計算するが objective は metrics[0] のみ。Optimization Metric は候補から除外 |
 
+config に metrics がなく、その Task の既定の metrics もまだ手元にない間は、読み込みが終わるか失敗するまで、どちらの欄も無効（P-0131）。編集は一覧全体を保存するので、その前の編集は既定の metrics を落とす。
+
 **Tune ボタン有効条件:**
 
 | 条件 | チェック方法 |

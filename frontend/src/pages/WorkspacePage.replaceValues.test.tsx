@@ -409,13 +409,44 @@ describe("what the server tells the Tune tab about its settings", () => {
       await openTab("Tune");
       expect(shownTune()).toEqual(meansTune(server.config));
     };
-    const holdSnapshot = () => {
+    const holdSnapshot = (end: "answers" | "fails" = "fails") => {
       let answerRead = () => {};
       page.slowSnapshot = new Promise((resolve) => {
         answerRead = resolve;
       });
-      page.snapshotFails = true;
+      page.snapshotFails = end === "fails";
       return () => act(async () => answerRead());
+    };
+    /** Neither control sends anything while the defaults are not known. */
+    const expectWaiting = async () => {
+      const before = server.sent.length;
+      const optimize = screen.getByRole("radio", { name: "logloss" });
+      for (const control of [optimize, button("auc_pr")]) {
+        expect(control).toBeDisabled();
+        await userEvent.click(control);
+      }
+      await settle();
+      expect(server.sent).toHaveLength(before);
+    };
+    /** The defaults are shown, and stay when a metric is added to them. */
+    const expectAdded = async () => {
+      expect(shownTune()).toMatchObject({
+        optimized: ["auc"],
+        additional: ["auc_pr", "brier", "logloss"],
+      });
+      await userEvent.click(button("precision_at_k"));
+      await settle();
+      expect(puts().at(-1)).toMatchObject({
+        tuning: {
+          evaluation: {
+            metrics: [...DEFAULTS, { precision_at_k: { k: 10 } }],
+          },
+        },
+      });
+      expect(shownTune()).toMatchObject({
+        optimized: ["auc"],
+        additional: ["auc_pr", "brier", "logloss", "precision_at_k"],
+      });
     };
 
     describe.each(["held", "failed"])("with the new read %s", (state) => {
@@ -479,6 +510,22 @@ describe("what the server tells the Tune tab about its settings", () => {
         optimized: ["auc"],
         additional: ["auc_pr", "brier", "logloss"],
       };
+      /** A regression page whose binary target save has not answered, though
+       * the Tune tab has read the snapshot already; the recovery read of a
+       * refused preset, which comes first with the new task, is held too. */
+      const recoveryFirst = async () => {
+        await openFit(splitOnly, {
+          ...REGRESSION,
+          data: { ...REGRESSION.data, target: "a" },
+        });
+        page.suggested = { y: "binary" };
+        page.outcome = "refused";
+        const answerRecovery = hold("GET /config");
+        await perform("Load Preset");
+        page.outcome = "saved";
+        const answerSave = await slowTarget("y", "binary");
+        return { answerRecovery, answerSave };
+      };
       const expectKept = async () => {
         expect(server.config).toMatchObject({ task: "binary" });
         expect(shownTune()).toMatchObject(suggested);
@@ -510,16 +557,7 @@ describe("what the server tells the Tune tab about its settings", () => {
       it.each(["open", "closed"])(
         "are those of the task a recovery read tells first; Tune tab %s then",
         async (tab) => {
-          await openFit(splitOnly, {
-            ...REGRESSION,
-            data: { ...REGRESSION.data, target: "a" },
-          });
-          page.suggested = { y: "binary" };
-          page.outcome = "refused";
-          const answerRecovery = hold("GET /config");
-          await perform("Load Preset");
-          page.outcome = "saved";
-          const answerSave = await slowTarget("y", "binary");
+          const { answerRecovery, answerSave } = await recoveryFirst();
           if (tab === "closed") await openTab("Fit");
           await act(async () => answerRecovery());
           await settle();
@@ -528,6 +566,61 @@ describe("what the server tells the Tune tab about its settings", () => {
           await expectKept();
         },
       );
+
+      it("are waited for, also through a preset, before they can be edited", async () => {
+        const { answerRecovery, answerSave } = await recoveryFirst();
+        const answerRead = holdSnapshot("answers");
+        await act(async () => answerRecovery());
+        await settle();
+        await answerSave();
+        await perform("Load Preset");
+        expect(server.config).toMatchObject({ split: { n_splits: 3 } });
+        await expectWaiting();
+        await answerRead();
+        await settle();
+        await expectAdded();
+      }, 15_000);
+    });
+
+    it("are waited for when the Tune tab is first opened", async () => {
+      await openFit(splitOnly, untuned(FROM));
+      const answerRead = holdSnapshot("answers");
+      await openTab("Tune");
+      await expectWaiting();
+      await answerRead();
+      await settle();
+      await expectAdded();
+    });
+
+    it("are not waited for once their read has failed", async () => {
+      await openFit(splitOnly, untuned(FROM));
+      const answerRead = holdSnapshot();
+      await openTab("Tune");
+      await expectWaiting();
+      await answerRead();
+      await settle();
+      await userEvent.click(button("logloss"));
+      await settle();
+      expect(puts()).toHaveLength(1);
+      expect(puts()[0]).toMatchObject({
+        tuning: { evaluation: { metrics: ["auc", "logloss"] } },
+      });
+    });
+
+    it("are not waited for when the config has its own", async () => {
+      const own = {
+        ...untuned(FROM),
+        tuning: { ...untuned(FROM).tuning, evaluation: { metrics: ["brier"] } },
+      };
+      await openFit(splitOnly, own);
+      const answerRead = holdSnapshot("answers");
+      await openTab("Tune");
+      await userEvent.click(button("logloss"));
+      await settle();
+      expect(puts().at(-1)).toMatchObject({
+        tuning: { evaluation: { metrics: ["brier", "logloss"] } },
+      });
+      await answerRead();
     });
 
     it.each(OPERATIONS)("go when the task changes; %s", async (operation) => {
@@ -549,6 +642,7 @@ describe("what the server tells the Tune tab about its settings", () => {
       await perform(operation);
       if (operation === "Apply to Fit") await openTab("Tune");
       expect(shownTune()).toMatchObject({ optimized: ["auc"], additional: [] });
+      await expectWaiting();
       await answerRead();
     });
   });

@@ -167,7 +167,7 @@ export function TuneTab({
   // (no task) returns empty defaults and an empty effective, and
   // running this before the user picks a task would pollute the cache
   // with a transient empty result.
-  const { data: tuningSnapshot } = useTuningSnapshot({
+  const { data: tuningSnapshot, isPending } = useTuningSnapshot({
     enabled: !!task,
     configTask: config.task,
   });
@@ -331,6 +331,7 @@ export function TuneTab({
             evaluation={evaluation}
             tuningParams={tuningParams}
             defaultEvaluationMetrics={defaultEvaluationMetrics}
+            defaultsPending={isPending}
           />
         </AccordionContent>
       </AccordionItem>
