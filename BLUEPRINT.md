@@ -234,6 +234,7 @@ class BackendCore(Protocol):
         # unpause の起動前に、tune(resume=True) が拒否する study を CheckpointIncompatibleError で拒否する
         # lizyml adapter は、SQLite の study の隣の checkpoint sidecar（model_meta.json の lizyml_version）が
         # 今の lizyml と major.minor で違う study も拒否する（P-0117 D3 (A-2)）
+        # 保存先にその job の study がなく（lineage が absent）sidecar もなければ、試行が 1 つもないので受け付ける（P-0134）
     def preflight_checkpoint_dir(self, job_dir: Any) -> None: ...  # H-0062
         # tune 開始前に書き込み権限と picklable 性を検証。問題があれば PICKLE_PREFLIGHT_FAILED を raise
 
@@ -416,6 +417,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
 - **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
+- **INV-LC-7**（job の削除、P-0132）: `JobStore.delete` は job ごとに、directory の再確認、`meta.json` の削除、残りの file の削除を、lifecycle lock の 1 つの区間で行う。lifecycle の操作（cancel、pause、reset、受付、commit）と store の `request_cancel` / `request_pause` は、その全体の前か後にだけ入る。`meta.json` を最初に消すので、読み手（lock を取らない）が delete のために file を失ったら、`meta.json` もない。`get` はそれを確かめて `None`（404）を返し、`meta.json` が残っていれば元の error を上げる。cascade の走査と model cache は lock の外。違反: cancel が消えかけの directory を見て 500 を返す、または CANCEL file を置いて directory が残る。対象外: 削除のあとに書く worker とその subprocess、unpause の前の検査、推論の保存（Issue #626、`tests/regression/test_reg_0856_*.py`）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`JobLifecycle.lock` → `WorkspaceState` の lock（葉。workspace の書き込みの区間、P-0129。逆の順では取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
 
@@ -427,6 +429,8 @@ paused  → failed       (複数 paused の recover)
 
 - **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
 - **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
+
+**起動するデータ（P-0133）:** 起動する 5 つの route（`/fit`、`/tune`、`/unpause`、`/retune`、`/resume`）は、workspace のデータを `WorkspaceState.launch_view()` で 1 回だけ取り、照合したその view を `LaunchData`（frame、path、view の時点の reset epoch）として launcher に渡す。worker は workspace のデータを読み直さない。subprocess の子はその path を、thread の Re-tune / Resume はその frame を、thread の Fit / Tune / unpause は同じ view から取った `dataframe` を使う。確認のあとに別のデータが読み込まれても、job は確かめたデータで学習し、workspace は新しいデータを見せる。Re-tune / Resume の子は、前の worker を待ったあと、起動のデータがない（subprocess では path がない）、今の workspace にない、view のあと launcher の入口までに reset があった、のどれかなら、学習せずに `failed` になる。launcher の入口より後の reset は、受付の取り消しで止まる（P-0119）。
 
 `n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
@@ -2013,6 +2017,8 @@ Optimization History → Best Params → Score → Learning Curve → Plots（�
 
 レスポンスには削除された全 job_id のリストが含まれる。UI はこのリストを元にローカル状態を更新する。
 
+file の削除は可能な分だけ行う。file system が拒んで directory が残っても、応答は変わらず、server の log に `event='job.delete_incomplete'` の warning が job ごとに 1 行出る（P-0132）。
+
 ##### Running ジョブ
 
 **Tune Running:**
@@ -3075,7 +3081,7 @@ lizystudio_active_jobs 0.0
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
 | `PICKLE_PREFLIGHT_FAILED` | Tune 開始前の pickle 事前検証失敗（書き込み権限/picklable 検査）(H-0062) | 400 |
-| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3） | 400 |
+| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134） | 400 |
 | `REFIT_REQUIRED` | 旧い backend の版で作ったモデルで、その操作に必要なものが無い。再 Fit が必要（P-0116 D4）。`details.kind` は `shap_per_fold_state_missing`（SHAP の重要度と plot）または `export_param_names`（Tune した job の export-code、`details.names` に該当する名前） | 400 |
 | `PARENT_LOCKED` | 同一 parent への Re-tune/Resume が既に実行中 (H-0062) | 409 |
 | `PARENT_HAS_ACTIVE_CHILDREN` | DELETE 対象 parent に active children がある（cascade=true 必須）(H-0062) | 409 |

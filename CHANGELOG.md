@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
 - A new job or inference never gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
 - An inference whose files cannot all be written no longer appears in the history (P-0130).
+- Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
+- Opening a job at the moment it is deleted answers `404 JOB_NOT_FOUND`. It could answer `500` (P-0132).
+- When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
+- Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
+- A Re-tune or a Resume of a failed Tune that is starting while the workspace is reset and data is loaded again no longer trains; its job fails with "No data loaded in workspace; cannot re-tune" when the reset came before the job was launched (P-0133).
+- A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
 
 ### Added
 

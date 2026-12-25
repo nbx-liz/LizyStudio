@@ -16,10 +16,11 @@ the versions it records.  The lineage-state checks stay in
 The sidecar lives beside the study's SQLite file: ``run_tune`` builds the
 storage URL from the same job directory it passes as ``checkpoint_dir``
 (``services/training.py`` ``run_tune``), and the tune bridge saves the
-checkpoint, sidecar included, before every progress call a pause can be
-raised from (``lifecycle_mixin.tune``).  So a paused job with a study and
-no sidecar is a failed save, not a legitimate state, and it is refused,
-like a sidecar that cannot be read or names no parseable version (DC1).
+checkpoint, sidecar included, before reporting each finished trial
+(``lifecycle_mixin.tune``). A missing sidecar is refused except
+when the lineage is ``absent`` (P-0134): reading the storage before the
+first trial can create an empty database, with no trial to version-check.
+An existing sidecar must always be readable and name a compatible version.
 """
 
 from __future__ import annotations
