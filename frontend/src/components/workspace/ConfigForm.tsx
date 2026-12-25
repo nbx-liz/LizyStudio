@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionContent,
@@ -12,8 +12,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { surfaceWriteFailure } from "@/hooks/surfaceWriteFailure";
+import { surfaceAutomaticWriteFailure } from "@/hooks/surfaceWriteFailure";
 import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
 import { CalibrationSection } from "./CalibrationSection";
 import {
@@ -39,10 +40,16 @@ import {
 } from "./metric-options";
 import { NumberInput } from "./NumberInput";
 
+/** `automatic`: the page completes the config; the user changed nothing. */
+export type ConfigChangeHandler = (
+  config: Record<string, unknown>,
+  options?: { automatic?: boolean },
+) => unknown;
+
 interface ConfigFormProps {
   schema: Record<string, unknown>;
   config: Record<string, unknown>;
-  onChange: (config: Record<string, unknown>) => void;
+  onChange: ConfigChangeHandler;
   hiddenFields?: string[];
   task?: string | null;
   uiSchema?: import("@/api/types").UiSchema;
@@ -92,12 +99,22 @@ export function ConfigForm({
   // from the stale snapshot and wipe the first effect's write.
   const configRef = useRef(config);
   configRef.current = config;
+  const [openSections, setOpenSections] = useState([
+    "model",
+    "training",
+    "evaluation",
+  ]);
+  // P-0129: the automatic resets below wait for the end of the lock, and of an
+  // operation that replaces the config (P-0131).
+  const { configLocked, replacing } = useWorkspaceLockState();
+  const locked = configLocked || replacing;
 
   const handleFieldChange = useCallback(
-    (path: string[], value: unknown) => {
+    (path: string[], value: unknown, options?: { automatic?: boolean }) => {
       const updated = setNestedValue(configRef.current, path, value);
       configRef.current = updated;
-      onChange(updated);
+      if (options) onChange(updated, options);
+      else onChange(updated);
     },
     [onChange],
   );
@@ -147,7 +164,7 @@ export function ConfigForm({
       // await here — auto-reset effects are React effect callbacks,
       // and awaiting would change their scheduling semantics in ways
       // we have not green-lit. P-0110: a refused write (422 / 409) is
-      // shown through `surfaceWriteFailure` instead of being dropped.
+      // shown through `surfaceAutomaticWriteFailure` instead of being dropped.
       void funnel
         .enqueueWrite({
           kind: "patch",
@@ -155,7 +172,7 @@ export function ConfigForm({
           value,
           reason: "auto-reset",
         })
-        .then(surfaceWriteFailure);
+        .then(surfaceAutomaticWriteFailure);
     },
     [funnel, handleFieldChange],
   );
@@ -174,7 +191,7 @@ export function ConfigForm({
           patches,
           reason: "auto-reset",
         })
-        .then(surfaceWriteFailure);
+        .then(surfaceAutomaticWriteFailure);
     },
     [funnel, handleFieldsChange],
   );
@@ -237,7 +254,7 @@ export function ConfigForm({
   useEffect(() => {
     // Same guard as the objective/metric effect below: avoid partial-PUT
     // races while the config is still being seeded by useDataPanel.
-    if (!config.config_version) return;
+    if (locked || !config.config_version) return;
     if (
       filteredInnerValidOptions.length > 0 &&
       !filteredInnerValidOptions.includes(currentInnerValid)
@@ -262,6 +279,7 @@ export function ConfigForm({
     currentInnerValid,
     enqueueAutoResetMany,
     config.config_version,
+    locked,
   ]);
 
   // Calibration
@@ -285,13 +303,20 @@ export function ConfigForm({
   // previous value, reverting the user's intent. Wait for the next
   // render after useConfigSync flushes and configRef.current catches up.
   useEffect(() => {
-    if (!config.config_version) return;
+    if (locked || !config.config_version) return;
     if (task && config.task && task !== config.task) return;
     if (task && task !== "binary" && calibration !== null) {
       // P-0092 Phase 2: funnel-routed auto-reset.
       enqueueAutoReset(["calibration"], null);
     }
-  }, [task, calibration, enqueueAutoReset, config.config_version, config.task]);
+  }, [
+    task,
+    calibration,
+    enqueueAutoReset,
+    config.config_version,
+    config.task,
+    locked,
+  ]);
 
   // Resolve options for objective/metric kinds from option_sets
   const getOptionsForHint = useCallback(
@@ -385,7 +410,7 @@ export function ConfigForm({
     // completes, we would emit a duplicate auto-reset PUT. Bailing
     // while flushing lets the in-flight PUT land and re-fires us
     // through the cache update path after it completes.
-    if (funnel?.isFlushing()) return;
+    if (locked || funnel?.isFlushing()) return;
     if (!task || !uiSchema?.option_sets) return;
     // Issue #107 regression guard: skip auto-select while the config is
     // still empty or only partially seeded. Writing to an empty config
@@ -465,6 +490,7 @@ export function ConfigForm({
     // hook deps exhaustive without re-triggering on flush state
     // changes (which do not produce renders on their own).
     funnel,
+    locked,
   ]);
 
   if (!rawProperties) return null;
@@ -504,7 +530,8 @@ export function ConfigForm({
       )}
       <Accordion
         type="multiple"
-        defaultValue={["model", "training", "evaluation"]}
+        value={openSections}
+        onValueChange={setOpenSections}
       >
         {sections.map(([sectionName, sectionProp]) => {
           const sectionValue =
@@ -706,7 +733,12 @@ export function ConfigForm({
             <AccordionTrigger className="py-1.5 text-sm font-medium hover:bg-muted/50">
               Evaluation
             </AccordionTrigger>
-            <AccordionContent>
+            {/* P-0131: MetricsChips corrects the metrics of a new task, so it
+                stays mounted, unseen, while the section is closed. */}
+            <AccordionContent
+              forceMount
+              hidden={!openSections.includes("evaluation")}
+            >
               <div className="lzs-form pl-[18px] pt-2">
                 <MetricsChips
                   // Issue #272: pass the persisted ``config.task`` (not
@@ -722,6 +754,11 @@ export function ConfigForm({
                   metricsByTask={evalMetricMap(uiSchema)}
                   onChange={(metrics) => {
                     handleFieldChange(["evaluation", "metrics"], metrics);
+                  }}
+                  onAutoChange={(metrics) => {
+                    handleFieldChange(["evaluation", "metrics"], metrics, {
+                      automatic: true,
+                    });
                   }}
                   // Issue #529: suppress the task-change auto-reset
                   // until the seed config has landed. Without this gate,

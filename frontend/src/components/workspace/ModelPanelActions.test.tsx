@@ -35,7 +35,7 @@ const PRESETS: ConfigPreset[] = [
 ];
 
 const baseProps = {
-  running: false,
+  locked: false,
   config: { task: "binary" } as Record<string, unknown>,
   canUndo: false,
   canRedo: false,

@@ -1,4 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
+import { useConfigWritePending } from "@/hooks/useConfigWritePending";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import type { TuneRound } from "./types";
 
 export interface ConvergenceSignalPanelProps {
@@ -10,6 +13,8 @@ export function ConvergenceSignalPanel({
   rounds,
   onApplyToFit,
 }: ConvergenceSignalPanelProps) {
+  const { configLocked } = useWorkspaceLockState();
+  const writePending = useConfigWritePending(useConfigWriteFunnelOptional());
   const lastRound = rounds[rounds.length - 1];
 
   const improvement =
@@ -39,7 +44,11 @@ export function ConvergenceSignalPanel({
             further tuning needed.
           </p>
         </div>
-        <Button size="sm" onClick={onApplyToFit} disabled={!onApplyToFit}>
+        <Button
+          size="sm"
+          onClick={onApplyToFit}
+          disabled={!onApplyToFit || configLocked || writePending}
+        >
           Apply Best Params to Fit
         </Button>
       </div>

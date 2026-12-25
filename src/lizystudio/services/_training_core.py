@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,8 @@ from lizystudio.services._job_warnings import JobWarningCollector, capture_job_w
 from lizystudio.services.jobs import Job, JobStore
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from lizystudio.services.workspace import WorkspaceState
     from lizystudio.ws.progress import ProgressBroadcaster
 
@@ -76,6 +79,23 @@ from lizystudio.backends.exceptions import (  # noqa: E402, F401
 
 class PreviousJobStillRunningError(Exception):
     """Raised when a previous job thread is still alive after join timeout."""
+
+
+@dataclass(frozen=True)
+class LaunchData:
+    """The data checked for one launch (P-0133); the frame is read-only."""
+
+    dataframe: pd.DataFrame | None
+    path: str | None
+    epoch: int
+
+    @classmethod
+    def from_view(cls, view: WorkspaceState) -> LaunchData:
+        return cls(
+            dataframe=view.dataframe,
+            path=view.data_ref.path if view.data_ref is not None else None,
+            epoch=view.current_epoch(),
+        )
 
 
 def _make_cancel_aware_cb(
@@ -430,16 +450,25 @@ def start_worker(
     wrote the terminal) and raises :class:`AdmissionRefused`. A failed join
     or thread start aborts the admission — back to ``paused`` for an
     unpause, ``cancelled`` with CANCEL, ``failed`` otherwise — and re-raises.
+
+    A launch that passed the gate points the workspace at its job before the
+    thread starts (P-0127), and leaves it there when the start fails.
     """
     try:
         join(ws)
         error = precheck() if precheck is not None else None
         if error is not None:
+            # Publish the failed launch before abort releases the slot to
+            # a newer launch, with the same reset fence as a normal start.
+            ws.note_current_job(token.job_id, epoch=epoch)
             emit_effects(job_store, broadcaster, job_store.abort(token, error))
             return False
         if not job_store.start(token):
             raise AdmissionRefused(token.job_id, "revoked", None)
         thread = threading.Thread(target=run, daemon=True)
+        # P-0127: after the join, so the previous worker's completion cannot
+        # overwrite it; before the start, so this worker's own comes later.
+        ws.note_current_job(token.job_id, epoch=epoch)
         thread.start()
     except Exception as exc:
         effects = job_store.abort(token, f"{type(exc).__name__}: {exc}")
@@ -464,12 +493,14 @@ def _run_subprocess_job(
     missing_data_error: str = "No data loaded — cannot run subprocess job",
     resume_from_existing_study: bool = False,
     epoch: int,
+    data: LaunchData | None = None,
 ) -> Job:
     """Run a job via subprocess and update workspace state.
 
-    Shared by fit, tune, and retune subprocess paths. *epoch* is the
-    workspace reset generation the launcher captured (P-0114); workspace
-    writes from an older generation are dropped. P-0119: a missing dataset
+    Shared by fit, tune, and retune subprocess paths. The launch supplies
+    its checked data path. Direct callers without *data* use the workspace.
+    *epoch* is the workspace reset generation the launcher captured (P-0114);
+    workspace writes from an older generation are dropped. P-0119: a missing dataset
     aborts the admission; otherwise the parent's reconcile commits the
     child's result through *token* (no ``finally`` metric any more — the
     commit's effects carry the one metric).
@@ -477,7 +508,12 @@ def _run_subprocess_job(
     from lizystudio.services.subprocess_runner import run_job_in_subprocess
     from lizystudio.services.workspace import get_backend_name
 
-    if ws.data_ref is None or not ws.data_ref.path:
+    if data is None:
+        ref = ws.data_ref
+        data_path = ref.path if ref is not None else None
+    else:
+        data_path = data.path
+    if not data_path:
         emit_effects(job_store, broadcaster, job_store.abort(token, missing_data_error))
         ws.note_current_job(job.job_id, epoch=epoch)
         sync_job(job, job_store)
@@ -497,7 +533,7 @@ def _run_subprocess_job(
         job_store=job_store,
         broadcaster=broadcaster,
         backend_name=get_backend_name(ws),
-        data_path=ws.data_ref.path,
+        data_path=data_path,
         token=token,
         # P-0118: the child applies this budget; it never reads the env.
         memory_budget_bytes=memory_budget_of(ws.backend),

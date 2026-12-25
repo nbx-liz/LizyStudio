@@ -12,6 +12,7 @@ metadata symbols are re-exported here for backward compatibility with
 from __future__ import annotations
 
 import builtins
+import contextlib
 import logging
 import shutil
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import Request
 
 from lizystudio.backends.types import DataRef
+from lizystudio.services._id_ledger import LEDGER_NAME
 from lizystudio.services._job_active_slot import ActiveJobSlot
 from lizystudio.services._job_control_flags import JobControlFlags
 from lizystudio.services._job_lifecycle import JobLifecycle
@@ -95,6 +97,10 @@ class JobStore(JobStoreLifecycle):
         # kept (aliasing the metadata store's) for call sites that read it.
         self._meta = JobMetadataStore(jobs_dir)
         self.jobs_dir = self._meta.jobs_dir
+        try:
+            self._meta.import_existing_ids()
+        except OSError:
+            _logger.exception("Could not import used IDs from %s", jobs_dir)
         self._slot = ActiveJobSlot(self._meta, metrics)
         self._flags = JobControlFlags(self._meta)
         self._lineage = JobLineage(self._meta)
@@ -197,7 +203,7 @@ class JobStore(JobStoreLifecycle):
             self._meta.update(job)
 
     def delete(self, job_id: str, *, cascade: bool = False) -> builtins.list[str]:
-        """Delete a job directory. Returns the list of removed job IDs.
+        """Delete a job directory under the lifecycle lock, one job at a time.
 
         Cross-concern orchestration: walks the lineage subtree
         (``JobLineage``), removes the directories (``JobMetadataStore``
@@ -206,37 +212,40 @@ class JobStore(JobStoreLifecycle):
         When *cascade* is True (H-0062), the entire descendant subtree is
         removed recursively.  When False only the requested job is
         removed (existing children become orphaned).  An empty list is
-        returned when the job does not exist.
+        returned when the job does not exist. Removal is best effort;
+        return the collected job IDs.
         """
-        if not self._meta.job_dir(job_id).exists():
-            return []
-
-        removed: builtins.list[str] = []
-        if cascade:
-            # Iterative BFS to collect all descendants first so we never
-            # rmtree a directory while we still need to enumerate its
-            # siblings.
-            queue: builtins.list[str] = [job_id]
-            while queue:
-                current = queue.pop()
-                removed.append(current)
+        root = self.jobs_dir.resolve()
+        ledger = (root / LEDGER_NAME).resolve()
+        targets: builtins.list[tuple[str, Path]] = []
+        queue = [job_id]
+        # Collect the descendants before removing any directories.
+        while queue:
+            current = queue.pop()
+            target = self._meta.job_dir(current)
+            if target.parent != root or target == ledger:
+                continue
+            # A descendant discovered by a scan may have been deleted
+            # concurrently. Still visit its children and include its ID.
+            if not target.is_dir() and (current == job_id or target.exists()):
+                continue
+            targets.append((current, target))
+            if cascade:
                 queue.extend(self._lineage.get_child_job_ids(current))
-        else:
-            removed.append(job_id)
 
-        for jid in removed:
-            target = self._meta.job_dir(jid)
-            if target.exists():
-                # ignore_errors: a concurrent request_cancel (#152) can
-                # briefly stage a tempfile inside the victim tree, and
-                # rmtree's listdir → unlink cycle sees the stale entry
-                # and raises FileNotFoundError. The file is about to be
-                # deleted anyway; swallow the transient error instead
-                # of propagating it out of delete().
-                shutil.rmtree(target, ignore_errors=True)
+        for jid, target in targets:
+            with self._lc.lock:
+                if target.is_dir():
+                    # Remove the row first so readers can recognize a delete.
+                    with contextlib.suppress(OSError):
+                        (target / "meta.json").unlink()
+                    # Best effort even if the filesystem refuses an unlink.
+                    shutil.rmtree(target, ignore_errors=True)
+                    if target.exists():
+                        _logger.warning("event='job.delete_incomplete' job=%s", jid)
             # Drop any cached deserialised model for this job (H-0084).
             self.model_cache.clear_for(str(self._meta.path_for(jid, "model")))
-        return removed
+        return [jid for jid, _ in targets]
 
     # --- H-0062 lineage + per-parent retune lock — delegated to JobLineage (#451) ---
 
@@ -284,7 +293,8 @@ class JobStore(JobStoreLifecycle):
     def request_cancel(self, job_id: str) -> None:
         """Mark a job for cancellation (H-0011 / Issue #152). See
         :meth:`JobControlFlags.request_cancel`."""
-        self._flags.request_cancel(job_id)
+        with self._lc.lock:
+            self._flags.request_cancel(job_id)
 
     def is_cancel_requested(self, job_id: str) -> bool:
         """Check whether cancellation was requested (hot cooperative-cancel
@@ -299,7 +309,8 @@ class JobStore(JobStoreLifecycle):
     def request_pause(self, job_id: str) -> None:
         """Mark a job for pause (R-1.4 / Issue #360 / P-0099 v3-20c). See
         :meth:`JobControlFlags.request_pause`."""
-        self._flags.request_pause(job_id)
+        with self._lc.lock:
+            self._flags.request_pause(job_id)
 
     def is_pause_requested(self, job_id: str) -> bool:
         """Check whether a pause request has been observed. See

@@ -24,6 +24,12 @@ import pandas as pd
 from lizystudio.backends.base import BackendAdapter
 from lizystudio.backends.types import DataRef
 from lizystudio.security import validate_path_within  # noqa: E402
+from lizystudio.services._id_ledger import (
+    LEDGER_NAME,
+    MAX_ID_DRAWS,
+    IdCandidatesExhaustedError,
+    IdLedger,
+)
 from lizystudio.services.data import load_dataframe, make_data_ref
 from lizystudio.services.jobs import Job, JobStore
 from lizystudio.storage.versions import (
@@ -47,11 +53,16 @@ class InferenceRecord:
     warnings: list[str]
 
 
+class InferenceIdInUseError(RuntimeError):
+    """An inference ID has already been reserved or has a directory."""
+
+
 class InferenceStore:
     """Disk-backed inference record store."""
 
     def __init__(self, jobs_dir: Path) -> None:
         self.jobs_dir = jobs_dir
+        self._ids = IdLedger(jobs_dir)
 
     def _inf_dir(self, job_id: str, inf_id: str) -> Path:
         candidate = (self.jobs_dir / job_id / "inferences" / inf_id).resolve()
@@ -60,6 +71,37 @@ class InferenceStore:
 
     # --- CRUD ---
 
+    def create(
+        self,
+        *,
+        job_id: str,
+        data_ref: DataRef,
+        has_ground_truth: bool,
+        warnings: list[str],
+        predictions: pd.DataFrame,
+        metrics: dict[str, Any] | None = None,
+    ) -> InferenceRecord:
+        """Choose a fresh ID and return the record saved under it."""
+        self._ids.import_existing()
+        for _ in range(MAX_ID_DRAWS):
+            record = InferenceRecord(
+                inf_id=f"inf_{uuid4().hex[:8]}",
+                job_id=job_id,
+                data_ref=data_ref,
+                has_ground_truth=has_ground_truth,
+                created_at=datetime.now(UTC).isoformat(),
+                row_count=data_ref.shape[0],
+                warnings=warnings,
+            )
+            try:
+                self.save(record, predictions, metrics)
+            except InferenceIdInUseError:
+                continue
+            return record
+        raise IdCandidatesExhaustedError(
+            f"All {MAX_ID_DRAWS} inference ID candidates were already in use"
+        )
+
     def save(
         self,
         record: InferenceRecord,
@@ -67,13 +109,18 @@ class InferenceStore:
         metrics: dict[str, Any] | None = None,
     ) -> None:
         """Persist an inference record with its predictions."""
-        d = self._inf_dir(record.job_id, record.inf_id)
-        d.mkdir(parents=True, exist_ok=True)
-
-        # meta.json — routed through the versioned writer (C-9 / H-0081).
-        meta = asdict(record)
-        meta["data_ref"]["shape"] = list(meta["data_ref"]["shape"])
-        write_versioned_json(d / "meta.json", meta)
+        self._inf_dir(record.job_id, record.inf_id)
+        self._ids.import_existing()
+        if not self._ids.claim(record.inf_id):
+            raise InferenceIdInUseError(record.inf_id)
+        parent = (self.jobs_dir / record.job_id / "inferences").resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+        # Let mkdir collide with an existing entry, including a dangling link.
+        d = parent / record.inf_id
+        try:
+            d.mkdir()
+        except FileExistsError as exc:
+            raise InferenceIdInUseError(record.inf_id) from exc
 
         # predictions.parquet
         predictions.to_parquet(d / "predictions.parquet", index=False)
@@ -92,6 +139,11 @@ class InferenceStore:
                 json.dumps(metrics, ensure_ascii=False, default=str),
                 encoding="utf-8",
             )
+
+        # Publish only once all inference artifacts have been written.
+        meta = asdict(record)
+        meta["data_ref"]["shape"] = list(meta["data_ref"]["shape"])
+        write_versioned_json(d / "meta.json", meta)
 
     def get(self, job_id: str, inf_id: str) -> InferenceRecord | None:
         """Load an inference record by ID."""
@@ -140,7 +192,7 @@ class InferenceStore:
         if not self.jobs_dir.exists():
             return records
         for job_dir in self.jobs_dir.iterdir():
-            if not job_dir.is_dir():
+            if job_dir.name == LEDGER_NAME or not job_dir.is_dir():
                 continue
             inf_base = job_dir / "inferences"
             if not inf_base.exists():
@@ -263,23 +315,14 @@ def run_inference(
     if has_ground_truth:
         metrics = _compute_inference_metrics(pred_df, model_info, job=job)
 
-    # Create record
-    inf_id = f"inf_{uuid4().hex[:8]}"
-    record = InferenceRecord(
-        inf_id=inf_id,
+    return InferenceStore(job_store.jobs_dir).create(
         job_id=job.job_id,
         data_ref=data_ref,
         has_ground_truth=has_ground_truth,
-        created_at=datetime.now(UTC).isoformat(),
-        row_count=len(df),
         warnings=pred_result.warnings,
+        predictions=pred_df,
+        metrics=metrics,
     )
-
-    # Persist
-    inf_store = InferenceStore(job_store.jobs_dir)
-    inf_store.save(record, pred_df, metrics)
-
-    return record
 
 
 def _compute_inference_metrics(

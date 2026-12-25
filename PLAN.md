@@ -1600,9 +1600,116 @@ HISTORY P-0126（2026-12-22 accepted）。子の標準入力を、server だけ�
 
 ---
 
+## Phase v3-33: P-0127 — 学習を始めた時点で workspace をその job に向ける（Issue #617）
+
+HISTORY P-0127（2026-12-23 accepted）。`current_job_id` を、job の終わりではなく worker の thread を始める直前に書く。学習中に Workspace を開き直した画面は、その job に戻る。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-33a | `start_worker` の起動時の書き込み、今回の mount の取得だけを使う復元、E2E 2 経路、安定していた 2 本の `@ci-flaky` の除去 | ✅ merged 2026-12-23（`d1d7b22`、0.12.0 で release） | #844 |
+
+**DoD:**
+- [x] P-0127 の Acceptance Criteria 1〜9 を PR の CI で満たす
+- [ ] `reload-restore.spec.ts` の 2 本が Nightly で 10 回続けて 1 度目で通り、`@ci-flaky` を外す（#617 はそれまで open）
+
+---
+
+## Phase v3-34: P-0128 — Tune の一時停止を round の途中で効かせる（Issue #719）
+
+HISTORY P-0128（2026-12-23 accepted）。一時停止は、実行中の round の残りを待たず、次に終わる試行で止まる。Re-tune / Resume の子 job は一時停止を受け付けない。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-34a | adapter の中の一時停止、子 job の Pause / Resume の拒否、再開後の試行の番号 | ✅ merged 2026-12-23（`b40bdd7`、0.12.0 で release） | #850 |
+
+**DoD:**
+- [x] P-0128 の Acceptance Criteria 1〜12 を PR の CI で満たす
+
+---
+
+## Phase v3-35: P-0129 — 学習中の Workspace の lock（Issue #843）
+
+HISTORY P-0129（2026-12-23 accepted）。学習中と一時停止中は、開き直した画面でも、残りの書き込み口でも、config を変えられないようにする。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-35a | server: 書き込みの拒否、起動の途中の変化の検査、status の `active_job` | ✅ merged 2026-12-24（`8f3526a`、0.12.0 で release） | #852 |
+| v3-35b | 画面: `active_job` による lock、lock の間の config の送信の停止、表示する job の維持 | ✅ merged 2026-12-24（`9319c0d`、0.12.0 で release） | #853 |
+
+**DoD:**
+- [x] v3-35a が P-0129 の Acceptance Criteria 1〜4 と 12 を満たす
+- [x] v3-35b が Acceptance Criteria 5〜12 を満たす
+
+---
+
+## Phase v3-36: P-0130 — job と推論の id を 1 回しか使わない（Issue #819）
+
+HISTORY P-0130（2026-12-24 accepted）。使った id の台帳を `jobs_dir/.used_ids/` に置き、作成はそこで id を予約する。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-36a | 台帳、予約と引き直し、前の版の id の取り込み、推論の書く順序、台帳を消さない削除 | ✅ merged 2026-12-24（`e791d8c`、0.12.0 で release） | #860 |
+
+**DoD:**
+- [ ] P-0130 の Acceptance Criteria 1〜13 を PR の CI で満たす（#860 で merge 済み。review の最後に出た test の不足 2 件が #862 で残っている）
+
+---
+
+## Phase v3-37: P-0131 — config 全体を置き換える操作に Data 欄を合わせる（Issue #727）
+
+HISTORY P-0131（2026-12-24 accepted）。Load Preset、Undo、Redo、Import、Apply to Fit のあと、画面、保存の config、次の Fit / Tune が同じ設定を指すようにする。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-37a | 画面: 答えの config への追従、書き込みの間の入力の停止、preset の列の設定、評価の metrics の選び直し | ✅ merged 2026-12-25（`561d1ba`、0.12.0 で release） | #863 |
+
+**DoD:**
+- [x] P-0131 の Acceptance Criteria 1〜15 を PR の CI で満たす（#863）
+
+---
+
+## Phase v3-38: P-0132 — job の directory を lifecycle lock の 1 区間で消す（Issue #856）
+
+HISTORY P-0132（2026-12-24 accepted）。削除を lock の中に入れ、`meta.json` を最初に消し、file を失った読み手は「ない」と答える。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-38a | 削除の区間、`meta.json` を先に消す、`get` と `get_log` の再確認、flag の method 2 つの lock、残った directory の warning | ✅ merged 2026-12-25（`fccb53c`、0.12.0 で release） | #864 |
+
+**DoD:**
+- [x] P-0132 の Acceptance Criteria 1〜10 を満たす（9 の 1500 組の競合は手元で測る）
+
+---
+
+## Phase v3-39: P-0133 — 起動した job は、要求が確かめたデータで学習する（Issue #851）
+
+HISTORY P-0133（2026-12-25 accepted）。起動する route が workspace のデータを 1 回だけ取り、照合したものを worker まで渡す。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-39a | `LaunchData`、5 つの route の view、launcher の `data`、待ちのあとの確認 | ✅ merged 2026-12-25（`2e09b96`、0.12.0 で release） | #866 |
+
+**DoD:**
+- [x] P-0133 の Acceptance Criteria 1〜8 を満たす
+
+---
+
+## Phase v3-40: P-0134 — 最初の試行の前に一時停止した Tune は、いつでも再開できる（Issue #849）
+
+HISTORY P-0134（2026-12-25 accepted）。unpause の前の確認が、study も sidecar もない job を受け付ける。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-40a | `verify_study_continuable` の最後の step に `absent` で sidecar がない場合を足す | ✅ merged 2026-12-25（`8c27ec6`、0.12.0 で release） | #867 |
+
+**DoD:**
+- [x] P-0134 の Acceptance Criteria 1〜8 を満たす（#867）
+
+---
+
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、次は `v3-33`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、`v3-37` = P-0131（PR #863）、`v3-38` = P-0132、`v3-39` = P-0133、`v3-40` = P-0134、次は `v3-41`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

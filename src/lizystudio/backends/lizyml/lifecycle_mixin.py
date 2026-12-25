@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from lizystudio.backends.base import ProgressCallback
-from lizystudio.backends.exceptions import SearchSpaceRefusedError, TuningFailedError
+from lizystudio.backends.exceptions import (
+    CancelledError,
+    PausedError,
+    SearchSpaceRefusedError,
+    TuningFailedError,
+)
 from lizystudio.backends.memory_budget import (
     PASS,
     POINT_TUNE_ROUND,
@@ -31,6 +36,16 @@ if TYPE_CHECKING:
     from .study_continuation import Continuation
 
 logger = logging.getLogger(__name__)
+
+
+class _PauseInsideRound(BaseException):
+    """Carries a pause out of a running lizyml round (P-0128, #719).
+
+    lizyml turns an ``Exception`` of the progress callback into a warning and
+    runs the rest of the round; a ``BaseException`` ends it, with the trial
+    already stored. Not ``KeyboardInterrupt``, which means a cancel. It never
+    leaves :meth:`LifecycleMixin.tune`, which raises ``PausedError`` instead.
+    """
 
 
 def _counting(
@@ -258,6 +273,10 @@ class LifecycleMixin(MemoryGuardMixin):
         an open round is finished with its recorded budget; a study lizyml
         cannot continue raises
         :class:`~lizystudio.backends.exceptions.StudyNotResumableError`.
+
+        A ``PausedError`` from *on_progress* stops the call at that point,
+        inside a round too, and leaves the method as ``PausedError``
+        (P-0128): the round stays open in the stored study.
         """
         n_rounds, extra_kwargs = parse_re_tune(re_tune)
         # P-0099 v3-20b: storage / study_name are pass-through kwargs
@@ -325,8 +344,6 @@ class LifecycleMixin(MemoryGuardMixin):
         if need_bridge:
             from lizyml import TuneProgressInfo
 
-            from lizystudio.backends.exceptions import CancelledError
-
             def _bridge(info: TuneProgressInfo) -> None:
                 nonlocal current_round
                 if checkpoint_dir is not None:
@@ -349,7 +366,9 @@ class LifecycleMixin(MemoryGuardMixin):
                     msg += f" | Latest: {info.latest_score:.4f} ({info.latest_state})"
                 accumulated_trials.append(
                     {
-                        "number": len(accumulated_trials),
+                        # The study's own number: after an unpause the list
+                        # starts empty, but the study does not (P-0128).
+                        "number": info.cumulative_trials - 1,
                         "round": current_round,
                         "score": float(info.latest_score)
                         if info.latest_score is not None
@@ -371,6 +390,8 @@ class LifecycleMixin(MemoryGuardMixin):
                     )
                 except CancelledError:
                     raise KeyboardInterrupt from None
+                except PausedError:
+                    raise _PauseInsideRound from None
 
             lizyml_callback = _bridge
 
@@ -382,30 +403,33 @@ class LifecycleMixin(MemoryGuardMixin):
             tune_result = model.restore_tuning(storage, study_name)
         else:
             memory = self._round_budget(model)
-            tune_result = _run_tune_round(
-                model,
-                memory,
-                progress_callback=lizyml_callback,
-                **storage_kwargs,
-                **_round_kwargs(first_round),
-            )
-            for round_idx in range(first_round + 1, total_rounds + 1):
-                current_round = round_idx
-                if on_progress is not None:
-                    on_progress(
-                        current=0,
-                        total=0,
-                        message=f"Starting round {round_idx}/{total_rounds}...",
-                        round=round_idx,
-                        total_rounds=total_rounds,
-                    )
+            try:
                 tune_result = _run_tune_round(
                     model,
                     memory,
                     progress_callback=lizyml_callback,
                     **storage_kwargs,
-                    **_round_kwargs(round_idx),
+                    **_round_kwargs(first_round),
                 )
+                for round_idx in range(first_round + 1, total_rounds + 1):
+                    current_round = round_idx
+                    if on_progress is not None:
+                        on_progress(
+                            current=0,
+                            total=0,
+                            message=f"Starting round {round_idx}/{total_rounds}...",
+                            round=round_idx,
+                            total_rounds=total_rounds,
+                        )
+                    tune_result = _run_tune_round(
+                        model,
+                        memory,
+                        progress_callback=lizyml_callback,
+                        **storage_kwargs,
+                        **_round_kwargs(round_idx),
+                    )
+            except _PauseInsideRound:
+                raise PausedError from None
 
         if checkpoint_dir is not None:
             try:

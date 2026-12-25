@@ -27,6 +27,22 @@ from lizystudio.backends.types import (
 _logger = logging.getLogger(__name__)
 
 
+def _same_json(a: Any, b: Any) -> bool:
+    """Equality of JSON values that tells ``0``, ``0.0`` and ``False`` apart."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(map(_same_json, a, b))
+    return bool(a == b)
+
+
+def _tune_intent(overrides: TuningOverrides | None) -> dict[str, Any] | None:
+    """What the user set: a field set to ``null`` is there, an unset one is not."""
+    return None if overrides is None else overrides.model_dump(exclude_unset=True)
+
+
 @dataclass
 class WorkspaceState:
     """Mutable workspace state (per-process, volatile)."""
@@ -134,6 +150,31 @@ class WorkspaceState:
         with self._lock:
             self.tuning_overrides = overrides
 
+    # --- Launch inputs (P-0129) ---
+
+    def launch_view(self) -> WorkspaceState:
+        """This workspace as it is now, for one launch to validate and use.
+
+        A shallow copy: every write replaces a field and changes no object in
+        place, so a later write does not reach the copy.
+        """
+        with self._lock:
+            return copy.copy(self)
+
+    def has_inputs_of(self, view: WorkspaceState) -> bool:
+        """True while the config, the Tune settings and the data equal those
+        of *view* and no reset ran since."""
+        with self._lock:
+            return (
+                self._epoch == view._epoch
+                and self.data_ref == view.data_ref
+                and _same_json(self.config, view.config)
+                and _same_json(
+                    _tune_intent(self.tuning_overrides),
+                    _tune_intent(view.tuning_overrides),
+                )
+            )
+
     # --- Background job thread coordination (A-4) ---
 
     def current_epoch(self) -> int:
@@ -198,9 +239,12 @@ class WorkspaceState:
 
         Fit / tune / retune launchers write three related fields when a
         job finishes: the fit summary, the tune summary, and the active
-        job id. Routing them through a single method guarantees readers
-        observe a consistent snapshot. Returns ``False`` without writing
-        when the workspace was reset after the launcher captured *epoch*.
+        job id. This method writes them together, under the workspace lock;
+        ``/workspace/status`` reads them one by one, without it. While a job
+        runs the three do not match: the id names that job, and the summaries
+        are still the previous job's (P-0127). Returns ``False`` without
+        writing when the workspace was reset after the launcher captured
+        *epoch*.
         """
         with self._lock:
             if self._is_stale_locked(epoch, kind="record_completion", job_id=job_id):
@@ -211,9 +255,10 @@ class WorkspaceState:
             return True
 
     def note_current_job(self, job_id: str, *, epoch: int) -> bool:
-        """Update only the current job id (early-failure and retune-start
-        paths). Returns ``False`` without writing when the workspace was
-        reset after the launcher captured *epoch*."""
+        """Update only the current job id: at every launch (P-0127), at the
+        start of a retune worker and on the early-failure paths. Returns
+        ``False`` without writing when the workspace was reset after the
+        launcher captured *epoch*."""
         with self._lock:
             if self._is_stale_locked(epoch, kind="note_current_job", job_id=job_id):
                 return False

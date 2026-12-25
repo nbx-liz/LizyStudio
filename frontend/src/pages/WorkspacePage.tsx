@@ -5,12 +5,17 @@ import { toast } from "sonner";
 import {
   getErrorMessage,
   getValidationErrors,
-  isWorkspaceLocked,
   summarizeValidationErrors,
 } from "@/api/errors";
-import { useConfig, useUiSchema, useWorkspaceStatus } from "@/api/queries";
+import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
+import { cachedTask, renewTuningSnapshot } from "@/api/queries/useWorkspace";
 import { queryKeys } from "@/api/queryKeys";
-import { runFit, runTune } from "@/api/workspace";
+import {
+  fetchConfig,
+  runFit,
+  runTune,
+  type WorkspaceStatus,
+} from "@/api/workspace";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -23,15 +28,26 @@ import {
 } from "@/components/workspace/DataPanel";
 import { ModelPanel } from "@/components/workspace/ModelPanel";
 import { ResultsPanel } from "@/components/workspace/ResultsPanel";
-import { commitWriteAnswer } from "@/hooks/configWriteAnswer";
+import { answeredConfig, commitWriteAnswer } from "@/hooks/configWriteAnswer";
+import { surfaceWriteFailure } from "@/hooks/surfaceWriteFailure";
 import { useBackgroundNotification } from "@/hooks/useBackgroundNotification";
 import { useBeforeUnloadDirty } from "@/hooks/useBeforeUnloadDirty";
+import {
+  REPLACING_REASONS,
+  useConfigReplacement,
+} from "@/hooks/useConfigReplacement";
 import { useConfigWriteFunnel } from "@/hooks/useConfigWriteFunnel";
 import { ConfigWriteFunnelProvider } from "@/hooks/useConfigWriteFunnelContext";
+import {
+  isWritePending,
+  whenWritesSettle,
+} from "@/hooks/useConfigWritePending";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useJobIdParam } from "@/hooks/useJobIdParam";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
+import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
 
 // Issue #178: swap the Workspace to a bottom-tab layout when the
 // viewport is narrower than Tailwind's `md` breakpoint. The three
@@ -42,12 +58,17 @@ const MOBILE_QUERY = "(max-width: 767px)";
 
 type MobileTab = "data" | "model" | "results";
 
+const dataPathOf = (config: Record<string, unknown> | undefined) =>
+  ((config?.data as Record<string, unknown> | undefined)?.path as
+    | string
+    | undefined) ?? null;
+
 export function WorkspacePage() {
   const queryClient = useQueryClient();
   const [hasData, setHasData] = useState(false);
   const [task, setTask] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
   const [modelTab, setModelTab] = useState<"fit" | "tune">("fit");
+  const [appliedConfigs, setAppliedConfigs] = useState(0);
   const [mobileTab, setMobileTab] = useState<MobileTab>("data");
 
   const isMobile = useMediaQuery(MOBILE_QUERY);
@@ -62,16 +83,30 @@ export function WorkspacePage() {
   // P-0102 v3-24a: also expose ``current_job_id`` to ``useJobIdParam``
   // as a fallback so a browser reload without ``?job_id=`` re-attaches
   // the Workspace to the previously-running / -completed job.
-  const { data: workspaceStatus } = useWorkspaceStatus();
+  //
+  // P-0129: the same status says which job locks the Workspace.
+  const prepareUnlockRef = useRef<
+    (status: WorkspaceStatus) => Promise<() => void>
+  >(async () => () => {});
+  const lock = useWorkspaceLock(
+    useCallback((status) => prepareUnlockRef.current(status), []),
+  );
+  const workspaceStatus = lock.status;
+  const running = lock.training;
+  // P-0127: the cached status can still name the job before the running
+  // one, and the fallback is used only once. So it takes the answer of this
+  // mount's own request; the rest of the page keeps using the cache.
+  const restorableJobId = lock.answeredSinceMount
+    ? (workspaceStatus?.current_job_id ?? null)
+    : null;
 
   // Issue #101 + P-0102 v3-24a: hydrate currentJobId from the
   // `?job_id=<id>` query param (deep-link / Jobs-page navigation)
   // and fall back to ``workspaceStatus.current_job_id`` when the URL
   // is empty (browser reload mid-run). The query-param name matches
   // the convention established by InferencePage. `useJobIdParam`
-  // (B-8) owns URL→state sync; we pass `suppress: running` so a URL
-  // / fallback change does not clobber a freshly-started job id set
-  // from handleFit / handleTune.
+  // (B-8) owns URL→state sync. A job started or picked on this page stays
+  // selected until the URL changes (P-0129).
   //
   // Note on stale URL: after the user starts a fresh fit / tune via
   // the Workspace UI, we intentionally do NOT rewrite `?job_id=` in
@@ -79,8 +114,7 @@ export function WorkspacePage() {
   // run, the URL still points at the previously-hydrated job — this
   // matches the pre-Issue #101 behavior and we accept it consciously.
   const { jobId: currentJobId, setJobId: setCurrentJobId } = useJobIdParam({
-    suppress: running,
-    fallbackJobId: workspaceStatus?.current_job_id ?? null,
+    fallbackJobId: restorableJobId,
   });
 
   useDocumentTitle(running ? "Running..." : null);
@@ -111,6 +145,32 @@ export function WorkspacePage() {
   // immediately overwrite the cache via setQueryData on the test
   // path). Phase 4 routes user edits + undo/redo through the funnel,
   // so the wrapper-shaped cache entry now leaks into the next PUT.
+  // P-0129: the data path in the server's config, as far as this page knows:
+  // read or written here. Another path later means another tab's data.
+  const serverPathRef = useRef<string | null>(null);
+  // P-0131: take over a whole config the server holds, without sending
+  // anything back: the panels, the page's task and the next launch mean it.
+  const [configNumber, setConfigNumber] = useState(0);
+  const showConfig = useCallback(
+    (config: Record<string, unknown>, source: "answer" | "cached") => {
+      if (source === "answer") {
+        // An older answer still on its way must not replace this one. The
+        // cancel comes first: it puts back the state from before the read.
+        void queryClient.cancelQueries({ queryKey: queryKeys.config() });
+        const taskBefore = cachedTask(queryClient);
+        queryClient.setQueryData(queryKeys.config(), config);
+        renewTuningSnapshot(queryClient, config, taskBefore);
+      }
+      setConfigNumber((number) => number + 1);
+      serverPathRef.current = dataPathOf(config);
+      const panel = dataPanelRef.current;
+      if (panel) panel.alignWithServer(config, { keepTypedPath: true });
+      // On mobile the Data Panel is not mounted beside the other panels.
+      else setTask((config.task as string | undefined) ?? null);
+      return true;
+    },
+    [queryClient],
+  );
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
       queryClient.getQueryData<Record<string, unknown>>(queryKeys.config()),
@@ -119,7 +179,25 @@ export function WorkspacePage() {
     // `ok: false`, and its consumers re-fetch. P-0124: the answer's
     // `config` is the stored view; this is the only cache writer of the
     // funnel path, and a malformed answer leaves the cache untouched.
-    onWriteCommitted: (saved) => commitWriteAnswer(queryClient, saved),
+    onWriteCommitted: (saved, reason) => {
+      const replaced = REPLACING_REASONS.has(reason)
+        ? answeredConfig(saved)
+        : null;
+      if (replaced !== null) {
+        showConfig(replaced, "answer");
+        return;
+      }
+      const taskBefore = cachedTask(queryClient);
+      commitWriteAnswer(queryClient, saved);
+      const answered = answeredConfig(saved);
+      if (answered !== null && answered.task !== taskBefore) {
+        renewTuningSnapshot(queryClient, answered, taskBefore);
+      }
+      serverPathRef.current = dataPathOf(saved?.config);
+    },
+    isLocked: lock.refusesWrites,
+    lockNumber: lock.lockNumber,
+    onLocked: lock.state.onRefused,
   });
 
   // P-0102 v3-24b: warn the user before reload / tab-close while a
@@ -132,52 +210,160 @@ export function WorkspacePage() {
   // best-practice of not warning on read-only navigation.
   useBeforeUnloadDirty(writeFunnel.isFlushing);
 
+  // P-0129: a manual load also counts, so a later unlock does not put the
+  // snapshot of an older status over it.
+  const hydrationRef = useRef<Promise<void> | null>(null);
   const handleDataChanged = useCallback(() => {
     setHasData(true);
+    if (hydrationRef.current === null) {
+      hydrationRef.current = Promise.resolve();
+      serverPathRef.current = dataPathOf(
+        queryClient.getQueryData(queryKeys.config()),
+      );
+    }
     queryClient.invalidateQueries({ queryKey: queryKeys.config() });
   }, [queryClient]);
 
   // Issue #363: rehydrate the Data Panel exactly once after a reload
   // when the server reports a persisted snapshot. Subsequent runs are
-  // gated by ``hydratedRef`` so this never re-fires (e.g. on cache
+  // gated by ``hydrationRef`` so this never re-fires (e.g. on cache
   // refetch or when the user later loads a different CSV manually).
-  const hydratedRef = useRef(false);
+  const hydrate = useCallback(
+    (status: WorkspaceStatus, config: Record<string, unknown>) => {
+      if (hydrationRef.current) return hydrationRef.current;
+      const panel = dataPanelRef.current;
+      if (!status.has_data || !status.data_ref || !panel) {
+        return Promise.resolve();
+      }
+      const data = config.data as Record<string, unknown> | undefined;
+      const path = dataPathOf(config);
+      if (!path) return Promise.resolve();
+      const shape = status.data_ref.shape;
+      const hydration = panel
+        .hydrateFromServer(
+          {
+            path,
+            shape: [shape[0] ?? 0, shape[1] ?? 0],
+            target: (data?.target as string | undefined) ?? null,
+            task:
+              (config.task as
+                | "binary"
+                | "multiclass"
+                | "regression"
+                | undefined) ?? null,
+          },
+          {
+            filename: status.data_ref.filename,
+            shape,
+            asOf: statusRequestOf(status),
+            newPath:
+              serverPathRef.current !== null && path !== serverPathRef.current,
+          },
+        )
+        // The columns, the split and the blocks of the config too, so a
+        // later sync cannot replace them with defaults (P-0129).
+        .then((outcome) => {
+          if (outcome === "failed") {
+            throw new Error("the data could not be read");
+          }
+          if (outcome === "replaced") return;
+          serverPathRef.current = path;
+          // The config may have been replaced since (P-0131).
+          panel.alignWithServer(
+            queryClient.getQueryData<Record<string, unknown>>(
+              queryKeys.config(),
+            ) ?? config,
+          );
+        })
+        .catch((err) => {
+          // Guard: if hydration fails (e.g. CSV moved on disk), reset
+          // the latch so a subsequent successful refetch can retry.
+          if (hydrationRef.current === hydration) hydrationRef.current = null;
+          throw err;
+        });
+      hydrationRef.current = hydration;
+      return hydration;
+    },
+    [queryClient],
+  );
   useEffect(() => {
-    if (hydratedRef.current) return;
-    if (
-      !workspaceStatus?.has_data ||
-      !workspaceStatus.data_ref ||
-      !config ||
-      !dataPanelRef.current
-    ) {
-      return;
-    }
-    const cfgData = (config as { data?: Record<string, unknown> }).data;
-    const cfgPath = (cfgData?.path as string | undefined) ?? "";
-    const cfgTarget = (cfgData?.target as string | undefined) ?? null;
-    const cfgTask =
-      ((config as { task?: string }).task as
-        | "binary"
-        | "multiclass"
-        | "regression"
-        | undefined) ?? null;
-    if (!cfgPath) return;
-    hydratedRef.current = true;
-    const shape = workspaceStatus.data_ref.shape;
-    dataPanelRef.current
-      .hydrateFromServer({
-        path: cfgPath,
-        shape: [shape[0] ?? 0, shape[1] ?? 0],
-        target: cfgTarget,
-        task: cfgTask,
-      })
-      .catch((err) => {
-        // Guard: if hydration fails (e.g. CSV moved on disk), reset
-        // the latch so a subsequent successful refetch can retry.
-        hydratedRef.current = false;
-        console.warn("Workspace rehydration failed:", err);
+    if (!workspaceStatus || !config) return;
+    hydrate(workspaceStatus, config).catch((err) =>
+      console.warn("Workspace rehydration failed:", err),
+    );
+  }, [workspaceStatus, config, hydrate]);
+
+  // P-0129: whatever path the config has when a lock begins, an import of this
+  // page included, is not news at the end of it.
+  const { configLocked } = lock.state;
+  useEffect(() => {
+    if (!configLocked) return;
+    serverPathRef.current =
+      dataPathOf(queryClient.getQueryData(queryKeys.config())) ??
+      serverPathRef.current;
+  }, [configLocked, queryClient]);
+
+  // P-0129: before the controls come back, take over the server's config.
+  // Another tab, or the launch itself, may have changed it.
+  prepareUnlockRef.current = async (status) => {
+    // An answer to a write from before the lock must not land after this.
+    await whenWritesSettle(writeFunnel);
+    // Another client cleared the workspace, or loaded data whose path no config
+    // tells. Not so if this page has loaded data since that status: the next
+    // one will know it.
+    const showNoData = () => {
+      if (dataPanelRef.current?.clearData(statusRequestOf(status)) === false) {
+        throw new Error("the status is older than the data");
+      }
+      // Drop the config of the data that is gone. A page that never had any
+      // keeps its cache: dropping it would only fetch it again.
+      const cached = queryClient.getQueryData<Record<string, unknown>>(
+        queryKeys.config(),
+      );
+      const hadData = hydrationRef.current !== null || dataPathOf(cached);
+      hydrationRef.current = null;
+      serverPathRef.current = null;
+      setHasData(false);
+      if (hadData) queryClient.removeQueries({ queryKey: queryKeys.config() });
+      return () => {};
+    };
+    if (!status.has_data) return showNoData();
+    const readConfig = async () => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.config() });
+      return queryClient.fetchQuery({
+        queryKey: queryKeys.config(),
+        queryFn: ({ signal }) => fetchConfig({ signal }),
+        staleTime: 0,
       });
-  }, [workspaceStatus, config]);
+    };
+    let fresh = await readConfig();
+    for (;;) {
+      const path = dataPathOf(fresh);
+      // Another tab loaded other data, or saved a config for it: show that
+      // data. Data loaded here under a paused Tune is on the page already, and
+      // leaves the path of the config as it was.
+      const panel = dataPanelRef.current;
+      const otherData =
+        status.data_ref != null && panel?.showsData(status.data_ref) === false;
+      if (otherData && path === null) return showNoData();
+      if (
+        otherData ||
+        (path !== serverPathRef.current && path !== panel?.loadedPath)
+      ) {
+        hydrationRef.current = null;
+      }
+      await hydrate(status, fresh);
+      // Reading the data takes time, and another tab may have saved since.
+      const now = await readConfig();
+      if (JSON.stringify(now) === JSON.stringify(fresh)) break;
+      fresh = now;
+    }
+    const config = fresh;
+    return () => {
+      serverPathRef.current = dataPathOf(config);
+      dataPanelRef.current?.alignWithServer(config);
+    };
+  };
 
   const handleTaskChanged = useCallback((t: string | null) => {
     setTask(t);
@@ -209,29 +395,41 @@ export function WorkspacePage() {
     }
   }, []);
 
-  const handleFit = useCallback(async () => {
-    setRunning(true);
-    try {
-      const config = await submitConfigOrUndefined();
-      const { job_id } = await runFit(config);
-      setCurrentJobId(job_id);
-    } catch (err) {
-      toast.error(`Fit failed: ${getErrorMessage(err)}`);
-      setRunning(false);
-    }
-  }, [setCurrentJobId, submitConfigOrUndefined]);
-
-  const handleTune = useCallback(async () => {
-    setRunning(true);
-    try {
-      const config = await submitConfigOrUndefined();
-      const { job_id } = await runTune(config);
-      setCurrentJobId(job_id);
-    } catch (err) {
-      toast.error(`Tune failed: ${getErrorMessage(err)}`);
-      setRunning(false);
-    }
-  }, [setCurrentJobId, submitConfigOrUndefined]);
+  const { isLocked, launch, recheck } = lock;
+  // P-0129: the server refuses a write under the new job, so what the user
+  // changed just before a launch goes first.
+  const writeFunnelRef = useRef(writeFunnel);
+  writeFunnelRef.current = writeFunnel;
+  const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
+  const lockState = useMemo(
+    () => ({
+      ...lock.state,
+      launch: <T,>(send: () => Promise<T>) =>
+        launch(() => whenWritesSettle(writeFunnelRef.current), send),
+      replacing,
+      replaceConfig,
+      showConfig,
+      configNumber,
+    }),
+    [lock.state, launch, replacing, replaceConfig, showConfig, configNumber],
+  );
+  const startJob = useCallback(
+    async (label: "Fit" | "Tune", run: typeof runFit) => {
+      if (isLocked()) return;
+      try {
+        const { job_id } = await launch(async () => {
+          await whenWritesSettle(writeFunnelRef.current);
+          return submitConfigOrUndefined();
+        }, run);
+        setCurrentJobId(job_id);
+      } catch (err) {
+        toast.error(`${label} failed: ${getErrorMessage(err)}`);
+      }
+    },
+    [isLocked, launch, setCurrentJobId, submitConfigOrUndefined],
+  );
+  const handleFit = useCallback(() => startJob("Fit", runFit), [startJob]);
+  const handleTune = useCallback(() => startJob("Tune", runTune), [startJob]);
 
   // P-0092 Q-1 Phase 6 (cleanup): the last writer to migrate. Apply-to-Fit
   // copies the best Tune params into the Fit config in one atomic write.
@@ -244,16 +442,24 @@ export function WorkspacePage() {
   // UI re-syncs to whatever the backend kept.
   const handleApplyToFit = useCallback(
     async (fullConfig: Record<string, unknown>) => {
-      const result = await writeFunnel.enqueueWrite({
-        kind: "replace",
-        config: fullConfig,
-        reason: "apply-to-fit",
+      if (isWritePending(writeFunnel)) return; // P-0131, as Load Preset
+      const result = await replaceConfig(async () => {
+        const answer = await writeFunnel.enqueueWrite({
+          kind: "replace",
+          config: fullConfig,
+          reason: "apply-to-fit",
+        });
+        if (answer.ok) {
+          setModelTab("fit");
+          setAppliedConfigs((count) => count + 1);
+        }
+        return answer;
       });
       if (!result.ok) {
         // BLUEPRINT §6.3: a 409 WORKSPACE_LOCKED is the quiet info toast
         // every other config writer shows.
-        if (isWorkspaceLocked(result.details)) {
-          toast.info("Config is locked while a job is running");
+        if (result.error === "locked") {
+          surfaceWriteFailure(result);
           queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           return;
         }
@@ -267,25 +473,25 @@ export function WorkspacePage() {
         queryClient.invalidateQueries({ queryKey: queryKeys.config() });
         return;
       }
-      setModelTab("fit");
       toast.success("Best params applied to Fit tab. Click Fit to run.");
     },
-    [queryClient, writeFunnel],
+    [queryClient, writeFunnel, replaceConfig],
   );
 
   // HIGH-3: stable handler references so ResultsPanel's effect does not
   // tear down and re-subscribe its WebSocket every WorkspacePage render.
+  // P-0129: the shown job need not be the one that holds the lock, so its
+  // end only asks the server again.
   const handleJobDone = useCallback(() => {
-    setRunning(false);
+    recheck();
     notify("LizyStudio", "Job completed");
-  }, [notify]);
+  }, [notify, recheck]);
 
   const handleJobStarted = useCallback(
     (childJobId: string) => {
       // H-0062: Re-tune / Resume created a new child job — switch
       // the workspace selection so the user sees its progress.
       setCurrentJobId(childJobId);
-      setRunning(true);
       // Issue #178: on mobile, the Results panel is on a separate tab —
       // move focus to it when a child job starts so the user sees the
       // progress view immediately instead of staying on Data/Model.
@@ -306,156 +512,164 @@ export function WorkspacePage() {
   if (isMobile) {
     return (
       <ConfigWriteFunnelProvider funnel={writeFunnel}>
-        <Tabs
-          value={mobileTab}
-          onValueChange={(v) => setMobileTab(v as MobileTab)}
-          className="flex h-full flex-col gap-0"
-        >
-          <TabsContent
-            value="data"
-            className="flex-1 overflow-auto focus-visible:outline-none"
+        <WorkspaceLockProvider lock={lockState}>
+          <Tabs
+            value={mobileTab}
+            onValueChange={(v) => setMobileTab(v as MobileTab)}
+            className="flex h-full flex-col gap-0"
           >
-            <DataPanel
-              ref={dataPanelRef}
-              onDataChanged={handleDataChanged}
-              onTaskChanged={handleTaskChanged}
-              uiSchema={uiSchema}
-              running={running}
-            />
-          </TabsContent>
-          <TabsContent
-            value="model"
-            className="flex-1 overflow-auto focus-visible:outline-none"
-          >
-            <ModelPanel
-              hasData={hasData}
-              task={task}
-              onFit={handleFit}
-              onTune={handleTune}
-              running={running}
-              activeTab={modelTab}
-              onActiveTabChange={setModelTab}
-            />
-          </TabsContent>
-          <TabsContent
-            value="results"
-            className="flex-1 overflow-auto focus-visible:outline-none"
-          >
-            <ResultsPanel
-              jobId={currentJobId}
-              hasData={hasData}
-              hasConfig={hasData && config != null}
-              currentConfig={config ?? undefined}
-              onApplyToFit={handleApplyToFit}
-              onJobDone={handleJobDone}
-              onJobStarted={handleJobStarted}
-            />
-          </TabsContent>
-          <TabsList
-            aria-label="Workspace sections"
-            className="h-14 w-full shrink-0 justify-around rounded-none border-t border-border bg-background p-0"
-          >
-            <TabsTrigger
+            <TabsContent
               value="data"
-              className="flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              className="flex-1 overflow-auto focus-visible:outline-none"
             >
-              <Database className="size-4" />
-              Data
-            </TabsTrigger>
-            <TabsTrigger
+              <DataPanel
+                ref={dataPanelRef}
+                onDataChanged={handleDataChanged}
+                onTaskChanged={handleTaskChanged}
+                uiSchema={uiSchema}
+                running={running}
+              />
+            </TabsContent>
+            <TabsContent
               value="model"
-              className="flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              className="flex-1 overflow-auto focus-visible:outline-none"
             >
-              <SlidersHorizontal className="size-4" />
-              Model
-            </TabsTrigger>
-            <TabsTrigger
+              <ModelPanel
+                hasData={hasData}
+                task={task}
+                onFit={handleFit}
+                onTune={handleTune}
+                running={running}
+                activeTab={modelTab}
+                onActiveTabChange={setModelTab}
+                appliedConfigs={appliedConfigs}
+              />
+            </TabsContent>
+            <TabsContent
               value="results"
-              className="relative flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              className="flex-1 overflow-auto focus-visible:outline-none"
             >
-              <BarChart3 className="size-4" />
-              Results
-              {running && mobileTab !== "results" && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1 right-3 size-2 animate-pulse rounded-full bg-primary"
-                />
-              )}
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+              <ResultsPanel
+                jobId={currentJobId}
+                hasData={hasData}
+                hasConfig={hasData && config != null}
+                currentConfig={config ?? undefined}
+                onApplyToFit={handleApplyToFit}
+                onJobDone={handleJobDone}
+                onJobStarted={handleJobStarted}
+                onSelectJob={setCurrentJobId}
+              />
+            </TabsContent>
+            <TabsList
+              aria-label="Workspace sections"
+              className="h-14 w-full shrink-0 justify-around rounded-none border-t border-border bg-background p-0"
+            >
+              <TabsTrigger
+                value="data"
+                className="flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              >
+                <Database className="size-4" />
+                Data
+              </TabsTrigger>
+              <TabsTrigger
+                value="model"
+                className="flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              >
+                <SlidersHorizontal className="size-4" />
+                Model
+              </TabsTrigger>
+              <TabsTrigger
+                value="results"
+                className="relative flex h-full flex-1 flex-col gap-0.5 rounded-none text-xs"
+              >
+                <BarChart3 className="size-4" />
+                Results
+                {running && mobileTab !== "results" && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-3 size-2 animate-pulse rounded-full bg-primary"
+                  />
+                )}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </WorkspaceLockProvider>
       </ConfigWriteFunnelProvider>
     );
   }
 
   return (
     <ConfigWriteFunnelProvider funnel={writeFunnel}>
-      <ResizablePanelGroup
-        orientation="horizontal"
-        className="h-full"
-        id="workspace-panels"
-      >
-        {/*
-         * Issue #167: on narrow viewports the inline-styled scroll
-         * wrappers inside react-resizable-panels lack keyboard access
-         * (axe `scrollable-region-focusable`). The panel children are
-         * wrapped in <section tabIndex={0}> so each resizable region is
-         * reachable via Tab and scrollable via arrow keys. The inner
-         * components already render their own h-full wrappers; the
-         * section keeps h-full + flex so layout is unchanged.
-         */}
-        <ResizablePanel defaultSize="30%" minSize="20%" maxSize="45%">
-          <section
-            aria-label="Data region"
-            tabIndex={0}
-            className="flex h-full flex-col focus-visible:outline-none"
-          >
-            <DataPanel
-              ref={dataPanelRef}
-              onDataChanged={handleDataChanged}
-              onTaskChanged={handleTaskChanged}
-              uiSchema={uiSchema}
-              running={running}
-            />
-          </section>
-        </ResizablePanel>
-        <ResizableHandle withHandle />
-        <ResizablePanel defaultSize="35%" minSize="20%">
-          <section
-            aria-label="Model region"
-            tabIndex={0}
-            className="flex h-full flex-col focus-visible:outline-none"
-          >
-            <ModelPanel
-              hasData={hasData}
-              task={task}
-              onFit={handleFit}
-              onTune={handleTune}
-              running={running}
-              activeTab={modelTab}
-              onActiveTabChange={setModelTab}
-            />
-          </section>
-        </ResizablePanel>
-        <ResizableHandle withHandle />
-        <ResizablePanel defaultSize="35%" minSize="20%">
-          <section
-            aria-label="Results region"
-            tabIndex={0}
-            className="flex h-full flex-col focus-visible:outline-none"
-          >
-            <ResultsPanel
-              jobId={currentJobId}
-              hasData={hasData}
-              hasConfig={hasData && config != null}
-              currentConfig={config ?? undefined}
-              onApplyToFit={handleApplyToFit}
-              onJobDone={handleJobDone}
-              onJobStarted={handleJobStarted}
-            />
-          </section>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+      <WorkspaceLockProvider lock={lockState}>
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="h-full"
+          id="workspace-panels"
+        >
+          {/*
+           * Issue #167: on narrow viewports the inline-styled scroll
+           * wrappers inside react-resizable-panels lack keyboard access
+           * (axe `scrollable-region-focusable`). The panel children are
+           * wrapped in <section tabIndex={0}> so each resizable region is
+           * reachable via Tab and scrollable via arrow keys. The inner
+           * components already render their own h-full wrappers; the
+           * section keeps h-full + flex so layout is unchanged.
+           */}
+          <ResizablePanel defaultSize="30%" minSize="20%" maxSize="45%">
+            <section
+              aria-label="Data region"
+              tabIndex={0}
+              className="flex h-full flex-col focus-visible:outline-none"
+            >
+              <DataPanel
+                ref={dataPanelRef}
+                onDataChanged={handleDataChanged}
+                onTaskChanged={handleTaskChanged}
+                uiSchema={uiSchema}
+                running={running}
+              />
+            </section>
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel defaultSize="35%" minSize="20%">
+            <section
+              aria-label="Model region"
+              tabIndex={0}
+              className="flex h-full flex-col focus-visible:outline-none"
+            >
+              <ModelPanel
+                hasData={hasData}
+                task={task}
+                onFit={handleFit}
+                onTune={handleTune}
+                running={running}
+                activeTab={modelTab}
+                onActiveTabChange={setModelTab}
+                appliedConfigs={appliedConfigs}
+              />
+            </section>
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel defaultSize="35%" minSize="20%">
+            <section
+              aria-label="Results region"
+              tabIndex={0}
+              className="flex h-full flex-col focus-visible:outline-none"
+            >
+              <ResultsPanel
+                jobId={currentJobId}
+                hasData={hasData}
+                hasConfig={hasData && config != null}
+                currentConfig={config ?? undefined}
+                onApplyToFit={handleApplyToFit}
+                onJobDone={handleJobDone}
+                onJobStarted={handleJobStarted}
+                onSelectJob={setCurrentJobId}
+              />
+            </section>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </WorkspaceLockProvider>
     </ConfigWriteFunnelProvider>
   );
 }

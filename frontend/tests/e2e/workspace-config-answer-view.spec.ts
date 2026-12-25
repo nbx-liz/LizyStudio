@@ -23,7 +23,8 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "./helpers/workspace-ui";
  * (c) After a Tune override, Apply to Fit sends one PUT and the Tune tab
  *     still shows the override.
  * (d) An old preset with `tuning: {}` and a preset saved from the new view
- *     (no `tuning`) each send exactly one PUT per load (accepted cost 2).
+ *     (no `tuning`) send exactly one PUT per load that differs from the
+ *     stored config, and none otherwise (P-0131).
  */
 
 const CSV_PATH = e2eTmpPath("e2e_config_answer_view.csv");
@@ -285,10 +286,34 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await request.post(`${API}/workspace/reset`);
   });
 
-  async function seed(page: Page, request: APIRequestContext, testInfo: any) {
+  async function seed(
+    page: Page,
+    request: APIRequestContext,
+    testInfo: any,
+    onSeeded: () => void = () => {},
+  ) {
+    // Count from before the first write: a PUT in flight when the counter is
+    // registered would add a finish without a start, and quiesce would never
+    // see the two agree (#845).
+    putCounter(page);
     await seedUiWorkspace(page, testInfo, { csvPath: CSV_PATH });
+    onSeeded();
     await quiesce(page, request);
   }
+
+  test("the setup settles when a PUT is still in flight as its wait begins (#845)", async ({
+    page,
+    request,
+  }, testInfo) => {
+    // The server saves the first PUT, so seedUiWorkspace returns, but the
+    // page gets its answer only once the wait is about to begin.
+    const hold = await holdPutResponse(page, () => true);
+    await seed(page, request, testInfo, hold.release);
+    await hold.dispose();
+    const { started, statuses } = putCounter(page);
+    expect(started).toBeGreaterThanOrEqual(1);
+    expect(statuses).toEqual(Array(started).fill(200));
+  });
 
   // ------------------------------------------------------------------ (a)
   test("(a-i) a value entered on a seed-less config and cleared mid-PUT is saved cleared", async ({
@@ -462,7 +487,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
   });
 
   // ------------------------------------------------------------------ (d)
-  test("(d) an old tuning:{} preset and a new-view preset each send one PUT per load", async ({
+  test("(d) an old tuning:{} preset and a new-view preset send one PUT per load that differs from the stored config, and none otherwise", async ({
     page,
     request,
   }, testInfo) => {
@@ -481,7 +506,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     await savePreset("new-view");
 
     // Old preset: a raw `tuning: {}` imported, so GET (and the cache after
-    // the import's refetch) holds it, then saved.
+    // the import) holds it, then saved.
     const old = { ...(await getConfig(request)), tuning: {} };
     await page
       .locator('input[type="file"][accept=".yaml,.yml,.json"]')
@@ -513,7 +538,7 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     expect("tuning" in (stored.find((p) => p.name === "new-view")?.config ?? {})).toBe(false);
 
     const recorder = installFetchRecorder(page);
-    async function loadAndCount(name: string): Promise<void> {
+    async function loadAndCount(name: string, puts = 1): Promise<void> {
       const since = recorder.snapshot({ method: "PUT", urlPattern: CONFIG_URL });
       const measured = markPuts(page);
       await loadPreset(page, name);
@@ -527,21 +552,27 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
             model: p.bodyJson?.model,
           })),
         )}`,
-      ).toBe(1);
+      ).toBe(puts);
+      if (puts === 0) return;
       expect(expectPutsSucceeded(measured)).toBe(1);
       expect("tuning" in (await getConfig(request))).toBe(false);
     }
 
-    // Accepted cost 2 (HISTORY P-0124 change 3): the same preset loaded
-    // twice in a row, from the Fit tab with nothing changed in between,
-    // sends one same-result PUT per load.
-    for (const name of [
-      "old-empty-tuning",
-      "old-empty-tuning",
-      "new-view",
-      "new-view",
-    ]) {
-      await loadAndCount(name);
+    // P-0131: a preset takes over the current `features`, so this one equals
+    // the imported config it was saved from, and nothing is written.
+    await loadAndCount("old-empty-tuning", 0);
+
+    // P-0131: the server leaves `tuning` out while Tune is off, and a preset
+    // without the key asks for no more than that, so its second load in a row
+    // writes nothing. The old preset's `tuning: {}` is never what is stored
+    // after a load, so each of its loads still differs.
+    for (const [name, puts] of [
+      ["new-view", 1],
+      ["new-view", 0],
+      ["old-empty-tuning", 1],
+      ["old-empty-tuning", 1],
+    ] as const) {
+      await loadAndCount(name, puts);
     }
 
     // The reset survives a load: a Tune-tab override made before each load

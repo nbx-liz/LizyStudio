@@ -7,6 +7,7 @@ process where it would run (:mod:`tests.p0118_spy`).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lizystudio.api import jobs as jobs_api
-from lizystudio.services.data import load_dataframe, make_data_ref
+from lizystudio.services import training
+from lizystudio.services.data import load_dataframe
 from lizystudio.services.jobs import JobStore
 from tests.p0118_support import (
     MODES,
@@ -123,20 +125,14 @@ def test_a_thread_child_whose_data_was_replaced_after_the_check_trains_nothing(
 ) -> None:
     parent = env.parent(route)
     other = different(env.frame, "values")
-    ref = make_data_ref(
-        other, source_type="path", path="/other.csv", filename="other.csv"
-    )
+    launch = training.start_retune_async
+
+    def launch_on_other_data(**kwargs: Any) -> str:
+        return launch(**{**kwargs, "data": replace(kwargs["data"], dataframe=other)})
+
+    env.patch.setattr(training, "start_retune_async", launch_on_other_data)
     with env.app("thread") as client:
         load(client, env.data)
-        store = store_of(client)
-        workspace: Any = client.app.state.workspace  # type: ignore[attr-defined]
-        lock = store.acquire_parent_lock
-
-        def lock_after_a_new_load(*args: Any) -> bool:
-            workspace.set_data(other, ref)
-            return lock(*args)
-
-        env.patch.setattr(store, "acquire_parent_lock", lock_after_a_new_load)
         res = client.post(f"/api/jobs/{parent.job_id}/{route}", json=body_of(route))
         _assert_child_never_started(env, client, parent.job_id, finish(client, res))
 

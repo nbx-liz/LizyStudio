@@ -162,9 +162,9 @@ def test_a_pause_ends_the_child_and_an_unpause_goes_on_in_a_new_one(
 
     assert (done["job_id"], done["status"]) == (job_id, "completed")
     after = [trial.params for trial in study_of(store, paused).trials]
-    assert len(first) == 2
+    assert len(first) == 1  # the trial that ran when the pause came (P-0128)
     assert len(after) == 4
-    assert after[:2] == first
+    assert after[:1] == first
     app.assert_all_given_back(0, 0)
     assert len(set(app.children.all())) == 2
 

@@ -32,7 +32,8 @@ import type { ConfigPreset } from "@/hooks/useConfigPresets";
 import { RawConfigDialog } from "./RawConfigDialog";
 
 export interface ModelPanelActionsProps {
-  running: boolean;
+  /** P-0129: what would change the config is off; reading it is not. */
+  locked: boolean;
   config: Record<string, unknown> | undefined;
   canUndo: boolean;
   canRedo: boolean;
@@ -46,13 +47,13 @@ export interface ModelPanelActionsProps {
    * True while a config write is queued or in flight (P-0110). Undo,
    * redo and Load Preset each write once and then roll back or commit on
    * that write's result, so they are disabled until it settles (owner
-   * ruling, PR #781 round 2).
+   * ruling, PR #781 round 2). So is Import (P-0131).
    */
   writePending?: boolean;
 }
 
 export function ModelPanelActions({
-  running,
+  locked,
   config,
   canUndo,
   canRedo,
@@ -78,18 +79,13 @@ export function ModelPanelActions({
   };
 
   return (
-    <div
-      className={`shrink-0 border-t bg-background px-4 py-3${
-        running ? " pointer-events-none opacity-60" : ""
-      }`}
-      aria-disabled={running}
-    >
+    <div className="shrink-0 border-t bg-background px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           size="sm"
           onClick={() => fileInputRef.current?.click()}
-          disabled={running}
+          disabled={locked || writePending}
         >
           <FileUp className="mr-1 h-3 w-3" />
           Import YAML
@@ -100,6 +96,7 @@ export function ModelPanelActions({
           accept=".yaml,.yml,.json"
           className="hidden"
           onChange={handleFileChange}
+          disabled={locked || writePending}
         />
         <Button variant="outline" size="sm" onClick={handleExport}>
           <Download className="mr-1 h-3 w-3" />
@@ -114,7 +111,7 @@ export function ModelPanelActions({
               variant="outline"
               size="sm"
               onClick={onUndo}
-              disabled={!canUndo || writePending}
+              disabled={locked || !canUndo || writePending}
               aria-label="Undo"
             >
               <Undo2 className="h-3 w-3" />
@@ -128,7 +125,7 @@ export function ModelPanelActions({
               variant="outline"
               size="sm"
               onClick={onRedo}
-              disabled={!canRedo || writePending}
+              disabled={locked || !canRedo || writePending}
               aria-label="Redo"
             >
               <Redo2 className="h-3 w-3" />
@@ -152,7 +149,7 @@ export function ModelPanelActions({
           <LoadPresetMenu
             presets={presets}
             onLoadPreset={onLoadPreset}
-            disabled={writePending}
+            disabled={locked || writePending}
           />
         )}
         <RawConfigDialog

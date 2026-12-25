@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from lizystudio.backends.types import DataRef
+from lizystudio.services._id_ledger import LEDGER_NAME
 from lizystudio.services.jobs import JobStore
 
 pytestmark = pytest.mark.unit
@@ -93,7 +94,7 @@ def test_losing_threads_do_not_leave_orphan_job_dirs(tmp_path: Path) -> None:
 
     _race_create_and_claim(store, n=n, start_barrier=barrier)
 
-    job_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+    job_dirs = [p for p in tmp_path.iterdir() if p.is_dir() and p.name != LEDGER_NAME]
     assert len(job_dirs) == 1, (
         f"expected exactly 1 job dir after race, got {len(job_dirs)}: "
         f"{[p.name for p in job_dirs]}"
@@ -124,7 +125,9 @@ def test_two_waves_each_elect_one_winner(tmp_path: Path) -> None:
     assert winner2 is not None and winner2 != winner1
 
     # On-disk: exactly two job dirs (winner1 + winner2).
-    job_dirs = sorted(p.name for p in tmp_path.iterdir() if p.is_dir())
+    job_dirs = sorted(
+        p.name for p in tmp_path.iterdir() if p.is_dir() and p.name != LEDGER_NAME
+    )
     assert len(job_dirs) == 2, f"expected 2 job dirs after two waves, got: {job_dirs}"
 
 

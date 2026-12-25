@@ -367,13 +367,8 @@ test.describe("Jobs page UI (B-1)", () => {
    * (v3-20f). tune-resume.spec.ts covers the HTTP contract; this walks
    * the actual PauseActionButton / UnpauseActionButton (labels "Pause" /
    * "Resume") through a real browser -> backend round-trip.
-   *
-   * @ci-flaky — depends on a long-running tune subprocess being in
-   * "running" when the pause request lands; CI runners occasionally
-   * SIGTERM the subprocess mid-tune (see session-restore.spec.ts).
-   * Tracked in #617; run nightly by the `e2e-ci-flaky` job.
    */
-  test("Pause / Resume buttons drive backend state transitions through the UI @ci-flaky", async ({
+  test("Pause / Resume buttons drive backend state transitions through the UI", async ({
     page,
     request,
   }) => {

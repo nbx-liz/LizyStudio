@@ -57,12 +57,14 @@ export async function uploadDataFile(
 
 /**
  * Load data, get defaults, save config, start fit. Returns job_id.
+ * `adjust` changes the default config before it is saved.
  */
 export async function setupAndFit(
   request: import("@playwright/test").APIRequestContext,
   csvPath: string,
   target = "target",
   task = "binary",
+  adjust: (config: FitConfig) => void = () => {},
 ): Promise<string> {
   const loadRes = await request.post(`${API}/workspace/data/path`, {
     data: { path: csvPath },
@@ -74,6 +76,7 @@ export async function setupAndFit(
   );
   expect(defaultsRes.status()).toBe(200);
   const config = await defaultsRes.json();
+  adjust(config);
 
   const putRes = await request.put(`${API}/workspace/config`, {
     data: config,
@@ -84,6 +87,36 @@ export async function setupAndFit(
   expect(fitRes.status()).toBe(200);
   const fitBody = await fitRes.json();
   return fitBody.job_id as string;
+}
+
+/** The parts of the default config that the helpers change. */
+interface FitConfig {
+  model: { params: Record<string, unknown> };
+  training: { early_stopping: { enabled: boolean } };
+}
+
+/**
+ * Start a fit that outlasts a page reload. The caller ends it with
+ * `cancelJob`: running it to the end takes far longer than the test.
+ */
+export async function startLongFit(
+  request: import("@playwright/test").APIRequestContext,
+  csvPath: string,
+): Promise<string> {
+  return await setupAndFit(request, csvPath, "target", "binary", (config) => {
+    config.model.params.n_estimators = 6000;
+    config.training.early_stopping.enabled = false;
+  });
+}
+
+/** Cancel a job and wait for the worker, so the next test starts clean. */
+export async function cancelJob(
+  request: import("@playwright/test").APIRequestContext,
+  jobId: string,
+): Promise<void> {
+  // 400 when the job has already ended; the wait below covers both.
+  await request.post(`${API}/jobs/${jobId}/cancel`);
+  await waitForJobDone(request, jobId);
 }
 
 /**

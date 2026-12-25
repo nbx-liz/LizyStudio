@@ -107,6 +107,8 @@ function Harness({ nextConfig }: { nextConfig: Record<string, unknown> }) {
         activeTab="tune"
         hasData
         running={false}
+        locked={false}
+        paused={false}
         errors={data.errors}
         schema={data.schema}
         config={data.config}

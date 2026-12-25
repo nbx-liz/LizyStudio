@@ -15,7 +15,6 @@ schema is defined by the Pydantic union in
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import json
 import logging
@@ -412,24 +411,27 @@ async def websocket_progress(
     queue = broadcaster.subscribe(job_id)
     try:
         while True:
+            msg: dict[str, Any] | None
             try:
                 msg = await asyncio.wait_for(queue.get(), timeout=30.0)
+                text = json.dumps(msg)
             except TimeoutError:
-                # Send keepalive ping and continue the loop (H-0058 / H-0069)
-                with contextlib.suppress(Exception):
-                    ping = WsPing(type="ping", job_id=job_id)
-                    await websocket.send_text(ping.model_dump_json(exclude_none=True))
-                continue
+                # Keepalive ping (H-0058 / H-0069)
+                msg = None
+                ping = WsPing(type="ping", job_id=job_id)
+                text = ping.model_dump_json(exclude_none=True)
             try:
-                await websocket.send_text(json.dumps(msg))
+                await websocket.send_text(text)
             except RuntimeError:
                 # Starlette raises ``RuntimeError("Cannot call \"send\"
                 # once a close message has been sent.")`` when the
                 # client disconnects between accept() and the next
                 # send. Treat it the same as WebSocketDisconnect so the
                 # loop exits cleanly via the finally block (Issue #338).
+                # A ping counts too: on an idle connection it is the only
+                # send, so the only sign that the client left (Issue #622).
                 break
-            if msg.get("type") in ("completed", "error"):
+            if msg is not None and msg.get("type") in ("completed", "error"):
                 break
     except WebSocketDisconnect:
         pass

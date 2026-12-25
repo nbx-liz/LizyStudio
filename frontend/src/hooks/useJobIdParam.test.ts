@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { useJobIdParam } from "./useJobIdParam";
 
@@ -60,21 +60,28 @@ describe("useJobIdParam", () => {
     expect(result.current.jobId).toBeNull();
   });
 
-  it("suppress=true blocks URL→state re-sync after local override", () => {
+  it("keeps a job set by the page until the URL changes (P-0129)", () => {
     const { result, rerender } = renderHook(
-      ({ suppress }: { suppress: boolean }) => useJobIdParam({ suppress }),
+      ({ filter }: { filter: (id: string) => boolean }) => ({
+        ...useJobIdParam({ filter }),
+        navigate: useNavigate(),
+      }),
       {
         wrapper: wrapperWith("/?job_id=job_abc"),
-        initialProps: { suppress: false },
+        initialProps: { filter: () => true },
       },
     );
     expect(result.current.jobId).toBe("job_abc");
     act(() => result.current.setJobId("job_local"));
+    // The effect runs again, as it did when a run ended.
+    rerender({ filter: () => true });
     expect(result.current.jobId).toBe("job_local");
-    // Re-running with suppress=true must not pull state back to the
-    // URL value when the effect re-fires.
-    rerender({ suppress: true });
-    expect(result.current.jobId).toBe("job_local");
+
+    act(() => result.current.navigate("/?job_id=job_other"));
+    expect(result.current.jobId).toBe("job_other");
+    // The first URL again is a change too.
+    act(() => result.current.navigate("/?job_id=job_abc"));
+    expect(result.current.jobId).toBe("job_abc");
   });
 
   it("fallbackJobId hydrates state when the URL has no ?job_id=", () => {
@@ -136,25 +143,18 @@ describe("useJobIdParam", () => {
     expect(result.current.jobId).toBeNull();
   });
 
-  it("suppress=true blocks fallbackJobId hydration", () => {
-    // A freshly-started fit/tune sets running=true (= suppress) before
-    // setCurrentJobId fires. A stale workspaceStatus fallback arriving
-    // mid-window must not back-fill the slot before the new id lands.
-    type Props = { suppress: boolean; fallback: string | null };
+  it("a job set by the page is not replaced by a fallback that arrives later", () => {
     const { result, rerender } = renderHook(
-      ({ suppress, fallback }: Props) =>
-        useJobIdParam({ suppress, fallbackJobId: fallback }),
+      ({ fallback }: { fallback: string | null }) =>
+        useJobIdParam({ fallbackJobId: fallback }),
       {
         wrapper: wrapperWith("/"),
-        initialProps: {
-          suppress: true,
-          fallback: "job_stale" as string | null,
-        },
+        initialProps: { fallback: null as string | null },
       },
     );
-    expect(result.current.jobId).toBeNull();
-    rerender({ suppress: false, fallback: "job_stale" });
-    expect(result.current.jobId).toBe("job_stale");
+    act(() => result.current.setJobId("job_local"));
+    rerender({ fallback: "job_stale" });
+    expect(result.current.jobId).toBe("job_local");
   });
 
   it("filter change re-evaluates and promotes a previously-rejected id", () => {

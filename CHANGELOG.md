@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
+A workspace-consistency release: while a job holds the workspace, its configuration cannot change, however the page was opened (P-0129); after a preset, Undo, Redo, Import or Apply to Fit the whole page shows the configuration that is stored (P-0131); and a started job trains on the data that its request checked (P-0133). A Tune that is paused while a round runs now stops at the next trial that ends, not after the whole round (P-0128). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.24.0,<0.25.0`.
+
+### Upgrade notes
+
+- **More workspace writes are refused while a job runs (P-0129, #843).** `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running. A script that loads the next data during a training has to wait for its end.
+- **A refused launch can leave the workspace as it was, and there are two new reasons for a refusal (P-0129).** A `/fit` or `/tune` that is refused because another job holds the slot no longer saves the config in its body; save it with `PUT /api/workspace/config` after that job has ended. A launch also answers `409 JOB_CONFLICT` when the config, the Tune settings or the data changed while it was starting, and a write that a reset overtakes answers `409 WORKSPACE_RESET`. In both cases read the workspace again before you retry.
+- **`current_job_id` in `GET /api/workspace/status` can name a job that is still running (P-0127, #617).** It now names a job from its launch, for every kind of job. Before, a Fit, a Tune and a resumed Tune normally appeared there only when they ended, and a Re-tune or Resume job already while it ran. A client that reads the results of that job has to check the job's status first.
+- **A Re-tune or Resume job can be neither paused nor resumed any more (P-0128, #848).** `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` for a running one; let it finish or cancel it. One that an earlier version left paused has to be cancelled and started again from its original job. A Tune that was started as a new job is not affected.
+- **After a reset, look at the status of a Re-tune or Resume job (P-0133).** When the workspace is reset and data is loaded again while such a job is starting, the request can answer `200` although the job then ends as `failed` or `cancelled` and trains nothing.
+- **The jobs directory gets a `.used_ids` folder (P-0130, #819).** Keep it, and include it in backups of the jobs directory. Under Fixed is what it does and what it cannot cover.
+
+### Fixed
+
+- The Workspace returns to a training that is still running (P-0127, #617). After a browser reload, or on the way back from the Jobs page, it used to come back empty or show the previous job's results as if they were the running job's. `GET /api/workspace/status` now names a job in `current_job_id` from its launch, not from its end. `has_result` is as before: a launch leaves it alone, and a job's end or a reset can change it. When a worker thread cannot be started, the id stays on that job.
+- A Tune that is paused while a round runs stops at the next trial that ends (P-0128, #719). Until now the rest of the round ran first, so a Tune of one round ran every trial before it was paused. Resume runs the trials that are left. A trial that is running is not cut short, and one more can start right after the request. Outside a round nothing changes: a pause during the setup can stop the Tune before its first trial, and one that is accepted at the very end can still end as `completed`.
+  - After an early pause, the first resumed trials can repeat trials that already ran, because lizyml starts its random phase again (nbx-liz/LizyML#482). In a Tune of 20 trials paused after 4, 4 trials were repeated; paused after 13, none.
+- The live trial table and chart keep the study's trial numbers after Resume. They started again from 0 (P-0128).
+- A config import no longer changes the workspace under a pending, running or paused job, nor does a data load under a pending or running one, and a `/fit` or `/tune` refused with `409 JOB_CONFLICT` because another job holds the slot no longer saves the config in its body (P-0129, #843).
+- `/fit` and `/tune` start a job only with the config, the Tune settings and the data they validated. When one of them changes while the job is starting, the answer is `409 JOB_CONFLICT` and no job is created; of two launches at once with different settings, the one that saved its config last can start. Saving the same values again does not refuse a launch (P-0129).
+- The Workspace page locks its inputs whenever a job holds the workspace, however the page was opened (P-0129, #843). After a browser reload, on the way back from the Jobs page, or with another job's results open, the inputs used to look editable during a training while nothing was saved. The page unlocks by itself when the job ends, and then shows the configuration the server holds.
+- The page sends no configuration while a job runs. A reload during a training sent one save and showed "Config is locked while a job is running"; with a configuration that has no metrics, it sent about 16 saves a second until the training ended (P-0129).
+- After a Fit or Tune that was started on a page opened with a link to an older job, the results stay on the new job when it ends. They used to go back to the older one (P-0129).
+- A stored BlockedGroupKFold split keeps its cutoffs when the Workspace is opened again, also when they are numbers or not among the listed values. The page replaced them with the default ones (P-0129).
+- An edit made just before Re-tune or Resume is saved before the job starts, as with Fit and Tune (P-0129).
+- A stored BlockedGroupKFold split shows its own number of splits. The page showed 5 after a reload and saved that with the next edit (P-0129).
+- A path typed into the data field but not loaded is no longer saved as the path of the data with the next edit (P-0129).
+- `POST /api/workspace/reset` and the start of the server no longer fail when the metadata file of a job cannot be read, names another job, or has a value of a wrong type that makes the reader reject the file: the reset clears the workspace, and the start leaves that job out. Malformed `warnings` do not reject the file; they are still read as an empty list (P-0129).
+- A `PATCH /api/workspace/config` no longer undoes another config write that lands at the same time (P-0129).
+- A new job or inference no longer gets an id that was used before (P-0130, #819). When a new id happened to repeat, the new job replaced the record of the earlier one without an error, or late writes of a deleted job reached the new one. The jobs directory now has a `.used_ids` folder with one empty file for each id. Deleting a job does not remove its file, so do not remove the folder. A version before this one ignores it.
+  - The server records the ids of the existing jobs and inferences when it starts. When that fails, the server log says so, and no new job or inference can be created until a later attempt succeeds; each creation tries again.
+  - An id can still repeat in three cases: its job or inference was deleted before the ids were first recorded; an older version runs on the same jobs directory; or the `.used_ids` folder was lost. After the last two, only the ids of the jobs and inferences that are still there are recorded again.
+- An inference whose files cannot all be written no longer appears in the history (P-0130).
+- Load Preset, Undo, Redo, Import and Apply to Fit now change the whole Workspace page (P-0131, #727). The Data panel kept its own target, task and columns, so the next save and the next Fit put them back: a regression preset loaded on a binary page trained a binary model.
+- Loading a preset keeps the excluded columns and column types you set. They were dropped from the saved configuration (P-0131).
+- The evaluation metrics of a loaded configuration stay as they are when its task can use them. A change of task used to select all metrics (P-0131).
+- When a configuration has no Tune metrics of its own, and the page does not have the suggested ones for its task yet, the metrics of the Tune tab cannot be changed until those have loaded or failed to load. A change made before that saved a list without them (P-0131).
+- Cancelling a job while a cascade delete removes it no longer answers `500` and no longer leaves the job's directory behind. The cancel comes before or after the whole removal: it is accepted, or the answer is `404 JOB_NOT_FOUND` or `400 JOB_NOT_RUNNING` (P-0132, #856).
+- Opening a job while it is deleted answers `404 JOB_NOT_FOUND`, not `500`, when a file is missing and the job's record is gone. A request that read the record just before can still answer `200` with the job, with or without its result, and one that meets a delete that could not remove the record can still answer `500` (P-0132).
+- When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
+- Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
+- A Re-tune or a Resume of a failed Tune no longer trains when the workspace is reset, and the same data loaded again, after its request checked the data and before its job was created. The job fails with "No data loaded in workspace; cannot re-tune" (P-0133). A reset while the job waits for the previous one to end cancels it, as before; the answer is `409 JOB_CONFLICT` when data was loaded again by then, except for a request that began without data, which now answers `200`.
+- A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
+- The preview of a Parquet file shows a missing value as an empty cell also in a category, a nullable number or boolean, a date or a duration column (#855). `GET /api/workspace/data/preview` answered `500` when a previewed row had one, so the Workspace page could not use the file.
+- A live-progress connection that has nothing to send ends once a keepalive ping, sent every 30 seconds, finds that its client is gone (#622). It stayed open until the server stopped, and could keep the server from stopping.
+
+### Added
+
+- `GET /api/workspace/status` has `active_job`: the pending, running or paused job that locks the workspace, or `null` (P-0129, #843).
+
+### Changed
+
+- When you change the task yourself, the evaluation metrics also stay if the new task can use every selected one (P-0131).
+- During any configuration save, Import and Apply to Fit are off, as Load Preset, Undo and Redo already were. While one of these five saves, the inputs of the Data and Model panels are off too (P-0131).
+- While a Tune is paused, the Workspace page locks the configuration, says so, and points to the Jobs page. Data can still be loaded, as a paused Tune needs its data again after a server restart (P-0129).
+- A Re-tune or Resume job can no longer be paused (P-0128, #848). `POST /api/jobs/{id}/pause` answers `400 JOB_NOT_PAUSEABLE` and the Pause button is not shown. Resuming such a job dropped its trials and the parent's and ran a new Tune, without an error. One that an earlier version left paused cannot be resumed either: cancel it, and start again from its original job.
+- `POST /api/workspace/config/upload` answers `409 WORKSPACE_LOCKED` while a job is pending, running or paused, like the other config writes. `POST /api/workspace/data/path` and `/data/upload` answer it while a job is pending or running, and still work while a Tune is paused. A script that loaded the next data during a training has to wait for its end (P-0129, #843).
+- A workspace write that a reset overtakes answers `409 WORKSPACE_RESET` and saves nothing. It used to write into the cleared workspace (P-0129).
+
+### Internal
+
+- The pickle compatibility matrix of the Nightly run fails when a past lizyml version was not verified, and names it. Such a version dropped out, and the run still reported success (#836).
+- A passing test run removes the directory it was given with `--basetemp`, if it used it and the retention policy is `failed`, now the default for such a run. Another `-o tmp_path_retention_policy` keeps the directory, and a removal that fails is reported without failing the run (#847).
+- The browser test of the stored configuration view counts the config writes from before the page opens, so a write in flight no longer makes its setup time out (#845).
+
 ## [0.11.0] - 2026-12-23
 
 A job-safety release: a training whose estimated memory is over a budget is stopped before it starts (P-0118), a job is not continued when the loaded data does not match the fingerprint it recorded (P-0125), and a training process ends with its server (P-0126). lizyml moves to 0.24. The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.

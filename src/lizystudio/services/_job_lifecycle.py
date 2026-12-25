@@ -15,7 +15,8 @@ join, ``Popen``, a child wait, a broadcast or a metric.
 
 Lock order (BLUEPRINT §3.4.2): ``JobLifecycle.lock`` → ``ActiveJobSlot``'s
 lock → ``JobControlFlags``' cancel / pause locks (leaves). ``WorkspaceState``'s
-lock is disjoint: neither is taken while the other is held.
+lock is a leaf too: a workspace write is committed under ``lock``
+(``slot_gate``, P-0129), and nothing takes ``lock`` while holding it.
 
 This module holds the admission / commit half; the API-facing operations
 (cancel, pause, reset, force-release, recover, delete) are in
@@ -26,6 +27,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +48,7 @@ from lizystudio.services._job_lifecycle_types import (
     Outcome,
     RecoverRefusedError,
     RunToken,
+    SlotHolder,
     SlotRule,
 )
 from lizystudio.services._job_metadata import Job, JobMetadataStore
@@ -88,18 +92,52 @@ class JobLifecycle(LifecycleOps):
         with self.lock:
             return self._reset_gen
 
-    def create_and_reserve(self, **create: Any) -> tuple[Job, int] | None:
+    def _slot_holder_locked(self) -> SlotHolder | None:
+        """The slot's job, unless it has ended.
+
+        The runner frees the slot a moment after the terminal write, and an
+        ended job locks nothing (P-0089). A row that cannot be read counts as
+        ``running`` while its run is live, and as no holder otherwise: the
+        next reservation reclaims that slot.
+        """
+        job_id = self._slot.active_job_id
+        if job_id is None:
+            return None
+        status = self._slot.holder_status(job_id)
+        if status is None:
+            return SlotHolder(job_id, "running") if job_id in self._tokens else None
+        if status == "completed" or status == "failed" or status == "cancelled":
+            return None
+        return SlotHolder(job_id, status)
+
+    def slot_holder(self) -> SlotHolder | None:
+        """The job that locks the workspace, or ``None``."""
+        with self.lock:
+            return self._slot_holder_locked()
+
+    @contextmanager
+    def slot_gate(self) -> Iterator[SlotHolder | None]:
+        """Hold the lifecycle lock around a workspace write, and tell who
+        holds the slot: no job starts between that answer and the write."""
+        with self.lock:
+            yield self._slot_holder_locked()
+
+    def create_and_reserve(
+        self, *, check: Callable[[], None] | None = None, **create: Any
+    ) -> tuple[Job, int] | None:
         """Create a ``pending`` job holding the slot (the ``/fit`` / ``/tune``
         reservation) and return it with the reset generation of this request.
 
         ``None`` when another job holds the slot. A holder with a live run
         token is never treated as stale, whatever its row on disk says.
+        *check* runs right before a job is created, in the same lock section;
+        it raises to refuse, and then no job is created.
         """
         with self.lock:
             holder = self._slot.active_job_id
             if holder is not None and holder in self._tokens:
                 return None
-            job = self._slot.create_and_claim(**create)
+            job = self._slot.create_and_claim(check=check, **create)
             return None if job is None else (job, self._reset_gen)
 
     def create_child(self, **create: Any) -> tuple[Job, int]:

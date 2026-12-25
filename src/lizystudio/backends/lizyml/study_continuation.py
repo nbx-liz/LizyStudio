@@ -85,17 +85,20 @@ def require_continuable(lineage: StudyLineage) -> None:
         )
 
 
-def verify_continuable(storage: str, study_name: str) -> None:
-    """Read the stored study's lineage and refuse it if no unpause can continue it.
+def verify_continuable(storage: str, study_name: str) -> StudyLineage:
+    """Return the lineage if the stored study can be continued.
 
     Errors from reading the study propagate (DC1).  ``read_study_lineage``
     creates a missing SQLite file, so the caller checks that the storage
-    exists first.
+    exists first. The caller uses the returned ``absent`` state to allow a
+    missing sidecar before the first trial (P-0134).
 
     Raises:
         StudyNotResumableError: see :func:`require_continuable`.
     """
-    require_continuable(read_study_lineage(storage, study_name))
+    lineage = read_study_lineage(storage, study_name)
+    require_continuable(lineage)
+    return lineage
 
 
 def plan_continuation(lineage: StudyLineage, planned_rounds: int) -> Continuation:

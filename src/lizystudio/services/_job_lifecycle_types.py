@@ -97,6 +97,14 @@ class CancelResult:
     effects: LifecycleEffects | None = None
 
 
+@dataclass(frozen=True)
+class SlotHolder:
+    """The job that holds the slot and has not ended (P-0129)."""
+
+    job_id: str
+    status: Literal["pending", "running", "paused"]
+
+
 class AdmissionRefused(Exception):  # noqa: N818 — a refusal, not a fault
     """An admission (or a start) the primitive refused.
 

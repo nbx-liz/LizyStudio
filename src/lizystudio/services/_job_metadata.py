@@ -21,7 +21,6 @@ flags, or lineage — those concerns live in their own collaborators that
 from __future__ import annotations
 
 import builtins
-import json
 import logging
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -31,6 +30,11 @@ from uuid import uuid4
 
 from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.security import validate_path_within
+from lizystudio.services._id_ledger import (
+    MAX_ID_DRAWS,
+    IdCandidatesExhaustedError,
+    IdLedger,
+)
 from lizystudio.storage.versions import read_versioned_json, write_versioned_json
 
 _logger = logging.getLogger(__name__)
@@ -138,6 +142,35 @@ def _read_warnings(meta: dict[str, Any], job_id: str) -> list[str]:
     return []
 
 
+JobStatus = Literal["pending", "running", "completed", "failed", "cancelled", "paused"]
+
+
+# The type of every value in ``meta.json`` except ``data_ref`` and ``warnings``,
+# which have their own readers.
+_TEXT_FIELDS = ("status", "backend_name", "job_type", "created_at")
+_OPTIONAL_TEXT_FIELDS = ("completed_at", "model_path", "error", "parent_job_id")
+
+
+def _check_row(meta: dict[str, Any], job_id: str) -> None:
+    """Raise ``ValueError`` when a value of *job_id*'s row has a wrong type, or
+    the row names another job (P-0129).
+
+    The lifecycle compares, sorts and writes by these values, so a wrong one
+    must fail here, where the readers expect a damaged row.
+    """
+    wrong = [k for k in _TEXT_FIELDS if not isinstance(meta[k], str)]
+    wrong += [
+        k for k in _OPTIONAL_TEXT_FIELDS if not isinstance(meta.get(k), str | None)
+    ]
+    if not isinstance(meta["config"], dict):
+        wrong.append("config")
+    if meta["job_id"] != job_id:
+        wrong.append("job_id")
+    if wrong:
+        msg = f"Damaged metadata of job {job_id}: {', '.join(wrong)}"
+        raise ValueError(msg)
+
+
 @dataclass
 class Job:
     """Persistent job metadata."""
@@ -150,14 +183,7 @@ class Job:
     # ``tests/regression/test_inv_state_machine.py``; runtime assertion
     # of illegal transitions lives in the P-0119 lifecycle primitive's one
     # status writer (``JobLifecycle._write_status_locked``).
-    status: Literal[
-        "pending",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "paused",
-    ]
+    status: JobStatus
     backend_name: str
     config: dict[str, Any]
     data_ref: DataRef
@@ -180,15 +206,17 @@ class Job:
 class JobMetadataStore:
     """Disk-backed CRUD for job metadata (BLUEPRINT §3.4.2 / §3.4.4).
 
-    Owns nothing but ``jobs_dir`` and the read/write path. Concurrency,
-    cancel/pause, lineage and the model cache are external collaborators'
-    business — keeping this class side-effect-light makes it trivial to
-    set up in invariant tests.
+    Owns the read/write path and the ID ledger for ``jobs_dir``.
     """
 
     def __init__(self, jobs_dir: Path) -> None:
         self.jobs_dir = jobs_dir
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self._ids = IdLedger(jobs_dir)
+
+    def import_existing_ids(self) -> None:
+        """Record IDs left by older versions of the store."""
+        self._ids.import_existing()
 
     # --- Path resolution (A-10) ---
 
@@ -228,7 +256,22 @@ class JobMetadataStore:
         When *parent_job_id* is provided the new job is recorded as a
         child in the lineage graph (H-0062).
         """
-        job_id = f"job_{uuid4().hex[:8]}"
+        self.import_existing_ids()
+        for _ in range(MAX_ID_DRAWS):
+            job_id = f"job_{uuid4().hex[:8]}"
+            if not self._ids.claim(job_id):
+                continue
+            directory = self.jobs_dir.resolve() / job_id
+            try:
+                directory.mkdir()
+            except FileExistsError:
+                continue
+            break
+        else:
+            raise IdCandidatesExhaustedError(
+                f"All {MAX_ID_DRAWS} job ID candidates were already in use"
+            )
+
         job = Job(
             job_id=job_id,
             status="pending",
@@ -243,10 +286,22 @@ class JobMetadataStore:
         return job
 
     def get(self, job_id: str) -> Job | None:
-        """Load a job by ID. Returns ``None`` if not found."""
-        if not self.path_for(job_id, "meta").exists():
+        """Load a job by ID, returning ``None`` if its row disappears."""
+        meta_path = self.path_for(job_id, "meta")
+        if not meta_path.exists():
             return None
-        return self.load_job(job_id)
+        try:
+            return self.load_job(job_id)
+        except FileNotFoundError:
+            # A missing sidecar can also mean a damaged row. Only a missing
+            # meta file confirms a delete.
+            try:
+                meta_path.stat()
+            except FileNotFoundError:
+                return None
+            except OSError:
+                pass
+            raise
 
     def list(
         self,
@@ -259,7 +314,8 @@ class JobMetadataStore:
         Entries that disappear or become unreadable between ``iterdir``
         and :meth:`load_job` (concurrent delete, partial write, corrupted
         meta.json) are skipped with a warning rather than crashing the
-        whole listing.
+        whole listing, which the startup recovery reads too. A damaged row
+        can fail in any way, so every error counts.
         """
         jobs: builtins.list[Job] = []
         if not self.jobs_dir.exists():
@@ -269,7 +325,7 @@ class JobMetadataStore:
                 continue
             try:
                 job = self.load_job(d.name)
-            except (FileNotFoundError, OSError, json.JSONDecodeError, KeyError):
+            except Exception:  # noqa: BLE001
                 _logger.warning(
                     "Skipping unreadable job directory %s", d.name, exc_info=True
                 )
@@ -347,8 +403,6 @@ class JobMetadataStore:
 
     def save_meta(self, job: Job) -> None:
         """Write ``meta.json`` for *job* (creating its directory)."""
-        job_dir = self.job_dir(job.job_id)
-        job_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "job_id": job.job_id,
             "status": job.status,
@@ -369,10 +423,12 @@ class JobMetadataStore:
         """Deserialise a job (meta + fit/tune result sidecars) from disk.
 
         Raises the underlying ``OSError`` / ``json.JSONDecodeError`` /
-        ``KeyError`` if ``meta.json`` is missing or corrupt — callers
-        that want a ``None`` fallback should go through :meth:`get`.
+        ``KeyError`` / ``ValueError`` if ``meta.json`` is missing or
+        corrupt — callers that want a ``None`` fallback for a missing one
+        should go through :meth:`get`.
         """
         meta = read_job_json(self.path_for(job_id, "meta"))
+        _check_row(meta, job_id)
 
         fit_result = None
         fit_path = self.path_for(job_id, "fit_result")
@@ -406,8 +462,11 @@ class JobMetadataStore:
         )
 
     def get_log(self, job_id: str) -> str:
-        """Read the execution log for a job; ``""`` when none has been written."""
+        """Read the execution log; return ``""`` if absent or removed."""
         log_path = self.path_for(job_id, "log")
         if not log_path.exists():
             return ""
-        return log_path.read_text(encoding="utf-8")
+        try:
+            return log_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""

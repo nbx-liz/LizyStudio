@@ -234,6 +234,7 @@ class BackendCore(Protocol):
         # unpause の起動前に、tune(resume=True) が拒否する study を CheckpointIncompatibleError で拒否する
         # lizyml adapter は、SQLite の study の隣の checkpoint sidecar（model_meta.json の lizyml_version）が
         # 今の lizyml と major.minor で違う study も拒否する（P-0117 D3 (A-2)）
+        # 保存先にその job の study がなく（lineage が absent）sidecar もなければ、試行が 1 つもないので受け付ける（P-0134）
     def preflight_checkpoint_dir(self, job_dir: Any) -> None: ...  # H-0062
         # tune 開始前に書き込み権限と picklable 性を検証。問題があれば PICKLE_PREFLIGHT_FAILED を raise
 
@@ -355,12 +356,13 @@ class BackendAdapter(
 - `workspace_result` は現セッション中にWorkspaceからfitした場合のみセットされる
 - ブラウザ再アクセス時は `workspace_result = None`（右パネル空）
 - 過去のJob結果は表示しない（混乱防止）
-- **Active job lock (P-0089)**: `active_job_id` がセットされている間、`PUT /api/workspace/config` および `PATCH /api/workspace/config` は 409 `WORKSPACE_LOCKED` を返す。これは UI 上の cross-hook race（CV strategy 切り替え / target 変更等）が走行中ジョブの config を後から書き換えるのを構造的に防ぐ。INV: `meta.json` に保存される config は `claim_active` 直前の workspace config と完全一致する
+- **Active job lock (P-0089、P-0129)**: slot を持ち、終わっていない job（`pending` / `running` / `paused`）がある間、config を変える route（`PUT` / `PATCH /config`、`PUT /config/tuning-overrides`、`POST /config/upload`）はすべて 409 `WORKSPACE_LOCKED` を返す。`POST /data/path` と `/data/upload` も `pending` / `running` の間は同じ。`paused` の間は受け付ける（server の再起動のあと、データを読み込み直さないと再開できないため）。その job は `GET /api/workspace/status` の `active_job`（`{job_id, status}`、なければ `null`）で分かり、拒否と同じ判定を使う。job の行が読めないとき（`meta.json` がない、JSON として読めない、知らない status、別の job の id、読み手が行を拒む型違い）は、live な run があれば `running`、なければ `null`。読めない行があっても、reset は slot を空けて workspace を消し、server の起動はその行を飛ばす。`warnings` の型違いは行を拒まず、`[]` として読む（P-0117）。型は正しいが中身が誤った値（手での書き換え）は対象外で、そのまま使う。これは UI 上の cross-hook race（CV strategy 切り替え / target 変更等）が走行中ジョブの config を後から書き換えるのを構造的に防ぐ。INV: job は、起動の request が検証した config・Tune の設定・データでだけ始まる。slot を取る lock 区間で workspace のものと比べ、違えば job を作らず 409 `JOB_CONFLICT`（P-0129。Tune の設定は、`null` を指定した項目と未指定の項目を区別する。Re-tune / Resume / unpause の途中のデータの変化は #851）。Tune の job の config は、それに実効の `tuning` を足したもの
+- **書き込みの区間 (P-0129)**: 上の route と、`/fit` / `/tune` の body の `config` の保存は、slot の持ち主の確認、reset の確認、書き込みを `JobLifecycle.lock` の 1 つの区間で行う（`api/_workspace_lock.py`）。間に job の開始も reset も入らない。request が届いたあと（body の受信中を含む）に reset されていれば、何も書かずに 409 `WORKSPACE_RESET`。reset は、slot が空と確かめた同じ区間で workspace を消す。空にしたあとで job が slot を取っていれば、その job も止めてから消す。file の読み込みと検証は区間の外で行う
 - **Startup reconciliation (P-0099 v3-22a / R-1.5b、P-0119 Q6)**: `active_job_id` はインメモリだが、サーバ再起動時に `JobStore.recover()`（旧名 `reconcile_at_startup()` は 1 リリースの間 alias）が on-disk `meta.json` をスキャンして再構築する。下の INV-restart-1〜3 を満たす。`recover` は lifespan の起動時、API と launcher が動き出す前にだけ通り、直後の `mark_started()` 以降の呼び出しは `RecoverRefusedError` で拒否される。起動時に `event='server.worker_mode'` の INFO で worker の mode（thread / subprocess）を 1 行出す。
   - **INV-restart-1**: CANCEL file のある `running` / `pending` / `paused` の行は `cancelled` にする（再起動の前に 200 で受け付けた cancel は失われない、INV-LC-4）。CANCEL の無い `running` / `pending` の行は `failed` にする（worker thread / subprocess は前プロセスと共に消えている）。違反: cancel を受け付けた job が再起動で `failed` になる。
   - **INV-restart-2**: CANCEL の無い `paused` の生き残りは高々 1 つ（`created_at` の新しいもの）で、token の無い slot の保持として `active_job_id` に戻る（INV-7）。ほかの `paused` は `failed`。
   - **INV-restart-3**: terminal の行は書き換えない。`recover` は idempotent。
-- **Reload restoration (P-0102 / v3-24 / R-2.2)**: `current_job_id` を `GET /api/workspace/status` で露出している。frontend は `?job_id=` 不在時にこれを fallback として 1 回だけ hydrate し（latch は `workspace_reset` までクリアされない）、長時間学習中のリロードで進捗を見失わないようにする。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
+- **Reload restoration (P-0102 / v3-24 / R-2.2、P-0127 / v3-33)**: `current_job_id` を `GET /api/workspace/status` で露出している。値は、workspace が最後に始めた job の id である。`start_worker` が、前の worker の join と start gate を通ったあと、thread を始める直前に書くので、学習中もその job を指す（reset より前に始めた起動の書き込みは、P-0114 の fence が捨てる）。thread の開始に失敗したときも、その job を指したままにする。Fit / Tune の要約は job の終わりに書くので、学習の間、`has_result` は前の job の要約についての値である。frontend は `?job_id=` 不在時にこの id を fallback として、mount ごとに 1 回だけ hydrate し、長時間学習中のリロードや、ほかの画面からの戻りで進捗を見失わないようにする。fallback に使うのは、今回の mount のために始めて成功した取得の答えだけで、cache の id や、前の mount の取得の答えは使わない（Data Panel の復元は cache も使う）。例外は HISTORY P-0127 の「覆えない範囲」に書いた。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
 
 #### 3.4.2 Job 状態（永続・ディスク）
 
@@ -400,7 +402,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-1**: `active_job_id` は同時に高々 1 つの job を保持し、持てるのは INV-LC-3 の 3 つ（`pending` の予約、受付を通った live な run、`paused` の job）だけである。release は completion / cancel / exception / SIGKILL / WebSocket 切断 / browser 閉じる の 6 経路すべてで、どれも primitive の commit・settle・abort・force_release が行う（`paused` だけは例外で slot を保持し続ける — `POST /unpause` のための Optuna sqlite を所有しているため）。例外は Q1: thread mode で force-release された worker は次の協調点まで計算を続ける（何も commit しない）。
 - **INV-2**: `meta.json` は atomic write（tmpfile + `fsync` + `os.replace` + parent-dir `fsync`、`storage/versions.py:write_versioned_json`）。`kill -9` mid-write でも JSON 整合性が破れない。
 - **INV-3**: 上記の合法遷移以外は primitive の唯一の status 書き込み点が `IllegalTransitionError` で reject する（P-0119。旧 `JobStore.set_status` は削除）。
-- **INV-4**: `paused` job は trial-level checkpoint（Optuna sqlite `storage` + `study_name`）+ `meta.json` から完全復元可能。`load_if_exists=True` で同 study に re-attach し trial 番号が monotonic に蓄積される（`tests/integration/test_tune_resume_round_trip.py`）。
+- **INV-4**: `paused` job は trial-level checkpoint（Optuna sqlite `storage` + `study_name`）+ `meta.json` から完全復元可能（Re-tune / Resume の子 job は `storage` を持たないので、一時停止を受け付けない。P-0128）。`load_if_exists=True` で同 study に re-attach し trial 番号が monotonic に蓄積される（`tests/integration/test_tune_resume_round_trip.py`）。
 - **INV-5**: cancel observation は monotonic — `is_cancel_requested(job_id)` が一度 True を返したら、その run の terminal commit まで連続 True。CANCEL を消すのは terminal を書いた commit / settle / abort / recover だけである（P-0119。force_release は子が読むため消さない）。200 で受け付けた cancel は失われない（INV-LC-4）。
 - **INV-6**: subprocess crash recovery — 子 process が SIGKILL で死ぬと、親の reconcile が run token の commit として `failed`（CANCEL があれば `cancelled`）を書き、slot を release する（P-0119。専用 watchdog は audit の結果不要と判明）。
 - **INV-7**: WebSocket 切断は active slot を release **しない**。進行中 job は subscriber 数に依らず terminal まで走り、restart 越しに paused slot を復元する。
@@ -415,8 +417,9 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
 - **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
+- **INV-LC-7**（job の削除、P-0132）: `JobStore.delete` は job ごとに、directory の再確認、`meta.json` の削除、残りの file の削除を、lifecycle lock の 1 つの区間で行う。lifecycle の操作（cancel、pause、reset、受付、commit）と store の `request_cancel` / `request_pause` は、その全体の前か後にだけ入る。`meta.json` を最初に消すので、読み手（lock を取らない）が delete のために file を失ったら、`meta.json` もない。`get` はそれを確かめて `None`（404）を返し、`meta.json` が残っていれば元の error を上げる。cascade の走査と model cache は lock の外。違反: cancel が消えかけの directory を見て 500 を返す、または CANCEL file を置いて directory が残る。対象外: 削除のあとに書く worker とその subprocess、unpause の前の検査、推論の保存（Issue #626、`tests/regression/test_reg_0856_*.py`）。
 
-**lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`WorkspaceState` の lock とは交わらない（どちらかを持ったまま他方を取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
+**lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`JobLifecycle.lock` → `WorkspaceState` の lock（葉。workspace の書き込みの区間、P-0129。逆の順では取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
 
 **reset の順序（P-0119、不変）:** (1) 1 つの lock 区間で lifecycle の reset 世代を進め、active な job を cancel する（live な token には CANCEL、token の無い `pending` / `paused` は settle で `cancelled`）→ (2) lock の外で slot の解放を待ち、解放されなければ `force_release`（token を失効させ、終端でなければ `cancelled` を書き、slot を解放。CANCEL は残す）→ (3) `ws.reset()` が P-0114 の workspace epoch を進める。2 つの世代は所有者・取得点・lock が別なので統合しない。
 
@@ -426,6 +429,8 @@ paused  → failed       (複数 paused の recover)
 
 - **API:** unpause は受付の前、retune / resume は親の lock の前。違えば 409 `DATA_MISMATCH`。
 - **worker:** Fit・Tune・retune・resume・unpause のすべてで（thread / subprocess とも）、実際に使う dataframe を、最初の学習と checkpoint の複写の前に照合する。違えば学習せず、job は `DATA_MISMATCH` で `failed` になる。
+
+**起動するデータ（P-0133）:** 起動する 5 つの route（`/fit`、`/tune`、`/unpause`、`/retune`、`/resume`）は、workspace のデータを `WorkspaceState.launch_view()` で 1 回だけ取り、照合したその view を `LaunchData`（frame、path、view の時点の reset epoch）として launcher に渡す。worker は workspace のデータを読み直さない。subprocess の子はその path を、thread の Re-tune / Resume はその frame を、thread の Fit / Tune / unpause は同じ view から取った `dataframe` を使う。確認のあとに別のデータが読み込まれても、job は確かめたデータで学習し、workspace は新しいデータを見せる。Re-tune / Resume の子は、前の worker を待ったあと、起動のデータがない（subprocess では path がない）、今の workspace にない、view のあと launcher の入口までに reset があった、のどれかなら、学習せずに `failed` になる。launcher の入口より後の reset は、受付の取り消しで止まる（P-0119）。
 
 `n1:` のない fingerprint を持つ job は、列名だけの違いと、bit が同じ別の数値や日時（`1.0` と `4607182418800017408` など）を見分けられない。
 
@@ -458,12 +463,23 @@ class DataRef:
 │   └── model_meta.json        # pickle schema + lizyml/lightgbm/optuna version info (H-0062)
 ├── job_002/
 │   └── ...
+├── .used_ids/                 # 使った id の台帳（P-0130）。job と推論の id ごとに空の file が 1 つ
+│   ├── job_001
+│   └── inf_001
 └── ...
 ```
 
 - デフォルト: `.lizystudio/jobs/`（カレントディレクトリ相対）
 - CLI オプション `lizystudio --jobs-dir /path/to/jobs` で変更可能
 - 設定ファイルでも指定可能
+
+**使った id の台帳（P-0130、#819）:** job と推論の id は 1 回しか使わない。
+
+- **予約:** 作成は、候補の id の file を `.used_ids/` に `O_CREAT | O_EXCL` で作り、作れた者だけがその id を使う。続けて job または推論の directory を `exist_ok` なしの `mkdir` で作る。先に「あるか」を調べて決めることはしない。同じ `jobs_dir` を見る 2 つの store や process の間でも成り立つ。
+- **引き直し:** 台帳の file か directory が「すでにある」ときだけ、新しい id を引く。100 回続いたら error にする。ほかの失敗は引き直さず、元の error を返す。
+- **削除:** job を消しても台帳の file は残り、その id はもう渡さない。`JobStore.delete` は `jobs_dir` の直下の job の directory だけを消し、台帳と `jobs_dir` 自体は消さない。
+- **取り込み:** `JobStore` を作るとき、`jobs_dir` にある job と推論の directory の名前（`meta.json` のない directory と、その下の推論を含む）を台帳に足す。失敗したら log に出し、起動、一覧、削除は続ける。取り込みが終わるまで新しい id は渡さず、その store で一度取り込みが成功するまでは作成のたびに取り込みをやり直す。
+- **覆えない範囲:** 台帳を見ない前の版が動いている間、取り込みより前に消した id、失われた台帳（HISTORY P-0130）。
 
 **H-0062 Phase B 追加ファイル:**
 - `model.pkl`: Tune 実行中に各 trial 完了毎に atomic rename で上書き保存される（クラッシュ耐性のための best-effort）。加えて `Model.tune()` が `self._study` をセットしてから `return` する前に、**確定版の最終 save を必ず 1 回実行する**。lizyml の `Model.tune()` は study を関数末尾でのみ内部フィールドに代入する契約のため、毎 trial save だけだと pickle に `_study=None` しか残らず、Re-tune / Resume で `load_checkpoint()` した Model が `lizyml: Cannot resume tuning: no previous tune() call` を発生させる（H-0062 Bugfix 2026-04-14）。再tune / resume 時はこの最終 save をソース・オブ・トゥルースとして `load_checkpoint()` でモデル状態（Optuna study 含む）を復元する。
@@ -518,6 +534,8 @@ class DataRef:
 │   └── ...
 └── ...
 ```
+
+`inf_id` は `InferenceStore` が引き、§3.4.4 の台帳で予約する。同じ id は、別の job の下でも使わない。`predictions.parquet` と `metrics.json` を先に、`meta.json` を最後に書くので、途中で失敗した推論は一覧に出ない（P-0130）。
 
 ---
 
@@ -925,9 +943,9 @@ step 値は `ui_schema.step_map` から取得。値が未設定の場合は plac
 
 | 要素 | コンポーネント | 説明 |
 |------|-------------|------|
-| メトリクス | Chip グループ（Toggle） | `ui_schema.option_sets.eval_metric[task]` から選択肢を生成。Task 変更時にデフォルト選択にリセット。クリックで ON/OFF |
+| メトリクス | Chip グループ（Toggle） | `ui_schema.option_sets.eval_metric[task]` から選択肢を生成。選択が空のとき、または Task が変わり、選択中に新しい Task で使えないメトリクスがあれば、デフォルト選択（全部）にリセット（P-0131）。クリックで ON/OFF |
 
-Data Panel で Task が変更されたとき、`evaluation.metrics` をそのタスクのデフォルト値にリセットする。空選択の場合は Backend のランタイムデフォルトが使用される。
+Task が変わったとき、選択中に新しい Task で使えないメトリクスが 1 つでもあれば、`evaluation.metrics` をそのタスクのデフォルト値にリセットする。すべて使えれば選択を保つ。比べるのは名前で、`precision_at_k` のような引数つきの選択も保つ。選択が空のときは、Task が変わらなくてもデフォルト選択（全部）を書き込む。どちらも、Fit の欄を開いていれば、Evaluation の欄を閉じていても行う（P-0131）。Fit の欄を開かずに空のまま学習した場合は Backend のランタイムデフォルトが使用される。
 
 **Calibration セクション（config.calibration）:**
 
@@ -1155,6 +1173,8 @@ Tune 時の評価メトリクスを Fit の `evaluation.metrics` とは独立し
 | Optimization Metric | Segment buttons（single select） | `tuning.evaluation.metrics[0]` | Optuna の objective として使用されるメトリクス。`ui_schema.option_sets.eval_metric[task]` から選択肢生成。`direction` は `metric_direction[task][metric]` から自動判定 |
 | Additional Metrics | Chip buttons（multi-select） | `tuning.evaluation.metrics[1..]` | Optuna が全メトリクスを計算するが objective は metrics[0] のみ。Optimization Metric は候補から除外 |
 
+config に metrics がなく、その Task の既定の metrics もまだ手元にない間は、読み込みが終わるか失敗するまで、どちらの欄も無効（P-0131）。編集は一覧全体を保存するので、その前の編集は既定の metrics を落とす。
+
 **Tune ボタン有効条件:**
 
 | 条件 | チェック方法 |
@@ -1222,7 +1242,15 @@ sticky footer に Config Import/Export と並べて配置する。
 | Undo | Button (ghost, icon) | Config の変更履歴を1ステップ戻す。履歴がない場合は disabled |
 | Redo | Button (ghost, icon) | Undo した変更を1ステップ進める。履歴がない場合は disabled |
 | Save Preset | Button (outline) | 現在の Config に名前を付けてローカルストレージに保存 |
-| Load Preset | Button (outline) | 保存済み Preset の一覧から選択してロード |
+| Load Preset | Button (outline) | 保存済み Preset の一覧から選択してロード。Preset にない `data` と `features` は今の config の値を使う（P-0131） |
+
+##### Config 全体を置き換える操作（P-0131）
+
+Load Preset、Undo、Redo、Import、Apply to Fit の 5 つ。終わったあとは、Data Panel、Model Panel、保存の config、次の Fit / Tune が同じ設定を指す。
+
+- **反映:** 成功したら、答えの config（保存の view）を cache に入れ、終わっていない config の取得を取り消し、Data Panel の target、Task、列の設定、分割をそれに合わせる。何も送り返さない。Import も答えを使い、取り直さない。保存の config と同じ Preset は書き込みを省き、Data Panel だけを合わせる（どちらにも Tune の設定がないときも同じとみなす）。そのとき、前に断られた編集のエラーは消す。Tune の tab が使う `tuning-snapshot` は取り直す。届くまで、また取り直しが失敗したときは、`Modified` の印を config の探索範囲から出し、既定の metrics は Task が同じなら前のものを使う。Task が変われば、ほかの保存や設定の再読込でわかった場合も含めて捨て、読み直す。部品が config と別に持つ状態（断られた数値の入力、手で足した探索の行、Re-tune の下書き、Fold の preview）は、新しい config で始め直す。読み込んでいない path の入力は消さず、あとで lock が終わっても、欄を使うまで残す。
+- **書き込みの間:** 画面に反映し終えるまでを書き込み中とする。Data Panel と Model Panel の入力とデータの読み込みは無効で、自動の補正は待つ。Fit / Tune は押せて、反映のあとの設定で始まる。
+- **mobile:** Data Panel が開いていなければ、画面の Task だけを合わせ、Fit / Tune は保存の config で始める。
 
 ##### デザイン仕様
 
@@ -1720,7 +1748,7 @@ Fit 完了と同じ評価項目に加え、探索結果（Best Params・収束�
 | 要素 | 説明 |
 |------|------|
 | パラメータテーブル | 探索で見つかった最適パラメータの一覧 |
-| Apply to Fit | Tune 実行時の **全 Config snapshot を復元**（best_params だけでなく全設定）し、Fit タブに切替。Widget 準拠: best_params を model.params に設定した上で、training / evaluation / calibration 等も Tune 時の設定を引き継ぐ |
+| Apply to Fit | Tune 実行時の **全 Config snapshot を復元**（best_params だけでなく全設定）し、Fit タブに切替。Widget 準拠: best_params を model.params に設定した上で、training / evaluation / calibration 等も Tune 時の設定を引き継ぐ。Data Panel も同じ設定になる（P-0131） |
 
 **Score:** Fit 完了と同じ仕様（IS / OOS / OOS Std）。Best Params で学習したモデルの評価値。
 
@@ -1999,6 +2027,8 @@ Optimization History → Best Params → Score → Learning Curve → Plots（�
 
 レスポンスには削除された全 job_id のリストが含まれる。UI はこのリストを元にローカル状態を更新する。
 
+file の削除は可能な分だけ行う。file system が拒んで directory が残っても、応答は変わらず、server の log に `event='job.delete_incomplete'` の warning が job ごとに 1 行出る（P-0132）。
+
 ##### Running ジョブ
 
 **Tune Running:**
@@ -2090,8 +2120,8 @@ Optimization History → Best Params → Score → Learning Curve → Plots（�
 | **Inference ▸** | Inference 画面に遷移。このジョブのモデルを自動選択 | Completed（Fit / Tune） |
 | **Export ▸** | Export ダイアログを開く | Completed（Fit / Tune） |
 | **Re-fit ▸** | Config を Workspace の Model Panel にロードし、Workspace に遷移 | Completed / Failed |
-| **Pause** | 実行中 Tune を次の trial 完了時に paused に遷移（ダイアログなし、`PauseCircle` アイコン）(P-0099 v3-20f) | Running（Tune のみ） |
-| **Resume** | paused Tune を同じ Optuna study から再開（in-place。ダイアログなし、`PlayCircle` アイコン）。failed→child job を作る既存 **Resume (X trials remaining)**（§4.3.3「Re-tune / Resume アクション」、lineage）とは責務が別 (P-0099 v3-20f) | Paused（Tune のみ） |
+| **Pause** | 実行中 Tune を次の trial 完了時に paused に遷移（ダイアログなし、`PauseCircle` アイコン）(P-0099 v3-20f)。round の途中でも止まる（P-0128） | Running（Tune のみ。Re-tune / Resume の子 job を除く） |
+| **Resume** | paused Tune を同じ Optuna study から再開（in-place。ダイアログなし、`PlayCircle` アイコン）。failed→child job を作る既存 **Resume (X trials remaining)**（§4.3.3「Re-tune / Resume アクション」、lineage）とは責務が別 (P-0099 v3-20f) | Paused（Tune のみ。Re-tune / Resume の子 job を除く。子は続きから再開できないので、Cancel だけを出し、案内の文を変える。P-0128） |
 | **Delete** | ジョブの削除。確認ダイアログあり | 全状態（Running 以外） |
 | **Cancel** | 実行中 / paused ジョブのキャンセル。確認ダイアログあり（paused 用に本文を切り替え）(P-0099 v3-20c) | Running / Paused |
 
@@ -2484,7 +2514,7 @@ Workspace の揮発状態を管理する。
 
 | メソッド | パス | 説明 |
 |---------|------|------|
-| GET | `/api/workspace/status` | Workspace の現在状態（data, config, result の有無）+ `files_root: str` で `/api/files` がアクセス可能なルートディレクトリも返す（P-0088 / Issue #256） |
+| GET | `/api/workspace/status` | Workspace の現在状態（data, config, result の有無）+ `files_root: str` で `/api/files` がアクセス可能なルートディレクトリも返す（P-0088 / Issue #256）。`active_job` は workspace を lock している job で、なければ `null`（P-0129、§3.4） |
 | POST | `/api/workspace/reset` | Workspace 状態をリセット |
 
 #### Config
@@ -2497,7 +2527,7 @@ Workspace の揮発状態を管理する。
 | PUT | `/api/workspace/config` | Config を更新（バリデーション付き）。保存できたら 200 `{config, validation_errors}`（`validation_errors` は warning / info だけ）、blocking なエラーがあれば保存せず 422 Problem Details（P-0110、§6.1.1）。body 内の `tuning` block は `absorb_legacy_tuning` 経由で `ws.tuning_overrides` に吸収される (P-0109 PR-4b 互換 shim)。`tuning` key の無い body は overrides と保存済みの `re_tune` を保ち、`tuning` key の有る body は両方を置き換える（`re_tune` は dict のときだけ残る。P-0122）。200 の `config` は body ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124 INV-W1）。`validation_errors` は送られた body の検証結果 |
 | PATCH | `/api/workspace/config` | Config を部分更新（指定キーのみマージ）（H-0037）。200 の `config` は保存の view で、次の `GET /api/workspace/config` と等しい（P-0124） |
 | POST | `/api/workspace/config/validate` | Config dict をバリデーションのみ行う |
-| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。running-lock の検査は無いので 409 は返さない。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
+| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。job が slot を持つ間は 409 `WORKSPACE_LOCKED`（P-0129）。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
 | GET | `/api/workspace/config/download` | 現在の Config を YAML でダウンロード |
 | GET | `/api/workspace/config/tuning-snapshot` | Tune タブ用の effective + defaults 同梱応答 `{tuning_effective, tuning_defaults}`（P-0109 PR-4a / SSOT 読み path） |
 | PUT | `/api/workspace/config/tuning-overrides` | sparse `TuningOverrides` を `ws.tuning_overrides` に outright replace。新 effective を echo（P-0109 PR-4a / SSOT 書き path） |
@@ -2557,7 +2587,17 @@ Workspace の `workspace_result` は完了時に自動更新される。
 
 **Optional `config` body (P-0086 / Issue #251):** `/fit` `/tune` のリクエストボディに `{"config": {...}}` を含めると、`/config` PUT を待たずに fit/tune と同じトランザクション内で workspace config を atomic に上書きしてから実行できる。これは Frontend 側の保留中 PUT と POST `/fit` 間の race window を閉じるためで、body が省略された場合は従来通り workspace の現行 config が使われる（後方互換）。
 
-**Active-job lock (P-0089 / Issue #279):** ジョブが running 中は `PUT /api/workspace/config` / `PATCH /api/workspace/config` が `WORKSPACE_LOCKED` (409) を返す。詳細は §3.4。
+**Active-job lock (P-0089 / Issue #279):** ジョブが slot を持つ間は、config を変える route がすべて `WORKSPACE_LOCKED` (409) を返す。`pending` / `running` の間はデータの読み込みも同じ（P-0129）。詳細は §3.4。
+
+**Workspace 画面の lock (P-0129):** 画面は、どう開いたかに関係なく、`GET /api/workspace/status` の `active_job` で lock する（`useWorkspaceLock`）。
+
+- **lock の間:** `active_job` があるとき。加えて、画面が知りようのない間も lock する。画面を開いてから最初の status の答えまで、起動を送ってから、その答えのあとに送った status の答えまで、`WORKSPACE_LOCKED` を受けてから、そのあとに送った status の答えまで。答えの新旧は、request を送った順番で決める。
+- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても、前の request に答えがなくても続け、最初に来た答えを使う（答え待ちは 4 本までで、古い 2 本と新しい 2 本を残す。2 本目は 30 秒で打ち切り、その時間は打ち切るたびに 2 倍にする。最初の 1 本は打ち切らない）。lock でなければ定期的には取り直さない。
+- **止めるもの:** Data と Model の欄の入力、Undo / Redo、Preset の読み込み、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。`paused` の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export、Raw Config、Preset の保存は止めない。
+- **config の送信:** lock の間は write funnel が何も送らない。自動の保存は、通知も出さずに待つ。画面が知る前に送って `WORKSPACE_LOCKED` で断られた自動の保存も通知しない。ユーザーの編集が断られたときは 1 回だけ通知する。起動（Fit / Tune / Re-tune / Resume）は、直前の編集の保存を待ってから送る。待つ間に別の job が分かるか、その保存が `WORKSPACE_LOCKED` で断られたら、起動しない。
+- **解けるとき:** 送信中の書き込みが終わるのを待ち、server の config を取り直し、画面の選択（データ、target、列、CV）をそれに合わせてから入力を戻す。取り直しに失敗したら、lock のまま 2 秒ごとにやり直す。その間、job がなければデータの読み込みだけを使える（preview を返せないデータでは、やり直しても直らないため）。読み込めば lock が解け、選択は server の config のものになる。config に保存する path は、欄に入力した文字ではなく、画面に出ているデータの path。別の tab がデータだけを読み込み直したことは、status の `data_ref`（file 名と行・列数）の違いで分かる。合わせている途中で違うデータになったら、読み終えてからやり直す。データを読み終えたら config をもう一度取り直し、別の tab の保存で変わっていれば合わせ直す。server にデータがなければ、画面のデータと選択も消す。合わせただけでは何も保存しない。足りない項目の補完（metrics など）だけが、そのあとに保存される。
+- **表示:** `pending` / `running` と起動の答え待ちは `Running...` と学習中の案内。`paused` は `Running...` にせず、Jobs の画面で再開か cancel をするよう案内する。開いた直後は案内を出さない。
+- **表示する job:** 画面で始めた job や選んだ job は、URL が変わるまで表示し続ける。
 
 #### Validate response envelope (P-0100 / P-0101 / Issue #394)
 
@@ -2614,8 +2654,8 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | GET | `/api/jobs/{job_id}/export-code` | LizyML 非依存コードを ZIP でダウンロード（H-0027） |
 | GET | `/api/jobs/{job_id}/log` | 実行ログ取得（H-0006） |
 | POST | `/api/jobs/{job_id}/cancel` | Running / Paused / Pending ジョブのキャンセル（H-0011 / P-0099 v3-20c / P-0119）。live な run には CANCEL を立てて 200（その run の終端は `cancelled`）、token の無い `pending` / `paused` は即座に `cancelled` に settle して 200、終端は 400 `JOB_NOT_RUNNING`、CANCEL file を書けなければ 500 `CANCEL_NOT_PERSISTED`（受け付けない） |
-| POST | `/api/jobs/{job_id}/pause` | Running Tune を paused に遷移（次の trial 完了時）。Fit ジョブは `JOB_NOT_PAUSEABLE`、live な run が無い（`pending` / `paused` / 終端）か cancel が保留中なら `JOB_NOT_RUNNING`（P-0099 v3-20d / P-0119）。準備中の job も live な run なので受け付け、最初の callback で止まる |
-| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。job のデータと違うデータが読み込まれていれば、ほかの検査のあとに 409 `DATA_MISMATCH` で拒否し、job は paused のまま（P-0125）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
+| POST | `/api/jobs/{job_id}/pause` | Running Tune を paused に遷移（次の trial 完了時）。Fit ジョブは `JOB_NOT_PAUSEABLE`、live な run が無い（`pending` / `paused` / 終端）か cancel が保留中なら `JOB_NOT_RUNNING`（P-0099 v3-20d / P-0119）。準備中の job も live な run なので受け付け、最初の callback で止まる。round の途中では、次に終わった試行で round を `open` のまま残して止まり、試行の途中では止まらない（P-0128）。Re-tune / Resume の子 job（`parent_job_id` あり）は、flag を書く前に `JOB_NOT_PAUSEABLE`（P-0128） |
+| POST | `/api/jobs/{job_id}/unpause` | Paused Tune を同 job_id で in-place 再開（Optuna `load_if_exists=True` で trial 継続）。data 再ロード必須。paused 以外は `JOB_NOT_PAUSED`、data 未読込は `WORKSPACE_NO_DATA`（P-0099 v3-20d）。`open` の round は残りの試行だけを走らせる。paused の Re-tune / Resume の子 job は、データの検査より前に `JOB_NOT_PAUSEABLE` で拒否し、paused のまま残す（P-0128）。job のデータと違うデータが読み込まれていれば、ほかの検査のあとに 409 `DATA_MISMATCH` で拒否し、job は paused のまま（P-0125）。継続できない study は起動前に `PICKLE_INCOMPATIBLE` で拒否し、job は paused のまま（P-0116 D4）。別の lizyml の major.minor で一時停止した job も同じく拒否する（checkpoint sidecar `model_meta.json` の `lizyml_version` で判定、P-0117 D3）。受付は join の前の CAS で、2 本目の並行 unpause は待たずに `JOB_NOT_PAUSED`、reset より古い unpause・受付後の join の失敗は 409 `JOB_CONFLICT`（job は `paused` に戻る、P-0119） |
 | POST | `/api/jobs/{job_id}/retune` | 完了 Tune を起点に再チューニング子ジョブを作成（H-0062）。親と違うデータが読み込まれていれば、子を作る前に 409 `DATA_MISMATCH`（P-0125） |
 | POST | `/api/jobs/{job_id}/resume` | 失敗/中断 Tune の再開子ジョブを作成（H-0062 Phase B。`unpause` とは別 — こちらは lineage child を作る）。親と違うデータの扱いは `retune` と同じ（P-0125） |
 | GET | `/api/jobs/{job_id}/lineage` | ジョブ系譜のサブツリー（H-0062） |
@@ -3035,10 +3075,11 @@ lizystudio_active_jobs 0.0
 |--------|------|---------------|
 | `WORKSPACE_NO_CONFIG` | Workspace に Config 未設定 | 400 |
 | `WORKSPACE_NO_DATA` | Workspace にデータ未読込 | 400 |
-| `WORKSPACE_LOCKED` | Job が running 中の Config 書き込み試行を拒否（P-0089 / Issue #279） | 409 |
+| `WORKSPACE_LOCKED` | Job が slot を持つ間の Config の書き込みと、`pending` / `running` の間のデータの読み込みを拒否（P-0089 / Issue #279、P-0129） | 409 |
+| `WORKSPACE_RESET` | request の途中で workspace が reset された。何も書いていない（P-0129） | 409 |
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
-| `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`） | 409 |
+| `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`）。`/fit` / `/tune` では、検証したあとに config・Tune の設定・データが変わったときも（P-0129、job は作らない） | 409 |
 | `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
@@ -3050,14 +3091,14 @@ lizystudio_active_jobs 0.0
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
 | `PICKLE_PREFLIGHT_FAILED` | Tune 開始前の pickle 事前検証失敗（書き込み権限/picklable 検査）(H-0062) | 400 |
-| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3） | 400 |
+| `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134） | 400 |
 | `REFIT_REQUIRED` | 旧い backend の版で作ったモデルで、その操作に必要なものが無い。再 Fit が必要（P-0116 D4）。`details.kind` は `shap_per_fold_state_missing`（SHAP の重要度と plot）または `export_param_names`（Tune した job の export-code、`details.names` に該当する名前） | 400 |
 | `PARENT_LOCKED` | 同一 parent への Re-tune/Resume が既に実行中 (H-0062) | 409 |
 | `PARENT_HAS_ACTIVE_CHILDREN` | DELETE 対象 parent に active children がある（cascade=true 必須）(H-0062) | 409 |
 | `CHECKPOINT_MISSING` | Re-tune/Resume 対象 job に model.pkl が存在しない (H-0062) | 400 |
 | `JOB_NOT_FAILED` | Resume は failed tune job のみ対象 (H-0062) | 400 |
 | `JOB_NOT_RUNNING` | Cancel / Pause は running（または paused — Cancel のみ）job が対象 (P-0099 v3-20c/d) | 400 |
-| `JOB_NOT_PAUSEABLE` | Pause は tune job のみ対象（fit job は paused にできない）(P-0099 v3-20d) | 400 |
+| `JOB_NOT_PAUSEABLE` | Pause / Unpause は tune job のみ対象（fit job は paused にできない）(P-0099 v3-20d)。Re-tune / Resume の子 job も対象外（続ける study を持たない、P-0128） | 400 |
 | `JOB_NOT_PAUSED` | Unpause は paused job のみ対象 (P-0099 v3-20d) | 400 |
 | `CANCEL_NOT_PERSISTED` | cancel の CANCEL file を書けなかった。cancel は受け付けていない（P-0119 INV-LC-4） | 500 |
 | `PAUSE_NOT_PERSISTED` | pause の PAUSE file を書けなかった。pause は受け付けていない（P-0119） | 500 |
@@ -3078,7 +3119,7 @@ lizystudio_active_jobs 0.0
 - `/api/workspace/**` が 2xx を返したら、副作用（config の保存など）は確定している（INV-API-1）。本文に `saved` は無い。
 - Problem Details の member は常にすべて送る: `type`（常に `"about:blank"`）、`title`（HTTP の reason phrase）、`status`、`detail`（旧 `message`）、`code`（§6.1 のコード）、`details`（旧 `details`。`job_id`、`recovery_hint` など）、`validation_errors`（`VALIDATION_ERROR` では entry の配列、それ以外は `null`）。OpenAPI の component は `ProblemDetails`。
 - blocking な validation（`severity == "error"` の entry が 1 つ以上）は 422 `VALIDATION_ERROR`。`PUT /api/workspace/config`、`POST /api/workspace/config/upload`、`POST /api/workspace/fit`、`POST /api/workspace/tune` が返す。warning / info だけなら 200 で、entry は 200 本文の `validation_errors` に入る（P-0100 の severity 契約は変えない）。entry の型は OpenAPI の `ValidationEntry`（`path` / `message` / `severity` / `suggested_fix`）。
-- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。その後の拒否（400 `WORKSPACE_NO_DATA`、409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
+- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
 - 409 `WORKSPACE_LOCKED` も Problem Details で、`details.job_id` を持つ。
 - request body が parse できない（FastAPI の `RequestValidationError`）422 は、`/api/workspace/**` でも従来の envelope のまま（INV-API-4 の「別途 422」）。OpenAPI では、変換した 4 route の 422 に `application/problem+json`（`ProblemDetails`）と `application/json`（`LegacyErrorEnvelope`）の両方を載せる。
 - 同じ `ValidationError` でも、job の relaunch gate（`POST /api/jobs/{id}/unpause`、retune / resume。P-0116 D5）が返すものは `/api/jobs/**` なので従来の envelope（`error.details.errors`）のまま。
@@ -3131,7 +3172,7 @@ lizystudio_active_jobs 0.0
 - バリデーションエラーはフォームフィールドにインラインで表示
 - config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする
 - `validation_errors` を Model Panel の errors state（inline 表示と Fit / Tune の可否）に入れるのは、Model Panel 自身の書き込み（form の編集、Import、undo / redo、preset の load）だけ。Data Panel の書き込み（target の変更、CV の同期）、form の auto-reset、Apply to Fit は、toast だけで errors state に入れない。errors state は Model Panel の hook が持っていて、ほかの writer から届かないため
-- target の変更、preset の load、undo / redo は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中にある間（write funnel の `isFlushing()`）は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す
+- target の変更、preset の load、undo / redo、Import、Apply to Fit は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中、または始まろうとしている間は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断、Import と Apply to Fit は P-0131。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す
 - WebSocket の error メッセージは Training 画面のログに表示
 
 ---

@@ -15,9 +15,16 @@ export interface paths {
          * Workspace Status
          * @description Return current workspace state summary.
          *
-         *     Per BLUEPRINT §4.2.3: browser close = Results empty. Results are only
-         *     available from volatile memory (set by the background job thread), never
-         *     restored from disk.
+         *     ``current_job_id`` names the job the workspace launched last, from right
+         *     before its worker starts (P-0127); a page opened without ``?job_id=``
+         *     returns to that job. ``has_result`` tells whether a Fit summary is held.
+         *     A job writes its summary when it ends, so while one runs this is about an
+         *     earlier job. Both live in memory only: a reset or a server restart clears
+         *     them.
+         *
+         *     ``active_job`` is the job that locks the workspace, whatever launched it
+         *     (P-0129): the writes below refuse for exactly this job. It is ``null``
+         *     once the job has ended, and a paused Tune keeps it over a restart.
          */
         get: operations["workspace_status_api_workspace_status_get"];
         put?: never;
@@ -49,6 +56,9 @@ export interface paths {
          *     ends the job ``cancelled``; (3) clear the workspace. The workspace is
          *     cleared *after* the slot wait so the shutting-down runner still sees
          *     live ``ws.dataframe`` / ``ws.model`` references.
+         *
+         *     P-0129: a launch can take the slot between (2) and (3), from the
+         *     workspace that is about to be cleared; (1) and (2) then run again.
          */
         post: operations["workspace_reset_api_workspace_reset_post"];
         delete?: never;
@@ -74,6 +84,9 @@ export interface paths {
          *     subsequent exists / read operations so a symlink swap between the
          *     allow-list check and the actual load cannot redirect to a file
          *     outside ``ALLOWED_FILES_ROOT``.
+         *
+         *     P-0129: refused with 409 ``WORKSPACE_LOCKED`` while a job is pending or
+         *     running. A paused Tune admits it, because it needs the data to resume.
          */
         post: operations["data_load_path_api_workspace_data_path_post"];
         delete?: never;
@@ -93,7 +106,7 @@ export interface paths {
         put?: never;
         /**
          * Data Upload
-         * @description Upload a CSV/Parquet file.
+         * @description Upload a CSV/Parquet file. Locked like ``POST /data/path`` (P-0129).
          */
         post: operations["data_upload_api_workspace_data_upload_post"];
         delete?: never;
@@ -283,9 +296,9 @@ export interface paths {
          *     RadioGroup) used to land mid-run and silently corrupt the config
          *     the job's checkpoint and ``meta.json`` were based on. Reject such
          *     writes with 409 ``WORKSPACE_LOCKED`` so the frontend can surface a
-         *     clear toast and re-sync. See ``_check_workspace_lock`` for the
-         *     terminal-status carve-out that lets the post-fit re-fit flow
-         *     proceed without racing against the runner's slot release.
+         *     clear toast and re-sync. A job that has ended locks nothing, even
+         *     before the runner frees its slot, so a re-fit right after a fit is
+         *     not refused.
          */
         put: operations["config_update_api_workspace_config_put"];
         post?: never;
@@ -302,6 +315,9 @@ export interface paths {
          *     P-0089 / Issue #279: same running-lock semantics as
          *     ``config_update``. Patches against a locked workspace return 409
          *     so the frontend can drop the in-flight edit and re-fetch.
+         *
+         *     P-0129: the config is read and written in one step, so a patch cannot
+         *     undo another write that lands between the two.
          */
         patch: operations["config_patch_api_workspace_config_patch"];
         trace?: never;
@@ -404,6 +420,9 @@ export interface paths {
          *
          *     P-0124: a 2xx answers ``config`` with the stored view
          *     (:func:`get_legacy_config_view`), equal to the next ``GET /config``.
+         *
+         *     P-0129: refused with 409 ``WORKSPACE_LOCKED`` under a job, like
+         *     ``PUT /config``.
          */
         post: operations["config_upload_api_workspace_config_upload_post"];
         delete?: never;
@@ -458,6 +477,11 @@ export interface paths {
          *     worker. A reset or a cancel between the two, or a failed wait,
          *     answers 409 ``JOB_CONFLICT``; the job is then ``cancelled`` or
          *     ``failed``.
+         *
+         *     P-0129: ``body.config`` is saved only while no job holds the slot. The
+         *     job starts only with the config, the Tune settings and the data this
+         *     request validated; when one of them changed since, the answer is 409
+         *     ``JOB_CONFLICT`` and no job is created.
          */
         post: operations["workspace_fit_api_workspace_fit_post"];
         delete?: never;
@@ -483,8 +507,8 @@ export interface paths {
          *     overwrite ``ws.config`` at tune time. See ``workspace_fit`` above
          *     for the rationale behind the ``WorkspaceTuneRequest()`` default.
          *
-         *     P-0119: admission and the 409 ``JOB_CONFLICT`` answers are the same
-         *     as for ``POST /fit``.
+         *     P-0119, P-0129: admission and the 409 ``JOB_CONFLICT`` answers are the
+         *     same as for ``POST /fit``.
          */
         post: operations["workspace_tune_api_workspace_tune_post"];
         delete?: never;
@@ -638,6 +662,9 @@ export interface paths {
          *     job answers 400 ``JOB_NOT_RUNNING`` (P-0119). The paused job keeps
          *     the slot so the user's subsequent /unpause click resumes the same
          *     job in place (P-0099 v3-20c invariant).
+         *
+         *     A Re-tune or Resume child answers 400 ``JOB_NOT_PAUSEABLE`` (P-0128):
+         *     it keeps no study an unpause could continue.
          */
         post: operations["pause_job_api_jobs__job_id__pause_post"];
         delete?: never;
@@ -1322,6 +1349,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ActiveJobModel
+         * @description The job that locks the workspace (P-0129).
+         */
+        ActiveJobModel: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "running" | "paused";
+        };
         /** BackendInfoResponse */
         BackendInfoResponse: {
             /** Name */
@@ -2289,6 +2329,7 @@ export interface components {
             data_ref?: components["schemas"]["StatusDataRef"] | null;
             /** Current Job Id */
             current_job_id?: string | null;
+            active_job: components["schemas"]["ActiveJobModel"] | null;
             /** Files Root */
             files_root: string;
         };
@@ -2612,6 +2653,15 @@ export interface operations {
                     "application/json": components["schemas"]["DataLoadResponse"];
                 };
             };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2643,6 +2693,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DataLoadResponse"];
+                };
+            };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Validation Error */
@@ -2943,6 +3002,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigPatchResponse"];
                 };
             };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -2994,6 +3062,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TuningOverridesUpdateResponse"];
+                };
+            };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Validation Error */
@@ -3066,6 +3143,15 @@ export interface operations {
             };
             /** @description Request refused (RFC 9457 Problem Details) */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

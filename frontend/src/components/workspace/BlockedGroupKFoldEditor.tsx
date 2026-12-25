@@ -22,8 +22,9 @@ import { SegmentGroup } from "./SegmentGroup";
 
 /** Extended state for blocked_group_kfold strategy. */
 export interface BlockedGroupKFoldState {
-  /** Cutoff values that define block boundaries (toggled ON). */
-  cutoffs: string[];
+  /** Cutoff values that define block boundaries (toggled ON). A stored
+   * config may hold numbers; the column stats list every value as text. */
+  cutoffs: Array<string | number>;
   /** CV expansion mode: expanding keeps all earlier blocks, sliding uses a window. */
   blockMode: "expanding" | "sliding";
   /** Number of training periods for sliding mode. */
@@ -101,10 +102,6 @@ export function BlockedGroupKFoldEditor({
     [blocked, onBlockedChange],
   );
 
-  // Stable ref for onBlockedChange to avoid re-triggering the effect
-  const onBlockedChangeRef = useRef(onBlockedChange);
-  onBlockedChangeRef.current = onBlockedChange;
-
   // Fetch column stats when block column changes
   useEffect(() => {
     if (!cv.timeCol) {
@@ -120,15 +117,6 @@ export function BlockedGroupKFoldEditor({
       .then((data) => {
         if (!cancelled) {
           setBlockStats(data);
-          // Auto-select last value as cutoff (always required)
-          if (data.value_counts.length > 0) {
-            const lastVal =
-              data.value_counts[data.value_counts.length - 1].value;
-            onBlockedChangeRef.current({
-              ...INITIAL_BLOCKED_STATE,
-              cutoffs: [lastVal],
-            });
-          }
         }
       })
       .catch((err) => {
@@ -146,6 +134,33 @@ export function BlockedGroupKFoldEditor({
     };
   }, [cv.timeCol]);
 
+  // P-0129: cutoffs belong to the column they were chosen for. They are out
+  // of date when the column changed and they did not. The listed values cannot
+  // tell: they are text, and only the most frequent ones.
+  const seenRef = useRef({ col: cv.timeCol, cutoffs: blocked.cutoffs });
+  const outdatedRef = useRef(false);
+
+  // Auto-select last value as cutoff (always required) for a column without
+  // cutoffs of its own. Nothing changes while the editor is disabled.
+  useEffect(() => {
+    const seen = seenRef.current;
+    seenRef.current = { col: cv.timeCol, cutoffs: blocked.cutoffs };
+    if (disabled || seen.cutoffs !== blocked.cutoffs) {
+      outdatedRef.current = false;
+    } else if (seen.col !== cv.timeCol) {
+      outdatedRef.current = true;
+    }
+    if (disabled) return;
+    if (!blockStats || blockStats.name !== cv.timeCol) return;
+    if (blocked.cutoffs.length > 0 && !outdatedRef.current) return;
+    const values = blockStats.value_counts.map((vc) => vc.value);
+    if (values.length === 0) return;
+    onBlockedChange({
+      ...INITIAL_BLOCKED_STATE,
+      cutoffs: [values[values.length - 1]],
+    });
+  }, [disabled, blockStats, cv.timeCol, blocked.cutoffs, onBlockedChange]);
+
   // Unique values from block column stats
   const blockValues = useMemo(
     () =>
@@ -160,7 +175,7 @@ export function BlockedGroupKFoldEditor({
 
   // Derive periods from cutoffs
   const periods = useMemo(
-    () => derivePeriods(blockValues, blocked.cutoffs),
+    () => derivePeriods(blockValues, blocked.cutoffs.map(String)),
     [blockValues, blocked.cutoffs],
   );
 
@@ -175,10 +190,15 @@ export function BlockedGroupKFoldEditor({
       // Last value is always a cutoff and cannot be toggled off
       if (lastValue && val === lastValue.value) return;
 
-      const isSelected = blocked.cutoffs.includes(val);
+      const isSelected = blocked.cutoffs.some((c) => String(c) === val);
+      // Numbers stay numbers: the backend sorts the list.
+      const numeric =
+        blocked.cutoffs.length > 0 &&
+        blocked.cutoffs.every((c) => typeof c === "number") &&
+        Number.isFinite(Number(val));
       const next = isSelected
-        ? blocked.cutoffs.filter((c) => c !== val)
-        : [...blocked.cutoffs, val];
+        ? blocked.cutoffs.filter((c) => String(c) !== val)
+        : [...blocked.cutoffs, numeric ? Number(val) : val];
       updateBlocked({ cutoffs: next });
     },
     [blocked.cutoffs, lastValue, updateBlocked],
@@ -258,7 +278,9 @@ export function BlockedGroupKFoldEditor({
             >
               {blockValues.map((vc) => {
                 const isLast = lastValue?.value === vc.value;
-                const isActive = blocked.cutoffs.includes(vc.value);
+                const isActive = blocked.cutoffs.some(
+                  (c) => String(c) === vc.value,
+                );
                 return (
                   <button
                     key={vc.value}

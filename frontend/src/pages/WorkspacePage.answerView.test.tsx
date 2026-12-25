@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useModelPanelData } from "@/hooks/useModelPanelData";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { WorkspacePage } from "./WorkspacePage";
 
 type Config = Record<string, unknown>;
@@ -46,6 +47,7 @@ const { server, mockToast, probe } = vi.hoisted(() => ({
       config: unknown;
     },
     client: null as null | { getQueryData: (k: readonly unknown[]) => unknown },
+    locked: true,
   },
 }));
 
@@ -71,7 +73,7 @@ vi.mock("@/api/workspace", () => ({
   fetchBackends: vi.fn().mockResolvedValue([{ name: "lizyml", version: "0" }]),
   fetchColumns: vi.fn().mockResolvedValue({ columns: [] }),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
-    has_data: false,
+    has_data: true,
     has_config: false,
     has_result: false,
     data_ref: null,
@@ -107,6 +109,9 @@ vi.mock("@/components/workspace/DataPanel", () => ({
     useImperativeHandle(ref, () => ({
       getSubmitConfig: async () => ({}),
       hydrateFromServer: async () => {},
+      alignWithServer: () => {},
+      showsData: () => true,
+      clearData: () => true,
     }));
     return <div>DataPanel</div>;
   }),
@@ -120,6 +125,7 @@ function ModelPanelProbe(props: Record<string, unknown>) {
   });
   probe.panel = panel;
   probe.client = useQueryClient();
+  probe.locked = useWorkspaceLockState().configLocked;
   return <div>ModelPanel</div>;
 }
 
@@ -156,6 +162,8 @@ async function renderWithData(initial: Config) {
   );
   act(() => (dataPanelProps.onDataChanged as () => void)());
   await waitFor(() => expect(cached()).toEqual(initial));
+  // P-0129: the page writes only once it knows the workspace is free.
+  await waitFor(() => expect(probe.locked).toBe(false));
 }
 
 async function applyToFit(body: Config) {

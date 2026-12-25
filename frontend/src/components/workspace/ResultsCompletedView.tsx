@@ -22,6 +22,7 @@ interface ResultsCompletedViewProps {
   onApplyToFit?: (params: Record<string, unknown>) => void;
   /** Called when a Re-tune child job is successfully started (H-0062). */
   onJobStarted?: (childJobId: string) => void;
+  onSelectJob?: (jobId: string) => void;
 }
 
 export function ResultsCompletedView({
@@ -32,6 +33,7 @@ export function ResultsCompletedView({
   selectedPlot,
   onSelectPlot,
   onJobStarted,
+  onSelectJob,
   onApplyToFit,
 }: ResultsCompletedViewProps) {
   const data = useJobResultData({ job, selectedPlot });
@@ -102,13 +104,10 @@ export function ResultsCompletedView({
         </div>
       </div>
 
-      {/* H-0062 #13: Job lineage tree (only when relations exist).
-          onJobStarted is reused as the node-select handler — the parent
-          WorkspacePage treats it as "switch workspace selection to job_id",
-          which is exactly the behavior we want when clicking a tree node. */}
+      {/* H-0062 #13: Job lineage tree (only when relations exist). */}
       {showLineage && lineageRoot && (
         <div className="mb-3">
-          <JobLineageTree root={lineageRoot} onSelect={onJobStarted} />
+          <JobLineageTree root={lineageRoot} onSelect={onSelectJob} />
         </div>
       )}
 

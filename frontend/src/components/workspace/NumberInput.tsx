@@ -2,6 +2,7 @@ import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { cn } from "@/lib/utils";
 
 interface NumberInputProps {
@@ -57,7 +58,10 @@ export function NumberInput({
   // user can see and correct it themselves.
   const [hasIntegerViolation, setHasIntegerViolation] = useState(false);
 
-  // Sync raw text when external value changes (e.g. stepper buttons)
+  // Sync raw text when external value changes (e.g. stepper buttons), and when
+  // the whole config was replaced: the text may be one the server refused.
+  const { configNumber } = useWorkspaceLockState();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above (P-0131)
   useEffect(() => {
     const externalStr = value == null ? "" : String(value);
     setRaw((prev) => {
@@ -66,7 +70,9 @@ export function NumberInput({
       if (prev !== "" && !Number.isNaN(parsed) && parsed === value) return prev;
       return externalStr;
     });
-  }, [value]);
+  }, [value, configNumber]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the same
+  useEffect(() => setHasIntegerViolation(false), [configNumber]);
 
   const clamp = useCallback(
     (v: number) => {

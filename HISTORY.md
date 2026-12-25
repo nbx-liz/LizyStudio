@@ -6244,3 +6244,824 @@ Gate-category: concurrency-ownership
 - Codex critique: 2 round（`ls-p0126-critique-20261222T041357Z-71ba64fc`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
 - 2026-12-22 **Accepted**（owner、[#621 comment 7937080707](https://github.com/nbx-liz/LizyStudio/issues/621#issuecomment-7937080707)）。
 - **Implementation（2026-12-23）:** PR #840（`afb4f77`、2026-12-23 merge、0.11.0 で release）で実装した。子の入口は `services/_child_entry.py`。EOF で終わるときの exit code は 1 にした。終わりまで走った子の 0 と見分けるためである。kill しても終了を確かめられず pipe を閉じたときは、そのあともう一度だけ、時間を限って待つ。Windows では、待たずに確かめる最初の確認を省く（`select` が pipe を受け付けない）。EOF は見張りの thread が見る。上の決定は変えない。
+
+### P-0127: 学習を始めた時点で workspace の `current_job_id` をその job にする（Change Gate: 共有状態の不変条件、Issue #617）
+
+- 2026-12-23 起票、同日 **Accepted**。
+- **Related:** P-0102（reload 後の復元、INV-reload-2）、P-0114（reset より古い書き込みの fence）、P-0119（admission と start gate）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+#617 は、E2E の 3 本が不安定なのは runner のリソース不足（SIGTERM）のためだとしていた。Nightly の 12 晩を調べると、落ちていたのは「学習中の reload で Results に戻る」1 本だけで、原因は製品の不具合だった。
+
+- Fit と Tune（unpause を含む）は、通常の流れでは worker が終わったあとにだけ `current_job_id` を書く（`record_outcome`）。retune と resume は、worker の最初にも書く。ほかに id だけを書くのは、retune / resume の precheck の失敗、subprocess でデータがないときの中止、worker の crash の後始末（commit が通ったとき）である。reset は `null` に戻す。
+- 画面は、mount のあとに `GET /workspace/status` の `current_job_id` を 1 回だけ使って job に戻る（INV-reload-2）。
+
+失敗した 2 晩の trace では、6 回の試行のすべてで、job は `running`、`current_job_id` は `null` だった。ローカル（develop `4daa19e` と同じ code、本物の server と chromium）で再現した結果は次のとおり。
+
+| 学習中の操作 | 画面 |
+|---|---|
+| reload（前の job なし） | 「Results will appear here after running a job.」 |
+| reload（前に完了した job あり） | 前の job の結果が `Completed` として出る |
+| Jobs の画面へ移り、Workspace に戻る（同上） | 前の job の結果が `Completed` として出る |
+
+BLUEPRINT の「長時間学習中のリロードで進捗を見失わない」に反する。下の 2 行は、古い結果を今の学習の結果と読み違えるおそれがある。
+
+#### Purpose
+
+worker が動いている間、`current_job_id` はその job を指し、`?job_id=` なしで Workspace を開き直した画面はその job に戻る。reset と重なった起動などの例外は「覆えない範囲」に書く。
+
+#### 設計
+
+1. **書く時点（backend）:** `start_worker` が、前の worker の join と precheck と start gate を通ったあと、thread を始める直前に `ws.note_current_job(token.job_id, epoch=epoch)` を呼ぶ。Fit、Tune、unpause、retune、resume のすべてがここを通る。
+   - join のあとなので、前の job の遅い `record_completion` に上書きされない。
+   - thread の開始前なので、自分の完了の書き込みより必ず先になる。
+   - gate を通り、reset と重ならなかった起動では、`POST` の 200 が返った時点で `/workspace/status` がその job を指す（それまでに別の書き込みがなければ）。
+2. **reset:** P-0114 の fence をそのまま使う。reset より前に始めた起動の書き込みは捨てられ、先に書いた分は reset が消す。
+3. **始められなかったとき:** admission、join、precheck、start gate で止まった起動は、この書き込みをしない（retune / resume の precheck の失敗は、今と同じく呼び出し側が別に書き、200 を返す）。thread の開始に失敗したときは、その job を指したままにする。利用者が最後に始めようとした job だからである。job の状態は今と同じで、`failed`、unpause では `paused`（slot は持ったまま）、cancel を受け付けたあとなら `cancelled` になる。gate のあとに reset が run の token を取り消していれば、中止の処理は何も変えない。
+4. **完了の書き込みと、retune の worker の最初の書き込みは変えない。** 後者は同じ値をもう一度書くだけである。
+5. **画面（frontend）:** `useJobIdParam` に渡す `fallbackJobId` には、今回の mount のあとに**始めて**成功した `/workspace/status` の取得の答えだけを使う。今は、前に開いたときの cache の古い id を先に使い、1 回だけの復元を使い切る。前の mount で始まった取得が後から届いた答えも、古い id を持ちうるので使わない。
+   - 条件を付けるのは `fallbackJobId` だけである。Data Panel の復元と config の取得は、今と同じく cache の答えも使う。
+   - 前の mount の取得がまだ終わっていなくても、今回の mount のための取得を必ず始める。相乗りして答えを捨てるだけでは、画面が空のまま残る。
+   - 取得の答えが `null` なら、cache の id に戻らない。
+   - `?job_id=` の優先、mount ごとに 1 回だけの復元、`suppress` は変えない。
+
+#### 弱める不変条件
+
+`record_completion` は、job id と Fit / Tune の要約を、lock の下で 1 つの組として書く。起動時の書き込みは id だけを変え、前の要約を消さない。そのため、この変更のあと、学習の間は、`current_job_id` が動いている job を、`has_result` が前の Fit の要約の有無を指す。thread の開始に失敗したときは、次の job が終わるか reset するまで、このずれが残る。retune / resume と、id だけを書く失敗の経路では、今もそうなっている。`/workspace/status` は、2 つの値を lock を取らずに別々に読む（今と同じ）。要約を読むのは、この `has_result` だけで、frontend は `has_result` を使っていない。
+
+#### 覆えない範囲
+
+- **`running` になってから書くまで:** admission は join より前に job を `running` にする。前の worker を待つ間は、まだ古い id が返る。
+- **reset と重なった起動:** reset は、slot を空けたあとで workspace を消す。その間に始まった起動は 200 を返しても、id を消されるか、書き込みを捨てられることがある（P-0114 からある窓）。
+- **前の起動の遅い書き込み:** 次の 2 つの窓は今もあり、この変更では閉じない。
+  - 前の job が、`register_job_thread` より前に slot を放した場合。次の job の join は前の thread を見つけられず、前の job の完了の書き込みや thread の登録が後から来ることがある。
+  - retune / resume の precheck が失敗した場合。slot を放したあとで失敗した子の id を書くので、その間に始まった job の id を上書きすることがある。
+- **復帰した画面の操作の lock:** 学習中の job に戻った画面では、`running` の印が立たず、CV などの入力が有効のままになる（deep link で実測）。画面からの CV などの保存（`PUT` / `PATCH /config`）と Tune の設定の保存は、server が 409 で拒む。config の file の読み込み（`POST /config/upload`）とデータの読み込みには、この拒否がない（今と同じ）。#843 で扱う。
+- **古い `?job_id=`:** URL に id があれば、今と同じくそちらが勝つ。画面から始めた Fit と Tune は URL を書き換えない。
+- **消した job、server の再起動:** 指していた job を Jobs で消しても、id は残る。server を再起動すると、id は消える（どちらも今と同じ）。
+
+#### Alternatives
+
+- **worker の最初に書く（retune と同じ）:** 書く順序は守れるが、`POST` の 200 の直後に読むと、まだ古い id が返ることがある。
+- **admission の直後（join の前）に書く:** 前の job の遅い完了の書き込みに上書きされる。
+- **`/workspace/status` が `job_store.active_job_id` を返す:** slot は reset や強制解放で別の時点に動く。完了後の id と 2 つの出どころを持つことになる。
+- **frontend が Jobs の一覧から `running` を探す:** workspace と関係のない job も拾う。画面ごとに同じ判断が要る。
+
+#### Compatibility
+
+- API の形、共通型、保存の形式、`BackendAdapter`: 変更なし。
+- 動作の変化: `current_job_id` が、学習の間も `null` や前の id ではなく、動いている job の id になる（「覆えない範囲」の場合を除く）。
+
+#### Acceptance Criteria
+
+1. [ ] **学習中の id:** worker を入口で、worker 自身の書き込みより前に止める。`POST` のあと、`/workspace/status` がその job の id を返す。Fit、Tune、unpause を、thread と subprocess の両方で確かめる。どの場合も、起動の前の id は別の job のものにする（unpause では、paused の job が自分をすでに指しているため）。今の code では失敗する。そのうち 1 つの場合では、前の Fit と Tune の要約を入れておき、起動時の書き込みのあともどちらも残り、`has_result` が `true` のままであることを確かめる。
+2. [ ] **前の job との順序:** 登録ずみの前の job の thread を、slot を放したあと、完了の書き込みの直前で止める。次の job が本物の join に入ったことと、id がまだ書かれていないことを確かめてから、前の job の止めを外す。次の job が動いている間、id は次の job のままである。書き込みを join の前に移すと、この test は失敗する。
+3. [ ] **自分の完了との順序:** 起動時の書き込みが、worker の開始より前に起きたことを確かめる。起動の直後に終わる job でも、最後の id と要約はその job のものになる（前の job と見分けられる要約を使う）。
+4. [ ] **reset:** Fit、Tune、retune で確かめる。
+   - start gate を通ったあと、書き込みの前に reset を終わらせる。止めを外し、書き込みが試みられて捨てられたことを確かめる。id は `None` のままである。
+   - 新しい id が書かれたことを見てから、thread の開始の前に reset する。止めを外し、worker と thread の登録が終わったあとも、id は `None` のままである。
+   - P-0114 の既存の test は、変えずに通る。
+5. [ ] **始められなかった起動:** 起動の前の id は別の job のものにする。join の失敗と、start gate での拒否では、id は変わらない。thread の開始の失敗では、id はその job を指し、job は `failed`、unpause では `paused`、gate のあとに cancel を受け付けていれば `cancelled` である。
+6. [ ] **画面（`WorkspacePage` で確かめる）:** cache に古い id と `has_data` がある状態で開く。
+   - 取得を待つ間も、失敗したあとも、古い job は一度も選ばれない。その間も、Data Panel は cache から 1 回だけ復元される。
+   - 取得が成功すると新しい id に戻る。答えが `null` なら、何も選ばない。
+   - 前の mount で始まった取得が終わる前に開き直し、古い id で届かせる。古い job は選ばれない。続けて、今回の mount のために始まった取得に別の id を返させると、その job が選ばれる。
+   - 待つ間に画面で始めた job は、後から届いた答えに置き換えられない。
+   - `useJobIdParam` の既存の test は、変えずに通る。
+7. [ ] **E2E:** どちらの経路も URL に `job_id` を付けない。`Completed` では合格にしない。
+   - (a) 前の job を完了させ、長い Fit を始めて reload する。
+   - (b) 完了した job が出ている Workspace を開き、Jobs へ移ってから長い Fit を始め、ナビゲーションの Workspace で戻る。
+   - どちらも、Results がその Fit の id を読み、`Running` を表示する。そのあとも server がその job を `running` と返すことを確かめ、すでに終わっていれば失敗にする。
+8. [ ] **CI への復帰:** Nightly の 12 晩で毎回 1 度で通った 2 本（完了後の `current_job_id`、Pause / Resume）から `@ci-flaky` を外し、PR の E2E で実際に走って 1 度目で通ったことを確かめる。reload の spec は `@ci-flaky` のまま残す。merge 後の Nightly で、実際に走って 1 度目で通った回が 10 回続いてから外す。#617 はそれまで open にする。
+9. [ ] **古い説明:** 3 本の spec のコメント（SIGTERM 説、「完了時だけ書く」）、`workspace_status` の docstring、BLUEPRINT の Reload restoration を、この決定に合わせる（復元が 1 回だけなのは mount ごと、という実装も書く）。docstring が入る生成ずみの TypeScript schema も作り直す。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0127-critique-20261223T042615Z-6db3554a`）、どちらも CHANGES_REQUESTED。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#617 comment 7980032039](https://github.com/nbx-liz/LizyStudio/issues/617#issuecomment-7980032039)）。
+- **Implementation（2026-12-23）:** PR #844（`d1d7b22`、2026-12-23 merge、0.12.0 で release）で実装した。`start_worker` に起動時の書き込みを足した。画面は、status の取得に abort signal を渡す。TanStack Query は、画面が unmount すると signal を使う取得を取り消すので、次の mount は必ず自分の取得を始め、前の mount の答えは届かない。`fallbackJobId` には、mount のあとに成功した答えだけを渡す。上の決定は変えない。
+
+### P-0128: Tune の一時停止を、実行中の round の次の試行の終わりで効かせる（Change Gate: 状態遷移、Issue #719）
+
+- 2026-12-23 起票（accepted）。owner の決定（同日）: 子 job は一時停止を受け付けない。重複した試行（B）は LizyML に Issue を出し、#719 は待たない。
+- **Related:** P-0099（`paused`、INV-4）、P-0116 D3 / D4（unpause と study の round）、P-0118（メモリの予算で止めた試行の件数）、P-0119（遷移 primitive）、H-0062（Re-tune / Resume の子 job）
+
+Gate-category: state-machine
+
+#### Motivation
+
+画面と BLUEPRINT は「次の trial の終わりで止まる」としているが、実際は実行中の round の残りをすべて走らせてから `paused` になる。
+
+- 進捗の callback は `PausedError`（`Exception`）を投げる。lizyml 0.24 は callback の `Exception` を警告にして続ける（`tuning/tuner.py` の `_progress_cb`）。
+- cancel が効くのは、`_bridge` が `CancelledError` を `KeyboardInterrupt`（`BaseException`）に変えているからである。`PausedError` は変えていない。
+
+develop `574de1d` と同じ code、lizyml 0.24.0、fixture の Tune で測った結果（試作は source を変えず、test の中で adapter を包んだもの）:
+
+| 場面 | 今 | 試作 |
+|---|---|---|
+| 8 試行、1 試行目の直後に一時停止 | 8 試行すべて実行。round は `completed` | 2 試行で停止。round は `open` |
+| その再開 | 0 試行（結果の復元だけ） | 残り 6 試行。合計 8 |
+| 3 round の Tune を round 2 で一時停止 | 未測定 | round 2 の途中で停止し、再開で round 2 の残りと round 3 を実行。合計 9 |
+| 最後の試行で一時停止を検出 | 未測定 | `paused`、round は `open`。再開は 0 試行で完了 |
+| timeout 6 秒、2 試行の後に一時停止 | 未測定 | 残り時間を引き継いで完了 |
+
+どの停止でも `RUNNING` のまま残った試行はない。lizyml の callback は、試行の結果を保存したあとで呼ばれるためである。
+
+調査で、別の不具合を 2 つ見つけた。
+
+- **A. Re-tune / Resume の子 job は、再開すると作業を失う（今もある）。** 子 job は Optuna の保存先（`optuna.db`）を持たない。親 5 試行 + Re-tune 6 試行を一時停止して再開すると、11 試行の study は使われず、job の設定の 5 試行を新しく走らせて `completed` になる。エラーも警告も出ない。
+- **B. 早い段階で一時停止して再開すると、同じ試行がやり直される（lizyml 側）。** lizyml は再開のたびに sampler を同じ seed で作り直す。sampler は、有効な試行が一定の数に達するまで乱数で値を選ぶので、その間は同じ値がもう一度出る。
+
+| 一時停止の位置（20 試行） | 重複した試行 |
+|---|---|
+| 4 試行の後 | 4 |
+| 4 試行と 8 試行の後（2 回） | 6 |
+| 13 試行の後 | 0 |
+| なし | 0 |
+
+B は、round の間で止まる今の経路でも起きる（3 round × 3 試行、round 1 で一時停止: 3 試行が重複）。1 つの round の Tune では、この変更で初めて起きるようになる。
+
+#### Purpose
+
+round の実行中に Tune を一時停止すると、次に終わる試行で止まり、再開は次の試行番号から続く。再開できない job は、一時停止を受け付けない。
+
+#### 設計
+
+1. **round の中の停止（adapter）:** `_bridge` は `PausedError` を、adapter の中だけで使う `BaseException` の subclass に変えて lizyml の外へ出す。`tune` は、round の呼び出し（最初の round と、続く round の loop）を囲んでそれを受け、`PausedError` に戻す。
+   - Service 層、subprocess の子、遷移 primitive は、今と同じ `PausedError` を受け取る。変更はない。
+   - `KeyboardInterrupt` は使わない。cancel、SIGTERM と区別できなくなるため。
+   - `_run_tune_round` の `finally`（予算の log）は、cancel と同じく通る。その log の書き込みが失敗すると、一時停止ではなくその例外で終わる（cancel にも今ある縁）。
+2. **cancel との順序:** 変えない。両方が要求されていれば cancel が勝つ。
+3. **メモリの予算の件数（P-0118）:** `tune_section` は変えない。一時停止は進捗の callback の中で検出され、件数はその前に足される。抜けたあとに書かれない lizyml の失敗の log は、件数に影響しない。件数も分母も正確なので、中断の文にはしない。
+4. **Re-tune / Resume の子 job（A）:** `parent_job_id` を持つ job（子を作る 2 つの経路の両方が付ける）の `POST /pause` を、flag を書く前に 400 `JOB_NOT_PAUSEABLE` で拒否する。画面は Pause を出さない。
+   - 更新の前から `paused` の子 job は、`POST /unpause` を、ほかの検査の前に同じ code で拒否し、`paused` のまま残す。画面は Resume を出さず、「続きから再開できない。Cancel で終える」と案内する。cancel で slot が空く。
+5. **進捗の番号:** 試行の表の `number` は、lizyml の通し番号（`cumulative_trials - 1`）にする。最初の Tune は 0 から、再開後は保存ずみの試行の次から、Re-tune の子は親の試行の次から続く。文言に出す round の中の番号は変えない。
+
+#### 覆えない範囲
+
+- **試行の途中では止まらない。** 1 試行が長いと、その終わりまで待つ。要求の直後に終わった試行の次の 1 件が走ることもある（測定では、1 試行目の後の要求で 2 試行目まで走った）。
+- **round の外の一時停止は今と同じ。** 最初の試行の前、round の間、最後の round の後、auto-fit の前後の callback でも止まる。Tune が終わったあとに止まった job は、再開で結果を復元し、auto-fit をやり直す。最後の callback のあとの要求は、受け付けても `completed` で終わることがある。
+- **B（重複した試行）:** Studio では直せない。seed は学習にも使われるので、再開のときだけ変えると結果が変わる。LizyML に Issue を出し、直るまでは CHANGELOG に書く。重複の数は、上の表の測定の範囲だけを言う。sampler が乱数で選ぶ期間は、失敗した試行があると延びうる。
+- **再開後の途中経過の表とグラフ** は、再開後の試行だけを出す。完了後の結果には全試行が出る。
+- **子 job の一時停止と再開** は、使えないままになる。支えるには、親の study を子の保存先へ写す設計が要る。
+- **最初の試行の前に 2 回続けて一時停止した job（今もある）:** 1 回目の再開が空の `optuna.db` を作り、2 回目の再開は `model_meta.json` がないため 400 `PICKLE_INCOMPATIBLE` になる（実測）。試行は 1 つも終わっていないので、失う作業はない。別の Issue にする。
+- **checkpoint の保存に失敗した job:** 試行ごとの保存は、失敗しても警告だけで続く。すべて失敗したまま途中で止まると `model_meta.json` がなく、再開は 400 `PICKLE_INCOMPATIBLE` になる。今は round の後にもう一度保存するが、途中で止まるとそこを通らない。
+- **更新の途中の子 job:** 古い server が受け付けた一時停止は、その server の間は効く。`paused` が保存されていれば設計 4 のとおり残る。`running` のまま server が止まれば、今と同じく `failed`（CANCEL があれば `cancelled`）になる。
+
+#### Alternatives
+
+- **lizyml に協調的な停止を足してもらう:** 正式な方法だが、release を待つ間、不具合が残る。cancel がすでに `BaseException` に頼っているので、Studio だけで直せる。lizyml の `Tuner` の round を実行する関数の docstring は、`BaseException` をそのまま通すと書いている（公開 API の約束ではないので、AC 1 の実 lizyml の test で守る）。
+- **`PausedError` 自体を `BaseException` にする:** 変更は小さいが、広い `except Exception` を持つほかの場所の動作まで変わる。
+- **子 job も保存先を持たせて再開できるようにする:** 利用者には最もよいが、checkpoint と保存の設計が変わる。別の Issue にする。
+- **B が直るまで #719 を待つ:** 今は、一時停止で節約できる試行が 0 である。重複があっても、残りの試行を後に回せる利点のほうが大きい。
+
+#### Compatibility
+
+- `BackendAdapter`、共通型、保存の形式: 変更なし。
+- API: 子 job の `POST /pause` と `POST /unpause` が、200 から 400 `JOB_NOT_PAUSEABLE` に変わる。code は既存のもの。
+- 更新の前に一時停止した親の Tune は、今と同じ検査（同じデータ、続けられる study、読める `model_meta.json` と同じ lizyml の major.minor）を通れば再開できる。
+
+#### Acceptance Criteria
+
+test は実 lizyml で走らせる。一時停止の要求は、狙った試行が保存されたあと、次の試行の callback が flag を見る前に出す（barrier で止める）。試行の数と状態は、画面の frame ではなく `optuna.db` と lineage から読む。
+
+1. [ ] **次の試行で止まる:** 8 試行の Tune で、1 試行目の後に要求する。`paused` が保存されたとき、試行はちょうど 2 つ、`RUNNING` は 0、round は `open`、`progress_callback raised an exception` の警告はない。thread と subprocess の両方で確かめる。今の code では落ちる。
+2. [ ] **同じ study の続きを走る:** 試行数が 3 / 5 / 5 の 3 round の Tune を、round 2 の 1 試行目の後の要求で止める。再開し、同じ job を `POST /pause` でもう一度、round 3 の途中で止め、また再開する。止まるたびに、`open` の round の番号と、その round で終わった試行のちょうどの数を確かめる（round の終わりや次の round の始めで止まれば落ちる）。止まるたびと完了後に、前の試行が番号も値もそのまま残り、番号が連続することも確かめる。1 回は、server を起動し直し、同じデータを読み込んでから再開する。
+3. [ ] **timeout:** 試行の長さを決めて測る。再開後は残り時間だけを使い、timeout を最初から取り直すと試行数が増えて落ちる。時間を使い切り、試行の枠が残った round は、再開で試行を足さずに閉じる。
+4. [ ] **最後の試行で検出した一時停止:** `paused` のとき round は `open` で、予算は使い切っている。再開は試行を足さずに同じ round を閉じ、job は `completed` になる。今の code では、round がすでに閉じているので落ちる。
+5. [ ] **すべて失敗した試行:** 失敗だけの試行がある `open` の round で止める。再開は同じ round の残りの数だけ走り、`TUNING_FAILED` になる。成功した round 1 の後の round 2 で、予算を使い切って止めた場合も確かめる。再開は試行を 1 つも足さず、同じ round 2 が `failed` として閉じ、job は `failed`、frame の code は `TUNING_FAILED` になる。
+6. [ ] **cancel は変わらない:** 試行の callback の中で確かめる。(a) cancel だけ。(b) callback の前に pause、次に cancel（逆の順では pause が拒否される）。(a) と (b) では、親が子へ送る SIGTERM を止めておき、worker 自身の結果が `cancelled` であることと、止まった試行の数を確かめる（親の保存は CANCEL があれば何でも `cancelled` にするので、job の status だけでは足りない）。(c) worker の結果が `paused` になったのを見てから、親が保存する前に cancel する。どれも `cancelled` で終わり、(b) と (c) では `paused` の status も frame も出ない。(d) CANCEL を立てずに、試行の実行中の子へ SIGTERM を送ると `cancelled` になる。
+7. [ ] **件数:** 2 つの場合を確かめる。一時停止を検出する試行が、メモリの予算で止められた場合と、前に止められた試行があり、検出する試行は `COMPLETE` の場合である（前者だけでは、callback での数え漏れが見えない）。親に保存された警告は、理由別の件数と分母が実際の数と一致する。再開後の警告は 0 から数え、前の警告も残る。thread と subprocess の両方で確かめる。
+8. [ ] **子 job:** Re-tune と Resume の子で、`POST /pause` は 400 `JOB_NOT_PAUSEABLE`、PAUSE file は作られず、job は走り続ける。すでに `paused` の子は、server を起動し直し、データを読み込む前に確かめる。`POST /unpause` は同じ code で（検査の後に拒否すると `WORKSPACE_NO_DATA` になって落ちる）、job は `paused` のまま、cancel で slot が空く。画面は、動いている子に Pause を、`paused` の子に Resume を出さず、案内の文を変える。親の Tune の画面は変わらない。
+9. [ ] **進捗の番号:** 最初の Tune は 0 から、再開後は保存ずみの試行の次から、Re-tune の子は親の試行の次から続く。
+10. [ ] **E2E:** `tune-resume.spec.ts` は、最初の試行の進捗が出てから一時停止する（今は `running` の直後なので、1 試行も走らずに止まることがある）。AC 1 と同じく、保存された試行の数、`open` の round、`RUNNING` が 0 であることを study から読み、再開後に続きから増えて合計が `n_trials` になることを確かめる。
+11. [ ] **今の動作を前提にした test:** round が閉じてから止まることに頼る test（`test_unpause_study_continuation.py`、`pause_after_round_one` を使う P-0118 と P-0125 の test）は、確かめる内容を変えない。閉じた round が要るものは、`Model.tune` が返ったあとに要求する形に直す。`test_p0126_supervisor.py` は、最初の学習中に一時停止して 2 試行の保存を期待しているので、1 試行に直す。同じ前提の test がほかにないかも全 suite で確かめる。
+12. [ ] **古い説明:** `test_unpause_study_continuation.py` の #719 の注記、`_bridge` を写した `test_reg_0065`、BLUEPRINT の pause / unpause と `JOB_NOT_PAUSEABLE` の行、CHANGELOG を合わせる。B の LizyML の Issue 番号を書く。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0128-critique-20261223T104730Z-d6d5f1d2`）、どちらも CHANGES_REQUESTED。重い指摘は 2 round とも Acceptance Criteria と test についてで、設計の誤りの指摘はない。この版は 2 round 目の指摘を反映したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#719 comment 7990091522](https://github.com/nbx-liz/LizyStudio/issues/719#issuecomment-7990091522)）。あわせて起票した Issue: 重複した試行 = nbx-liz/LizyML#482、子 job の一時停止 = #848、最初の試行の前の 2 回の一時停止 = #849。
+- **Implementation（2026-12-23）:** PR #850（`b40bdd7`、2026-12-23 merge、0.12.0 で release）で実装した。
+
+### P-0129: 学習中の Workspace の lock を、開き直した画面と残りの書き込み口にも効かせる（Change Gate: API の拒否と応答・共有状態の不変条件、Issue #843）
+
+- 2026-12-23 起票（proposed）。owner の決定（同日）: paused の間もデータの読み込みは受け付ける。Fit / Tune の途中で config かデータが変わったら始めずに断る。Re-tune / Resume / 再開の途中のデータの変化は #851 で扱う。
+- **Related:** P-0089（running lock）、P-0086（Fit / Tune の body の config）、P-0099（paused）、P-0125（再開時のデータの一致）、P-0127（開き直しで job に戻る）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+P-0089 は「job が動いている間、workspace の config は変わらず、画面の入力は無効」と決めた。develop `b40bdd7` と同じ code を、本物の server と chromium で動かすと、次の抜けがあった。
+
+**画面:** lock の印（`running`）は、その画面から job を始めたときだけ立つ。
+
+| 開き方 | Folds、Import YAML、Fit | 学習中の表示 |
+|---|---|---|
+| job を始めた画面 | 無効 | あり |
+| 学習中に reload | 有効 | なし |
+| Jobs へ移って戻る | 有効 | なし |
+| `?job_id=` が完了した job、別の job が学習中 | 有効 | なし |
+| paused の Tune がある | 有効 | なし |
+
+- reload しただけで、画面が自動で保存を 1 回送り、409 と「Config is locked while a job is running」の通知が出る。
+- Folds を 5 から 7 に変えると、保存されないまま 7 と表示され続けた。
+- **metrics が空の config のとき、画面は `PUT /config` を止まらずに送り続ける。** 4 秒に 63〜64 回で、すべて 409 になり、同じ通知が積み上がる。Fit の欄の自動補完が、409、config の再取得、再度の補完を繰り返すためである。metrics のない config を学習中に Import すると、画面の操作だけで起きる。
+
+**server:** job が slot を持つ間（学習中と paused）の答え。
+
+| 書き込み口 | 今 |
+|---|---|
+| `PUT` / `PATCH /config`、`PUT /config/tuning-overrides` | 409 `WORKSPACE_LOCKED` |
+| `POST /config/upload` | 200。config が置き換わる |
+| `POST /fit` / `/tune` に `config` を付ける | 409 `JOB_CONFLICT` だが、**config は保存される** |
+| `POST /data/path`、`/data/upload` | 200。データが置き換わる |
+
+- 学習中に別のデータを読み込むと、データだけが新しくなり、config の `data.path` は前のまま残った。job が終わって reload すると、画面は前の path と新しいデータの行数を並べて表示した。Load ボタンは、job を始めた画面でも有効である。
+- subprocess の job は、読むデータの path を、worker が動き始めたときの workspace から取る。前の worker を待つ間に別のデータを読み込むと、学習の前の照合（P-0125）が `DATA_MISMATCH` で止め、**job は何も学習せずに `failed` になる**（本物の子 process で確認。Fit と Tune）。別のデータで学習した job はなかった。thread の Fit / Tune は、元のデータで完了する。
+
+#### Purpose
+
+- slot を持つ job がある間、workspace の config を変える経路をすべて閉じる。
+- 学習中は、データも変えられないようにする。
+- job は、検証した config とデータの組み合わせでだけ始まる。
+- どの開き方をした画面も、server と同じ基準で lock を表示し、lock の間は config を送らない。
+
+#### 設計
+
+**server（PR 1）**
+
+1. **lock の持ち主:** slot を持ち、終わっていない job。`GET /workspace/status` に、必須で null 可の `active_job`（`{job_id, status}`）を足して返す。書き込みの拒否も同じ判定を使う。job の行が読めないとき、動いている run があれば `running`、なければ `null`。
+2. **書き込みの拒否:** 持ち主の確認と書き込みを、間に job の開始が入らない 1 つの区間で行う。
+
+| 経路 | `pending` / `running` | `paused` |
+|---|---|---|
+| `PUT` / `PATCH /config`、`PUT /config/tuning-overrides`、`POST /config/upload` | 409 `WORKSPACE_LOCKED` | 409 `WORKSPACE_LOCKED` |
+| `POST /data/path`、`/data/upload` | 409 `WORKSPACE_LOCKED` | 受け付ける（owner の決定） |
+| `config` を付けた `/fit`、`/tune` | 409 `JOB_CONFLICT`、config は保存しない | 同左 |
+
+3. **処理の途中の reset:** 2 の書き込みの途中で workspace が reset されたら、何も書かずに 409 `WORKSPACE_RESET`（新しい code）。拒否した upload の一時 file は残さない。
+4. **途中で変わった起動（owner の決定）:** `/fit` と `/tune` は、検証した config、Tune の設定、データが、slot を取る時点でも同じかを確かめる。違えば job を作らず 409 `JOB_CONFLICT`。2 つの起動が競うと、あとに保存したほうだけが始まる。
+
+**画面（PR 2）**
+
+5. **lock の状態:** `active_job` があるとき、起動を送ってからその後の status の答えが来るまで、`WORKSPACE_LOCKED` を受けてから次の status の答えが来るまで、画面を開いてから最初の status の答えが来るまで。lock の間は 2 秒ごとに status を取り直し、失敗しても続ける。lock でなければ定期的には取り直さず、window に戻ったときに取り直す。
+6. **止めるもの:** Data、Model の欄の入力、Undo / Redo、Preset、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。キーボードでも動かない。paused の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export は止めない。
+7. **config の送信:** lock の間、自動の保存は送らず、通知も出さない。解けたら server の config を取り直して画面を合わせ、そのあとでまだ必要な補完だけを 1 回送る。lock の前に始まって送れなかった利用者の変更は、1 回だけ知らせる。
+8. **表示する job:** 画面で始めた job や選んだ job は、URL が変わるまで表示を保つ。今は、古い job の URL で開いた画面で Fit を始めると、終わったときに表示が古い job に戻る（hook の test で確認）。lock の間も、別の job へのリンクは開ける。
+9. **表示:**
+
+| 状態 | タイトルとボタン | 案内 |
+|---|---|---|
+| `pending` / `running`、起動の答え待ち | `Running...` | 今と同じ |
+| `paused` | 通常。ボタンは無効 | `A Tune is paused. Open it on the Jobs page to resume or cancel it. The configuration is locked until then.` |
+| 開いた直後 | 通常。ボタンは無効 | なし |
+
+#### 覆えない範囲
+
+- **データの読み込みと Re-tune / Resume / 再開の起動が重なるとき:** job は `DATA_MISMATCH` で失敗しうる。別のデータでは学習しない（P-0125）。#851 で扱う。
+- **paused の間に別のデータを読み込んだとき:** データだけが変わり、config の `data.path` は前のまま残る。再開は P-0125 が拒む。同じデータを読み込めば直る。
+- **ほかの tab や API から始めた job:** 開いている画面は、次の status の取り直しまで気づかない。その間の保存は server が拒む。
+- **`POST /workspace/reset`:** 今と同じく、学習中も受け付けて job を cancel する。
+- **推論と一時 file:** 推論は、学習用の upload と同じ一覧で一時 file を管理し、使い終えたら消す。この動作は変えない。
+- **Workspace での paused の job:** 結果の欄に再開のボタンはない。再開と cancel は Jobs の画面で行う。
+
+#### Alternatives
+
+- **表示中の job の status で lock する:** API を変えずにすむが、URL が古い job を指すと効かない。画面から始めた job は URL を書き換えないので、reload で普通に起きる。
+- **Jobs の一覧から動いている job を探す:** API を変えずにすむが、全 job の一覧を 2 秒ごとに取り直し、持ち主の判定を画面側にも持つことになる。
+- **server の拒否だけを足す:** 設定とデータは守れるが、入力できるのに保存されない状態と、止まらない要求が残る。
+- **paused の間もデータの読み込みを拒む / config の編集を許す:** 前者は再起動のあとに再開できなくなる。後者は P-0089 と P-0099 の決定を変える。
+
+#### Compatibility
+
+- `GET /workspace/status` に `active_job` が増える。ほかの値は変えない。
+- **200 から 409 `WORKSPACE_LOCKED`:** 学習中と paused の `POST /config/upload`、学習中の `POST /data/path` と `/data/upload`。学習中に次のデータを読み込んでいた script は、終わりを待つ必要がある。lock の間は、path や内容の検査より先に返す。
+- **409 `WORKSPACE_RESET` と、4 の 409 `JOB_CONFLICT`:** 今は、消した workspace に書き込み、検証していない組み合わせで始まることがある。
+- **`/fit` と `/tune` の保存:** 持ち主がいて断るときは保存しなくなる。`config` の検証で断ったときは今と同じく保存せず、データなしなど、保存のあとの理由で断ったときは今と同じく保存が残る。
+- job の行が読めず、動いている run もない slot は、今の 409 から書き込みを受け付ける動作に変わる。
+- 保存の形式、共通型、`BackendAdapter`、job の状態は変えない。
+
+#### Acceptance Criteria
+
+**server（PR 1）**
+
+1. [ ] 設計 2 の表の全部のマスで、答えが表のとおりになり、拒否したときは config、Tune の設定、データが変わらない。
+2. [ ] 検査を終えて書き込む前に job が始まると `WORKSPACE_LOCKED`、reset されると `WORKSPACE_RESET` になり、何も書かれず、一時 file も残らない。
+3. [ ] 起動の途中で config、Tune の設定、データのどれかが変わると `JOB_CONFLICT` になり、job は増えない。競う 2 つの起動は 1 つだけ始まり、job と workspace の config が一致する。
+4. [ ] `active_job` が、job の始まりから終わり、一時停止、server の再起動、reset のそれぞれで、書き込みの拒否と一致する。
+
+**画面（PR 2）**
+
+5. [ ] Motivation の表の 5 つの開き方と、最初の status が遅れるか失敗するときに、設計 6 の操作から要求が送られない。Export は使える。
+6. [ ] 完了、失敗、cancel で、操作なしで lock が解ける。起動の前後で一瞬も外れない。別の job の終わりや、失敗した cancel では解けない。
+7. [ ] lock の間、自動の保存と通知は 0 回。解けたあと、ほかで変えた値を上書きせず、必要な保存だけが 1 回送られる。
+8. [ ] status の定期的な取り直しは、lock の間だけ続く。
+9. [ ] 画面で始めた job の表示は、終わったあとも変わらない。URL を変えれば従う。P-0127 の test の期待は変えない。
+10. [ ] 本物の server で、Fit の途中の reload から、終わったあとの編集の保存までを確かめる。
+11. [ ] 本物の server で、再起動のあと、Workspace で同じデータを読み込み、Jobs から paused の Tune を再開して完了する。
+
+**両方**
+
+12. [ ] BLUEPRINT、CHANGELOG、OpenAPI と TypeScript の型を、それぞれの PR の変更に合わせる。
+
+#### Decision
+
+- Codex critique: 2 round（`ls-p0129-critique-20261223T123527Z-63068aad`）、どちらも CHANGES_REQUESTED。relational の Loop 判定（`ls-p0129-critique-r3-20261223T131138Z-e729b496`）は `CONVERGING`、推奨は `redirect`。owner の決定で 3 round 目は行わず、test の手順と内部の処理順を実装の PR に移した。この版は 2 round 目の指摘を反映して縮小したもので、再 critique はしていない。
+- 2026-12-23 **Accepted**（owner、[#843 comment 7993939267](https://github.com/nbx-liz/LizyStudio/issues/843#issuecomment-7993939267)）。関連して起票した Issue: 起動中のデータの変化 = #851。
+- **Implementation（2026-12-24）:** PR #852（server、`8f3526a`、2026-12-24 merge）と PR #853（画面、`9319c0d`、2026-12-24 merge）で実装した。どちらも 0.12.0 で release。
+
+### P-0130: job と推論の id を 1 回しか使わない（Change Gate: 共有状態の不変条件・所有権、Issue #819）
+
+- **Date**: 2026-12-23
+- **Status**: Accepted
+- **Related**: Issue #819、P-0119（lifecycle、run token）、H-0062（lineage、cascade delete）、#616 / PR #817（終わった job の id を画面が覚える）
+
+Gate-category: shared-state-invariant, concurrency-ownership
+
+#### Purpose
+
+1 つの id が、時間を通じて 1 つの job だけを指すようにする。今は、作成が id の空きを確かめない。
+
+- **使用中の id を引いたとき:** 新しい `pending` の記録が、前の job（完了済みを含む）の `meta.json` を置き換える。前の job の結果とモデルは、新しい job の directory に残る。前の job は一覧から消える。通知はない。
+- **削除した id を引いたとき:** 削除した job の書き手や記憶が、同じ id の新しい job に届く。cascade で消した実行中の子の結果と終わりの状態、開始を待っていた Re-tune / Resume の開始処理、失敗した起動の後始末、memory に残る cancel の印、WebSocket の再送、画面が覚えている「終わった」の記録。
+
+確率は、保存済みの job が N 件のとき 1 回の作成で約 N / 2^32（1,000 件で約 2.3e-7）。まれだが、失うのは完了した学習の記録で、気づく手段がない。
+
+根本の原因は、使った id の記録がどこにもないこと。書き手ごとに検査を足すと、結果への対処になり、書き手が増えるたびに漏れる。この案は、id を二度と渡さないことで原因を止める。
+
+#### 設計
+
+1. **使った id の台帳:** `jobs_dir/.used_ids/<id>` に、id ごとに空の file を 1 つ置く。job と推論の両方の id を入れ、消さない。
+2. **予約:** 作成は、候補の id の file を「すでにあれば失敗する」作り方（`O_CREAT | O_EXCL`）で台帳に作る。作れた者だけがその id を使える。続けて、job または推論の directory を `exist_ok` なしの `mkdir` で作る。先に「あるか」を調べて判断することはしない。
+   - 1 つの操作で決まるので、同じ `jobs_dir` を見る 2 つの store や process の間でも成り立つ。
+   - job は `JobMetadataStore.create`（直接の作成、Fit / Tune、Re-tune / Resume の子がすべて通る）に入れる。推論は、id を引く処理ごと `InferenceStore` に移し、保存した id を持つ記録を返す。response と file の id は、いつも同じになる。
+3. **引き直し:** 引き直すのは、台帳の file か directory が「すでにある」ときだけ。100 回続いたら error にする。権限や空き容量など、ほかの失敗は引き直さず、元の error をすぐ返す。どの場合も、ほかの job の file は変えない。
+4. **削除は台帳に触らない:** 記録は作成のときに済んでいる。HTTP の削除、cascade、Re-tune / Resume の起動に失敗したときの取り消し、重なった削除のどれでも、変更は要らない。
+5. **前の版の id の取り込み:** `jobs_dir` にある job と推論の directory の名前を、台帳に足す。`meta.json` のない directory と、その下に残る推論も含める（消した job に遅れて保存された推論が、一覧に残っていることがあるため）。`JobStore` を作るときに行う。失敗したら error を log に出し、server の起動、一覧、削除はそのまま使える。ただし、取り込みが終わるまで新しい id は渡さない。job も推論も、作成の前に取り込みをやり直し、それも失敗したらその error を返す。
+6. **作成の途中の失敗:** 元の error をそのまま返す。台帳に作れた id は残り、もう使われない。失敗した記録は一覧に出さない。そのため、推論は予測と指標を先に書き、`meta.json` を最後に書く（今は最初に書くので、途中の失敗が一覧に残る）。
+7. **台帳を守る:** `JobStore.delete` は、消す対象を path として解決し、`jobs_dir` の直下の job の directory だけを消す。台帳と `jobs_dir` 自体（`.` を渡したとき）は消さない。
+8. **id の形は変えない:** `job_` / `inf_` と 16 進 8 桁のまま。重ならないことは、桁数ではなく台帳が保証する。
+
+**保証:** この版以降の store だけが使い、台帳の file が残っている `jobs_dir` では、作った id と取り込んだ id は、二度と渡らない。
+
+#### Impact scope
+
+- `services/_job_metadata.py`（予約、取り込み）、`services/jobs.py`（7）、`services/inference.py`（予約、書く順序）、その test、BLUEPRINT、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API、OpenAPI、画面、`BackendAdapter`、共通型、job の状態、削除の順序、lifecycle の lock は変えない。
+
+#### Compatibility
+
+- 保存の形式と `format_version` は変えない。今ある job はそのまま使える。
+- `jobs_dir` に `.used_ids/` が増え、job と推論 1 件ごとに空の file が 1 つ残る。job を消しても減らない。
+- 今の読み手は、この版でも前の版に戻しても `.used_ids/` を飛ばす。job の一覧、lineage、起動時の復旧は、直下に `meta.json` がない directory を飛ばす。全 job の推論の一覧は、`inferences` がない directory を飛ばす。health は `jobs_dir` 自体だけを見る。file の選択画面は、`.` で始まる名前を出さない。
+- file の選択の API に `.used_ids` の path を直接渡すと、「ない directory」の応答が「空の directory」の応答に変わる。中の file 名は出ない。
+
+#### 覆えない範囲
+
+- **前の版が書く `jobs_dir`:** 前の版は台帳を見ないので、前の版が動いている間は今と同じ。前の版が作った id は、次にこの版で起動したときに残っている job と推論の分だけ取り込む。その前に消した id は台帳に入らない。前の版で消しても、すでに台帳にある id は残る。
+- **取り込みより前に消した id:** この版に上げる前に消した job と、取り込みに失敗している間に消した job。
+- **台帳が失われたとき:** 手で消した、古い backup に戻した、電源断などで file の作成が disk に残らなかった。残っている job と推論の id だけが、次の起動で取り込まれる。
+- これらの id をもう一度引くと、消した job の書き手と記憶が新しい job に届きうる。記憶は、WebSocket の再送、workspace の `current_job_id`、親ごとの Re-tune の lock、子の `parent_job_id`、開いたままの画面。今ある job の記録は、directory の予約があるので、この場合も上書きしない。
+- **消した directory の復活:** 削除した job に遅れて届く結果の保存や推論の保存が、消した directory を作り直すことがある（今と同じ）。推論は、全 job の一覧に親のない記録として出る。新しい job には届かない。
+
+#### Alternatives
+
+- **削除のときに記録する:** file は減る。ただし、削除の全経路（cascade の孫、起動の取り消し、重なった削除）で、消す前に記録し、記録の失敗を扱う必要がある。最初の案はこの形で、critique の 1 round 目に抜けが 5 つ見つかった。
+- **長い id（例: 32 桁）だけにする:** 台帳が要らず、重なる確率も無視できる。ただし保証ではなく、使用中の検査は別に要る。id の表示も長くなる。
+- **書き手ごとに、id のほかの印（世代など）で確かめる:** 削除した id を再び使えるが、全部の書き手、memory の印、画面の記憶に検査が要る。1 つ漏れると今と同じ失敗になる。
+- **動いている書き手がいる間だけ id を断る:** server の中の書き手は防げるが、画面が覚えている id は防げない。
+
+#### Acceptance Criteria
+
+どの test も、id の候補を差し替えて重なりを起こす。「変わらない」は、directory の file の名前と中身の全部を前後で比べる。
+
+| # | 保証 | 起こす状況 | 期待する結果 |
+|---|---|---|---|
+| 1 | 使用中の job の id を渡さない | 完了した job（結果とモデルの file あり）の id を最初の候補、新しい id を次の候補にする。3 つの作成経路それぞれで作る。台帳に記録がある場合と、store を作ったあとで台帳の file だけを消した場合 | 新しい job は 2 番目の id。前の job の directory は変わらない |
+| 2 | `meta.json` がなくても使用中と見なす | 作成を、台帳の file を作ったあと・`mkdir` の直前で止め、その名前で `meta.json` のない directory を置いてから放す。job と推論の両方 | `mkdir` が「すでにある」で失敗し、次の候補の id になる。置いた directory は変わらない |
+| 3 | 2 つの作り手が同じ id を取らない | 2 つの process に、同じ空いた id を候補として渡し、両方を台帳の file を作る直前で止めて、同時に放す。job と、別々の親を持つ推論の両方 | 台帳の file を作れたのは 1 つだけ。もう片方は次の候補を得て、記録は 2 つとも残る |
+| 4 | 削除した id を渡さない | job を消し、その id を候補にする。単独の削除、cascade の子と孫、Re-tune と Resume の起動の取り消し（親の lock の付け替えの失敗）のそれぞれで。同じ store と、作り直した store の両方で | 新しい job は次の候補の id |
+| 5 | 削除の途中でも渡さない | 作成を、台帳の file を作る直前で止める。候補の id の job を最後まで消し、作成を放す。逆に、削除を directory を消す直前で止め、その間に作る | どちらでも、最初の候補は台帳の file で断られ、次の候補の id になる。削除の間、台帳の file は一度も消えない。削除は成功する |
+| 6 | 前の job の書き手が新しい job に届かない（DC8） | 下の表の 4 つの書き手を、書く直前で止める。job を消し、その id を最初の候補にして新しい job を作り、書き手を放す | 書き手が実際に呼ばれたことを確かめる。新しい job は次の候補の id で、その記録と file は変わらない。前の worker の後始末が終わったあと、別の job を通常の経路で開始し、完了できる |
+| 7 | 推論の id も重ならない | (a) 同じ job で、metadata、予測、指標のある推論の id を候補にし、3 つとも違う値で推論する。(b) 推論 A を保存する。推論 B の候補を A の id、次に新しい id と決め、B を保存の直前で止め、job を消してから放す | どちらも、返る記録の id と、書かれた file の場所が、次の候補の id と一致する。(a) の前の 3 file は変わらない |
+| 8 | 引き直しに上限がある | (a) 使用中の id と削除した id を混ぜた 100 個の候補を渡す。(b) 100 個目だけを空いた id にする。job（slot を取る経路）と推論の両方 | (a) 100 回引いて error。今ある directory は変わらず、新しい directory はなく、slot は空のまま。(b) 100 個目で成功する |
+| 9 | 失敗した作成は一覧に出ない。台帳に作れた id は、もう使わない | (a) 台帳の file を作れない（権限、容量）。(b) 台帳のあとの `mkdir` が失敗する。(c) job の `meta.json` の置き換えが失敗する。(d) 推論の予測の書き込み、指標の書き込みがそれぞれ失敗する。job は slot を取る経路で行う | 引いた候補は 1 つだけで、元の error が返る。一覧に出ず、slot は空のまま。(a) は台帳に残らない。(b)〜(d) は残り、同じ id を候補にした次の作成は、次の候補で成功する |
+| 10 | 前の版の id も守る | 台帳のない `jobs_dir`（job 2 つにそれぞれ推論、ほかに `meta.json` のない directory の下の推論 1 つ）で store を作り、片方の job を消す。消した job の id を新しい job の候補に、消した job の推論の id と、親のない推論の id を、残った job の推論の候補にする | どちらも次の候補の id |
+| 11 | 取り込みが終わるまで id を渡さない | (a) 取り込みだけを失敗させて（台帳には書ける状態で）server を起動し、新しい id で作成する。(b) 取り込みが失敗している間に store A と B を作り、そのあと取り込めるようにする。A に、前の版の job の id を候補として渡し、台帳の file を作る直前で止める。B でその job を消し、A を放す。どちらも、job の作成と、`InferenceStore` の直接の保存の両方で行う | (a) 起動し、log に error が出て、一覧と削除は使える。作成は取り込みの error になり、予約は一度も試みない。(b) A が止まった時点で、前の版の id は A の取り込みで台帳にある。A は次の候補の id を使う |
+| 12 | 台帳は消えない | 台帳に記録がある状態で、`JobStore.delete` を直接呼ぶ。渡すのは、台帳の名前、`.`、同じ場所を指す別の書き方（絶対 path、`./.used_ids`、`<job>/..`） | 何も消えず、空の list が返る |
+| 13 | 今ある動作を変えない | `.used_ids` のある `jobs_dir` で、一覧、lineage、推論の一覧、起動時の復旧、health、file の選択画面での `jobs_dir` の一覧を呼ぶ。既存の削除、推論、lifecycle の test を回す | 結果は台帳のないときと同じ |
+
+消した id を候補にする行（4、5 の前半、6、7 の (b)、10、11 の (b)）は、止めた作成や書き手を放す前に、その directory がなくなったことを確かめる。残っていると、台帳が働かなくても `mkdir` の失敗で通ってしまうため。
+
+6 の書き手と、止める場所:
+
+| 書き手 | 準備 | 止める場所 | 消し方 |
+|---|---|---|---|
+| 結果の保存 | 完了した親の子を実行中にする | `write_results` の呼び出しの直前（token は有効） | 親を cascade で消す。子は slot を持ったままなので、新しい job は slot を取らない経路で作る |
+| 終わりの commit | 同上 | `commit` の呼び出しの直前（token は有効） | 同上。前の job の行はもうないので、commit が error になってもよい |
+| 開始の処理 | Re-tune の子を作った直後 | `admit` の呼び出しの直前 | `pending` の子を消す。新しい job は `pending` のまま、slot は空にしておく |
+| 起動の失敗の後始末 | Re-tune の子の起動を、開始の前に失敗させる | `settle_reservation` の呼び出しの直前 | 同上 |
+
+DC8 の test（6 と 7 の (b)）は、予防の形で合格とする。同じ id の新しい job を作らせないので、遅れた書き込みは新しい job に届かない。ほかの行には、権限を取り消される書き手がいない。作成どうし、または作成と削除の順序だけの問題で、表の test がそのまま保証を示す。
+
+新しい検査は、作成のたびに必ず動く。仕事を省く条件ではないので、Firing rate は対象外とする。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0130-critique-20261223T142220Z-a8387575`）、どれも CHANGES_REQUESTED（major 11、7、5 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#819 comment 7999354120](https://github.com/nbx-liz/LizyStudio/issues/819#issuecomment-7999354120)）。
+- **Implementation（2026-12-24）:** PR #860（`e791d8c`、2026-12-24 merge、0.12.0 で release）で実装した。review の最後に出た test の不足 2 件は #862。
+
+### P-0131: config 全体を置き換える操作のあと、Data 欄を保存の config に合わせる（Change Gate: 画面間のデータフロー・共有状態の不変条件、Issue #727）
+
+- **Date**: 2026-12-24
+- **Status**: Accepted
+- **Related**: Issue #727、P-0129（`alignWithServer`）、P-0124（書き込みの答えを cache に入れる）、P-0122（履歴と preset の Tune 設定）、P-0110（書き込み中は操作を断る）、#861（Undo の履歴の粒度。別に扱う）
+
+Gate-category: shared-state-invariant
+
+#### Motivation
+
+Data 欄は、target、task、列の設定、分割、block を自分の state に持つ。config が別の経路で変わったとき、Data 欄が取り込むのは分割だけである。自動の保存と Fit / Tune の body では Data 欄の state が優先される。そのため、読み込んだ config が古い task で上書きされる。
+
+develop `afe8a65` で、二値分類の画面に回帰の config を入れた結果:
+
+| 操作 | 結果 | 確かめ方 |
+|---|---|---|
+| Load Preset（task と分割が違う） | 保存の直後に、Data 欄が二値分類で上書きする。Fit は二値分類の job として完了する | 本物の server と browser |
+| Load Preset（task だけ違う） | 保存は回帰、画面は二値分類。Fit は二値分類で送られ、objective と metric がない | 画面全体の test |
+| Undo / Redo | 分割が違えば上書き、同じなら食い違い | 本物の server と browser |
+| Import | Load Preset と同じ | 画面全体の test |
+| Apply to Fit（別の task の job から） | Load Preset と同じ | 画面全体の test |
+
+同じ操作で、ほかに 2 つの値が失われる。
+
+- **列の設定:** preset は `features` を持たず、`handleLoadPreset` も今の値を足さない。そのため、preset の書き込みには除外と型の指定がない。分割も変わったときは、続く自動の保存が画面の値を戻す。変わらなければ、次の保存か Fit / Tune まで保存の config にないままで、その前に reload すると列の分析の提案に戻る。
+- **評価の metrics:** Fit の欄が開いているとき、`MetricsChips` は、config の task が変わると metrics を全部選び直す。preset で `mae` だけを選んでいても、`rmse` と `mae` に変わる。
+
+#### Purpose
+
+config 全体を置き換える操作のあと、Data 欄、Model 欄、保存の config、次の Fit / Tune の body が、同じ設定を指すようにする。
+
+#### 設計
+
+対象は、config 全体を置き換える 5 つの操作: Load Preset、Undo、Redo、Import、Apply to Fit。
+
+1. **Data 欄を合わせる:** 書き込みが成功したら、答えの config（保存の view）を cache に入れ、続けて Data 欄の `alignWithServer` を呼ぶ。target、task、列の設定、分割、block が config のとおりになり、何も送り返さない。page が持つ task も config の値にする（mobile で Data 欄が開いていないときも）。
+   - 答えを cache に入れる時点で、まだ終わっていない config の取得を取り消す（書き込みの間に始まったものを含む）。古い答えが後から cache に入らないようにする。
+   - 保存の config と同じ preset で書き込みが省かれたときも、cache の config に Data 欄を合わせる。拒否された task の変更が Data 欄に残っていることがあるため。
+   - 利用者が Data source の欄に入力し、まだ読み込んでいない path は消さない。
+2. **画面に反映してから終わる:** 書き込みは、Data 欄への反映が済むまで「実行中」として扱う。書き込みを待って始まる Fit / Tune は、合わせたあとの値で body を作る。
+3. **Import も同じ経路にする:** `POST /config/upload` を送る前から、答えを 1 のとおり反映するまで、「書き込み中」の印を持つ。成功、拒否、通信の失敗のどれでも外す。答えに保存の view があるので、成功のあとの取り直しはやめる（view のない答えのときだけ、今と同じく取り直す）。
+4. **Load Preset は列の設定を保つ:** `data` と同じように、preset に `features` がなければ今の config の `features` を足す。
+5. **自動の補正は、使える値を変えない:** task が変わったときの評価の metrics の選び直しは、選択中に、その task で使えない metric があるときだけ行う。比べるのは metric の名前で、`precision_at_k` のような引数つきの選択も保つ。空のときに補う動作と、task が変わらないときに何もしない動作は変えない。
+6. **書き込みの間は重ねない:** 5 つの操作は、config の書き込みが queue か実行中、または始まろうとしているときは断る（今の Load Preset、Undo、Redo と同じ。Import と、2 か所の Apply to Fit に広げる）。5 つの操作の書き込みが終わるまで、Data 欄（データの読み込みを含む）と Model 欄の入力を無効にし、自動の補正も待つ。補正が必要かは、合わせたあとの config で決める。こうしないと、書き込みの間の変更や補正が、前の task の config 全体を後から送る。
+
+書き込みのあとの画面の値は、server の答えのとおりにする。送る body で今と違うのは、Load Preset に足す `features` だけである。値の出どころは次のとおり。task だけ、分割だけ、両方のどれが違っても同じである。
+
+| 項目 | Load Preset | Undo / Redo | Import | Apply to Fit |
+|---|---|---|---|---|
+| task、分割、block、calibration | preset | 履歴の entry | file | job の config |
+| path、target、group と time の列（block 分割の列は分割に含む）、列の設定 | 今の config | 履歴の entry | file | job の config |
+| `model.params`（objective、metric、Tune の `inner_valid` を含む）、評価の metrics | preset | 履歴の entry | file | job の config。`model.params` には best params を重ねる |
+| `training` の `inner_valid` と「利用者が選んだ」の印 | preset | 履歴の entry | file | job の config。印は `false`（今と同じ） |
+| Tune の設定（Tune の評価の metrics を含む） | preset。なければ `tuning: null` を送って消す（P-0122） | 履歴の entry。なければ同左 | server が返す view（今と同じ） | `tuning` を送らず、workspace の今の値を保つ（今と同じ） |
+
+- 書き込みのあとに残る自動の補正は、今ある補正だけである: objective、metric、評価の metrics が空か、task が変わって使えないとき、`inner_valid` が分割と合わないとき。補正は今と同じく別の書き込みになる。
+- server が拒否する組み合わせは、補正の前に 422 になる。
+- 拒否された書き込み（409、422）と通信の失敗では、送った config を Data 欄にも cache にも入れない。cache は、今と同じく server の値を取り直すことがある。
+
+#### Impact scope
+
+- `useConfigWriteFunnel.ts`（どの操作の書き込みが終わったかを伝える）、`WorkspacePage.tsx`、`useModelPanelData.ts`、`ModelPanel.tsx`、`useDataPanel.ts`、`DataPanel.tsx`、`MetricsChips.tsx`、`TuneTrialsSection.tsx` と `ConvergenceSignalPanel.tsx`（2 か所の Apply to Fit）、その test、BLUEPRINT §4 と §6.3、CHANGELOG。
+- API、OpenAPI、`BackendAdapter`、共通型、保存の形式、preset の保存の形式は変えない。server は変えない。
+
+#### Compatibility
+
+- Load Preset などのあとに、Data 欄の表示が変わる。今は古い表示が残っていた。
+- Undo / Redo は、履歴の entry の列の設定と target も画面に戻す。今も保存の config はその値に変わっていたが、次の自動の保存と Fit が画面の値で上書きしていた。
+- 利用者が Data 欄で task を変えたときも、5 の規則になる。選択中の metric がすべて新しい task でも使えれば、選択を保つ（今は全部を選び直す）。
+- 5 つの操作の書き込みの間、Data 欄と Model 欄の入力が無効になる。どの config の書き込みの間も、Import と Apply to Fit が無効になる。
+
+#### 覆えない範囲
+
+- **画面に項目のない分割の設定:** `split.groups.shuffle` のように Data 欄が持たない値は、保存には入るが、次の自動の保存と Fit / Tune で落ちる。今と同じで、Data 欄での編集や reload のあとも同じである。
+- **Tune の設定の食い違い:** Apply to Fit は workspace の Tune の設定を保つ。別の task の job から適用すると、Tune の評価の metrics が前の task のまま残ることがある。Import も、server が今の Tune の設定を重ねることがある。今と同じ。
+- **Apply to Fit の評価の metrics:** Tune の tab から適用すると、Fit の欄は適用のあとに開くので、task の変化に気づかない。job の config に、その task で使えない評価の metric があれば残る。job は同じ config で実行済みなので、普通は起きない。
+- **読み込みの途中:** データの読み込み中に 5 つの操作を行うと、読み込みの終わりが target と task を消すことがある。今と同じ。
+- **履歴の粒度:** Data 欄での変更は履歴に入らず、自動の補正は入る。Undo で戻る先は今と同じ（#861）。
+- **別のデータの config:** Import や Apply to Fit の config が、読み込み中のデータと違う path や列を指すとき、データは読み込み直さない。画面は config の target と列の設定を示し、Fit は今と同じく、読み込み中のデータの path を送る。
+- **列が表示されていないとき:** Data 欄に列がなければ、全体は合わせない。除外した列の型は保存されないので、提案の型に戻る。今と同じ。
+- **mobile:** Data の tab を離れて戻ると、Data 欄は読み込んだデータを表示しない。今と同じで、この Proposal では直さない。離れている間に読み込んだ preset の Fit は、保存の config で始まる。
+- **config のない答え:** 2xx なのに config がない答えでは、今の動作のまま（P-0124）で、Data 欄は合わせない。
+- **ほかの tab の書き込み:** 開いている画面が Data 欄の全体を合わせるのは、P-0129 の時点（reload、lock の終わり）だけである。
+
+#### Alternatives
+
+- **task だけを取り込む:** 今の分割の取り込みに task を足す。変更は小さいが、列の設定と target で同じ食い違いが残る。取り込んだ値が保存を 1 回起こす点も変わらない。
+- **Data 欄の state をやめて、cache の config から直接表示する:** 二重の state がなくなる根本の形だが、編集の途中の値、cutoff の一時的な状態、保存の書き手をすべて書き直すことになる。この不具合の修正としては大きすぎる。
+- **Fit / Tune の body で保存の task を優先する:** Fit は直るが、自動の保存による上書きと、画面の食い違いが残る。利用者が task を変えた直後の Fit が、前の task で始まることもある。
+
+#### 試作の結果
+
+設計 1、4、5 と、Import の答えを使うところを手元で試した（commit はしていない）。画面全体の test で、Load Preset（task だけ、分割だけ、両方）、Undo と Redo（task と分割が違う entry）、Import と Apply to Fit（両方が違う config）を行った。どれも書き込みは 1 回だけ（Import は自動の保存が 0 回）になり、画面と保存の config が一致した。Load Preset と Apply to Fit では Fit の body も一致した。既存の画面の test は、書き込みの完了の通知の引数と、Import のあとの取り直しを直接見る 4 件だけが失敗した。後者は、3 で取り直しをやめるので、test の期待を変える。設計 6 がないと、書き込みの間に変えた Folds が、前の metrics と一緒に後から保存されることも確かめた。2 の「画面に反映してから終わる」は試していない。
+
+#### Acceptance Criteria
+
+「答えと一致する」は、Data 欄に項目のある値について言う。body は、今の組み立ての規則（読み込んだデータの path、列の配列、分割の形）を通した値で比べる。各行は、画面が落ち着くまでに送られた config の書き込み、upload、Fit / Tune の回数と body、開いている欄の表示で確かめる。各行の test は、対応する設計を外すと失敗することを、実装の PR で示す。
+
+1. [ ] 5 つの操作のそれぞれを、task だけ、分割だけ、両方が違う、補正の要らない config で行う（5 × 3）。送ったものは操作の 1 回だけで、body は、Load Preset と Undo / Redo が表の値（Tune の設定がなければ `tuning: null`）、Apply to Fit が表の値で `tuning` なし、Import が選んだ file。Data 欄の target、task、列の設定、分割と、Model 欄の選択肢と値が、server の答えと一致する。画面に出る値を 1 つ、答えだけで変えて確かめる。Import は、取り直しなしで一致する。
+2. [ ] 1 のあとの Fit と Tune の body、Folds を変えたあとの書き込み（1 回）が、変えた Folds のほかは答えと一致する。
+3. [ ] task の違う config の書き込みを止めている間に Fit（別に Tune）を押す。放すまで job は始まらず、放したあとの body は答えの config と一致する。5 つの操作のそれぞれで行う。止めている間に Tune の tab を開いても、前の task の config は送られず、必要な補正は放したあとに、新しい task の config で送られる。
+4. [ ] 列の除外と型を提案から変え、task と分割が同じ preset を読み込む。保存の config に残り、直後の reload のあとも画面に出る。
+5. [ ] Fit の欄を開いたまま別の task の config を入れたとき、評価の metrics の選択（一部だけ、引数つき）は、その task で使えれば変わらない。空か、使えない metric があれば、その task の全部の metric を選ぶ書き込みが 1 回だけ増える。task が同じなら選び直さない。利用者が task を変え、使えない metric があるときは、今と同じく選び直す。
+6. [ ] 同じ block 列の block 分割で、cutoff、mode、stratify だけが違う config を入れる。Data 欄と次の Fit の body が答えと一致し、送り返しはない。
+7. [ ] 利用者の分割の方法の変更が拒否され、その選択を保つ印がまだ残っている間に、別の方法と別の task の preset の答えが届くと、その方法と task が画面に出て、送り返しはない。
+8. [ ] task の変更が拒否されたあと、保存の config と同じ preset を読み込む。書き込みは 0 回で、Data 欄は保存の task に戻り、Fit はその task で始まる。
+9. [ ] それぞれの書き込みを止めている間に、待機中なら送れる 5 つの操作（file の入力と 2 か所の Apply to Fit を含む）を試しても、何も送られず、後からも送られない。5 つの操作の button と、Data 欄と Model 欄の入力は無効である。成功、422、通信の失敗のあとは、また使える。409 のあとは、P-0129 の lock が解けたら使える。失敗そのものでは、送った config を画面にも cache にも入れない（取り直しで server の値が出るのはよい）。
+10. [ ] Data 欄の変更と target の選択のそれぞれで、書き込みの前の GET を止めている間は、5 つの操作が断られる。放すと、その変更の書き込みだけが、意図した body で 1 回送られる。
+11. [ ] 操作の前、または書き込みの間に始まった config の取得が、操作のあとで古い答えを返しても、画面と保存は変わらず、何も送られない。
+12. [ ] 読み込んでいない path の入力が、5 つの操作のあとも残る。
+13. [ ] mobile で Model の tab から task の違う preset を読み込むと、Fit はその task で始まり、Model 欄の objective の選択肢もその task のものになる。
+14. [ ] 本物の server と browser で、回帰の preset を保存し、二値分類に変え、preset を読み込み、Fit が回帰の job として完了する。
+15. [ ] BLUEPRINT §4 と §6.3、CHANGELOG を変更に合わせる。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0131-critique-20261224T095934Z-9bc34546`）、どれも CHANGES_REQUESTED（major 9、9、6 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#727 comment 8029723109](https://github.com/nbx-liz/LizyStudio/issues/727#issuecomment-8029723109)）。
+- 実装（PR #863）で、P-0124 の「同じ preset を 2 回続けて読み込むと、同じ結果の書き込みを毎回送る」という受け入れた費用が狭まった。Acceptance Criteria 8 のため、preset にも保存の config にも Tune の設定がなければ、2 回目は何も送らない。`tuning: {}` を持つ古い preset は、今も毎回 1 回送る。
+- **Implementation（2026-12-25）:** PR #863（`561d1ba`、2026-12-25 merge、0.12.0 で release）で実装した。review で見つけ、この Proposal で直していないものは #868〜#871。
+
+### P-0132: job の directory を lifecycle lock の 1 区間で消す（Change Gate: 所有権・共有状態の不変条件、Issue #856）
+
+- **Date**: 2026-12-24
+- **Status**: Accepted
+- **Related**: Issue #856、P-0119（lifecycle、run token）、H-0062（cascade delete）、P-0130（id の台帳）、#626（削除のあとに書く worker、未解決）
+
+Gate-category: concurrency-ownership, shared-state-invariant
+
+#### Purpose
+
+cascade delete と同じ job の cancel が重なると、cancel が 500 を返すか、消している途中の directory に CANCEL file を置いて directory が残る。どの場合も job は user から見て消えているので、害は小さい。正しい要求への error、残った directory、CI でときどき落ちる test の 3 つである。
+
+**原因:** lifecycle lock は job の変更をすべて順に並べる（P-0119）が、最後の 1 つだけが外にある。`JobStore.delete` は directory を lock の外で消す。そのため cancel は、directory を確かめたあとで失って file を動かせないか、消している最中に file を動かし入れる。lock を取らない読み手にも、`meta.json` の有無の確認と読み込みの間に同じすき間がある。
+
+**測定:** `e791d8c` で、route の関数を通し、親の cascade delete と受付済みの子の cancel を同時に放した。1500 組、1 回。
+
+| cancel の答え | 子の directory | `develop` | この設計の試作 |
+|---|---|---|---|
+| 200、400、404 | ない | 1467 | 1500 |
+| 500 `CANCEL_NOT_PERSISTED` | ない | 16 | 0 |
+| code のない 500（`FileNotFoundError`） | ない | 6 | 0 |
+| 200 | 残る | 11 | 0 |
+
+#### 設計
+
+1. **消す処理が lifecycle lock を取る。** `JobStore.delete` は、消す job ごとに、最初の file を消す前から消し終わるまで lock を持つ。cancel、pause、reset、受付、commit は、消す処理全体の前か後にだけ入る。lock は cascade の job ごとに取り、cascade 全体では取らない。子孫の走査と model cache は lock の外に残す。lock の中で `meta.json` に触る前に、directory をもう一度確かめる。別の delete がすでに消していれば、することはなく、error にもしない。delete が返す id は変わらない。
+2. **`meta.json` を最初に消す。** その区間では、ほかの file より先に `meta.json` を消す。delete のために file がないと分かった者は、`meta.json` もないと分かる。途中で止まった削除は、job として一覧に出るものを残さない。
+3. **file を失った読み手は、もう一度だけ確かめる。** `JobMetadataStore.get` は、最初の確認のあとで `FileNotFoundError` に会ったら、`meta.json` をもう一度確かめる。OS が「その file はない」と答えたときだけ job は消されたと見なし、知らない job と同じく `None` を返す。`meta.json` がまだあるか、確かめられないときは、今と同じく最初の error を上げる。その行は消されたのではなく壊れているため。`get_log` は、確認と読み込みの間に log が消えたら、log のない job と同じく空の文字列を返す。読み手は lock を取らない。
+4. **file を書く store の flag の method 2 つも lock を取る。** `src` の中で `JobStore.request_cancel` と `JobStore.request_pause` を使う code はないが、落ちていた test などが呼ぶ。delete に対する順序を lifecycle 自身の呼び出しと同じにする。lifecycle は今と同じく `JobControlFlags` を直接呼ぶので、lock を 2 度取ることはない。
+5. **file system が拒んだ削除**（権限など）は、今と同じく可能な分だけ消し、答えも変えない。cascade はほかの job を続ける。`meta.json` を消せないときも、残りの file は今と同じく消そうとする。区間の終わりに directory が残っていれば、job の id を入れた warning を log に出す点だけが新しい。
+
+**保証:** 1 つの `JobStore`（server に 1 つ）の操作の間では、lifecycle の操作が半分消えた directory を見ることも、消している間に file を足すこともない。
+
+検査は毎回必ず動き、仕事を省かない。Firing rate は対象外とする。
+
+#### Impact scope
+
+- `services/jobs.py`（1、2、4、5）、`services/_job_metadata.py`（3）、その test、BLUEPRINT §3.4.2、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API の形、OpenAPI、画面、`BackendAdapter`、保存の形式、job の状態、lock の順序、`release_for_delete` は変えない。
+
+#### Compatibility
+
+- 変わる答え: 上の 500 が、400 `JOB_NOT_RUNNING` か 404 `JOB_NOT_FOUND` になる。
+- **lock の時間:** job の file を消す間、ほかの lifecycle の操作は待つ。V で 20 回ずつ測った値は、200 kB の file 20 個で 0.6 ms、300 個で 6 ms、3,000 個（保存した推論が約 1,000 件）で 27 ms、最大 40 ms。status の書き込みは、すでにこの lock の下で disk に同期している。
+
+#### 覆えない範囲
+
+- **動いている worker:** cascade delete は、実行中の直接の子に停止を求め、実行中の孫には求めず、すぐに directory を消す。run は token を持ったままなので、worker があとから書いて directory を作り直すこと（`write_results`、log、checkpoint、subprocess の file）や、消している間に lock の外から書き込むことがある。その commit は行がないので error になり、worker の後始末が run を手放して slot を空ける。worker ができる前に取りやめた起動にはその後始末がなく、500 を返して slot を持ち続けることがある。どれも今と同じ。`release_for_delete` と削除の間に受け付けられた `pending` の子も同じ。これらは #626 の残りで、削除のあとに誰が書けるかの判断が要る。「200 を返した delete のあとに directory がない」は、cancel に対して満たし、これらの書き手に対しては満たさない。
+- **file system が拒んだ削除:** 今と同じく、file や job 全体が残っても delete は 200 を返す。`meta.json` が残れば一覧に出て、もう一度消せる。残らなければ一覧に出ず、手で消す必要がある。新しい warning が job を示す。`meta.json` が残り結果の file が消えるとき、その file を読んでいる要求は今と同じく 500 を返しうる。
+- **cascade の走査:** 走査のあとに Re-tune が作った子と、走査が届く前に別の delete が親を消した孫は、消えない。今と同じ。
+- **重なった読み手が見るもの:** lock を取らない読み込みは、消している途中の job の行を、消えたばかりの結果の file なしで返すことがある。error ではなく、次の読み込みは 404 になる。
+- **unpause の前の検査:** job の study を lock の外で開くので、消している間に `optuna.db` を作り直し、directory が残ることがある。今と同じ。
+- **推論:** 削除の間に保存した推論は directory を作り直すことがある（P-0130 の「覆えない範囲」）。履歴や 1 件の推論の読み込みには確認と読み込みの間のすき間があり、500 を返しうる。今と同じ。
+- **別の process や人が同時に `jobs_dir` を変えるとき:** その瞬間に手で directory を消された cancel は、今と同じく 500 を返しうる。
+- **消している job の結果の画面:** 行を読んだあとで model を読む要求は、今と同じ error になりうる。
+
+#### Alternatives
+
+- **lock の中で directory を脇へ移し、外で消す:** lock は短くなる。ただし、消した directory の置き場所、crash のあとの掃除、一覧・id の取り込み・削除が知るべき名前が増える。数 ms の削除には見合わない。
+- **答えだけを直す**（directory がなければ「消された」と答える）: 小さいが、消している間に入った flag が成功と答えるので、directory は残る。
+- **拒まれた削除を error にする:** 今の 200 より正直だが、cascade の残り、親が消えたあとの再試行、すでに停止を求めた run の規則が要る。この不具合の一部ではない。
+- **`release_for_delete` と削除を 1 つの区間にする:** #626 の受付のすき間も閉じるが、残りの半分は閉じない。#626 の Proposal で扱う。
+
+#### Acceptance Criteria
+
+2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
+
+| # | 保証 | 順序 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の親を cascade で消し、親を消したところで止める。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
+| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は 404。1 つ目は待ち、あとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
+| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の delete を削除の中で止め、(a) `pause`、(b) `reset_cancel_active`、(c) `commit`、(d) `admit` を始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
+| 4 | flag を直接書く method も同じ | `request_cancel` と `request_pause` を file を動かす直前で止め、delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
+| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、削除の途中で放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
+| 6 | 壊れた行を「消された」と答えない | `fit_result.json` を開くと `FileNotFoundError`。`meta.json` は (a) ある、(b) 権限がなく確かめられない | `get` はその error を上げる | 通る。通り続けること |
+| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
+| 8 | 拒まれた削除を知らせる | `meta.json` 以外の file と、`meta.json` 自体を、それぞれ消せなくする | 答えは変更前と同じ。前者は一覧に出ず、後者は出る。cascade は続き、warning が job を示す | 落ちる: warning がない |
+| 9 | 落ちていた test と、測った競合 | `test_concurrent_cancel_and_delete` を変えずに 300 回。上の 1500 組 | 失敗なし。500 も残る directory もない | ときどき落ちる |
+| 10 | ほかは変わらない | 今ある job、lifecycle、retune、reset、P-0130 の test を変えずに回す | 通る | 通る |
+
+1〜4 と 7 の test は、`meta.json` を消す瞬間に lock を持つのが消している側であることと、`shutil.rmtree` が終わるまで放さないことも確かめる。
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
+- 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
+- **Implementation（2026-12-25）:** PR #864（`fccb53c`、2026-12-25 merge、0.12.0 で release）で実装した。
+
+### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted
+- **Related**: Issue #851、P-0125（データの照合）、P-0129（Workspace の lock と `launch_view`）、P-0119（受付、run token）、P-0132（前提の code）
+
+Gate-category: concurrency-ownership, shared-state-invariant
+
+#### Purpose
+
+起動し直し（unpause、Re-tune、Resume）は、読み込まれたデータが job のデータであることを確かめてから worker を始める。確認と job の受付の間に別のデータが読み込まれると、worker はその別のデータを読み、違いを見つけ（P-0125）、学習せずに失敗する。user は何も間違えていない。unpause では害が大きく、一時停止していた Tune が `failed` になる。
+
+**原因:** 要求は workspace のある時点の状態を確かめ、worker は後でもう一度 workspace を読む。その間、データの持ち主がいない。workspace がデータの読み込みを拒むのは受付のあとだけで（P-0129）、一時停止中の job は読み込みを意図して受け付ける。
+
+**測定:** HTTP API と本物の学習で測った。要求を `JobStore.admit` の直前で止め、別のデータを読み込み（200）、要求を進めた。
+
+| route | mode | `develop` | この設計の試作 |
+|---|---|---|---|
+| unpause | thread | completed | completed |
+| unpause | subprocess | **failed**、`DATA_MISMATCH` | completed |
+| Re-tune | thread、subprocess | **failed**、`DATA_MISMATCH` | completed |
+| Resume | thread、subprocess | **failed**、`DATA_MISMATCH` | completed |
+
+Fit と Tune はもう影響を受けない。P-0129 が、slot を取る step で入力を比べ、そこから読み込みを拒む。その subprocess の worker はまだ workspace をもう一度読むが、今はそこで何も変わらない。
+
+#### 設計
+
+1. **要求ごとに view を 1 つ取る。** 起動する 5 つの route（`/fit`、`/tune`、`/unpause`、`/retune`、`/resume`）は、workspace のデータを `WorkspaceState.launch_view()` で 1 回だけ取る。これは workspace の lock の下で全部の field を 1 step で写す。`/fit` と `/tune` はすでにそうしている。P-0125 の照合はその view に対して行う。
+2. **起動は workspace ではなくデータを受け取る。** 変えられない小さな `LaunchData` が、view の frame、その reference の path、view を取った時点の workspace の reset epoch（`WorkspaceState.current_epoch()`）を持つ。`start_fit_async`、`start_tune_async`、`start_retune_async` はそれを keyword `data` で受け取り、worker に渡す。subprocess の子はその path を受け取る。thread の Re-tune と Resume はその frame で学習する。thread の Fit、Tune、unpause は、今と同じく引数 `dataframe` で学習し、route はそれを同じ view から取る。どの worker も workspace のデータをもう一度読まない。ほかのこと（join、reset の柵、状態の記録、結果）は今の workspace に対して行う。frame は今と同じく読むだけ。
+3. **unpause では、job が保存した path ではなく view の path を使う**（今と同じ）。再起動のあとは保存した path がないことがあり、P-0125 は中身を比べる。
+4. **reset は今と同じく Re-tune と Resume を終わらせる。** 前の worker を待ったあと、次のどれかが成り立てば、launcher は子を今の文で失敗にする。
+   - 起動にデータがない（subprocess では path がない）。
+   - 今の workspace にそれがない（今と同じ）。
+   - launcher が入口で取る epoch（今と同じ）が view のものと違う。view と launcher の間に reset があったということで、そのあと何が読み込まれたかは問わない。
+
+   launcher の入口より後の reset に新しい規則は要らない。今と同じく受付を取り消す（`reset_gen`、run token）。`reset_gen` と、workspace の記録を柵で囲む epoch は、今と同じ所で取る。そのため、そのような起動のあとの `current_job_id` も今と同じ。
+5. **`data` がなければ、** launcher は入口で自分で view を取り、subprocess を走らせる補助の関数は、今と同じく渡された workspace を読む。そう呼ぶのは test だけ。
+
+P-0125 の照合は、route と学習の直前という今の場所に残す。新しい view は仕事を省く条件を足さないので、Firing rate は対象外とする。
+
+**保証:** データを確かめた時点から、起動は workspace のデータの後の変化に左右されない。確かめたデータで学習するか、学習しないかのどちらかになる。
+
+#### Impact scope
+
+- `services/_training_core.py`、`services/training.py`、`services/training_retune.py`、`api/jobs.py`、`api/retune.py`、`api/workspace.py`、test、BLUEPRINT §3.4.2（データの照合）、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- API の形、OpenAPI、画面、`BackendAdapter`、保存の形式、job の状態、lock の順序、データの読み込みの答えは変えない。
+
+#### Compatibility
+
+- 上の表の起動し直しは、`failed` ではなく `completed` で終わる。
+- job は自分のデータで走り、workspace はその間に読み込まれたデータを見せる。thread の unpause は今もそう動く。job のあとも、workspace は新しいデータを持ち続ける。
+- **reset と新しい読み込みに重なった Re-tune**（確認、reset、同じデータの読み込み、子の作成の順）は、今は worker が同じデータを見つけるので学習する。これからは「No data loaded in workspace; cannot re-tune」で失敗する。user は job を頼んだあとで workspace を消している。起動の前後の reset について測ったほかの 7 つの順序では、答えも子の終わり方も今と同じ。
+- **まれな順序で答えが 1 つ変わる。** データなしで頼まれた Re-tune か Resume が前の worker を待つ間に、reset が終わってデータが読み込まれたとき。今は 409 `JOB_CONFLICT`、これからは 200。どちらも子は `cancelled` で、何も学習しない。
+- **memory:** Re-tune、Resume と subprocess の起動は、確かめた frame を worker が終わるまで持つ。差が出るのは、その間に別のデータを読み込んだときだけ。古い結果は持たない。
+- **今ある test:** 2 つを変える。`test_a_thread_child_whose_data_was_replaced_after_the_check_trains_nothing`（P-0125、2 通り）は、確認のあとに workspace のデータを取り替え、この Proposal がなくす失敗を期待している。別のデータを launcher の `data` で渡す形にして、worker 自身の照合の test として残す。`test_start_retune_async_subprocess_path_when_openmp_present` は、引数が決まった代わりの関数に新しい keyword を足す。`dataframe` で frame を入れる unpause の test と、`data` なしの直接の呼び出しは変えない。
+
+#### 覆えない範囲
+
+- **Re-tune か Resume の待ちの間の reset への答え:** 200 と `cancelled` の子の id。待ちが終わる前にデータがもう一度読み込まれていれば 409 `JOB_CONFLICT`（どちらも測定）。API の説明はどちらにも 409 を約束している。今と同じ。
+- **job を止めたがまだ workspace を消していない reset** の間に子が作られると、子は始まって走り続けることがある。今と同じ。
+- **worker が走っている間の reset** は、worker が次に flag を見たときに効く。それまでに Tune の最初の round が始まることがある。今と同じ。
+- **同じ path のまま disk の上で変わる file:** 子はもう一度読み、違いがあれば P-0125 が拒む。今と同じ。
+- **子が読むときにはもうない file:** 読み込みの error で job が失敗する。今と同じ。reset は upload を消し、upload した file への推論はその file を消す（P-0130 の「覆えない範囲」）。
+- **データを読み込まずに頼んだ Re-tune か Resume** は、要求の直後にデータが読み込まれても、子を今の文で失敗にする。
+- **そのような job の間と後に workspace が見せるデータ:** 新しいほうのデータ。
+- **起動し直しの間の config や探索空間の変更:** 起動し直しは job が保存した config を使う。
+
+#### Alternatives
+
+- **断る**（受付の step でもう一度比べ、409 `DATA_MISMATCH`）: 「workspace は走っている job のデータを見せる」を保てる。ただし Re-tune にはそのとき子の job があり、終わらせるか消すかしなければならない。user は、頼んだときに正しかった job のために、最初のデータを読み込み直すことになる。P-0129 が Fit と Tune で断るのは、config・探索の設定・データが 1 組だから。起動し直しは、データのほかをすべて job から取る。
+- **起動し直しの間はデータの読み込みを断る:** 受付の前にもう 1 つ lock の状態が要る。一時停止中の job は読み込みを受け付けなければならず、そうでないと再起動のあとに再開できない。
+- **job が保存した path を使う:** 再起動のあと upload がなくなっていれば誤り。
+
+#### Acceptance Criteria
+
+2 つの動作の順序を決める test は、片方を決めた場所で gate で止めて、もう片方を始める。両方とも決めた時間のうちに終わること。A は job のデータ、B は同じ形で別の file にある別のデータで、行に断りがなければどちらも HTTP で読み込む。**「A で学習した」** は、学習する process の中の spy が、最後の Fit の model が作られた frame の fingerprint を記録し、それが A のもので、学習の回数が 0 より多いことを指す。subprocess では本物の子を使い、起動し直しでは job が保存したものと違う path から A を読み込む。
+
+| # | 保証 | 順序 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 起動し直しは、確かめたデータを保つ | unpause、Re-tune、Resume を、それぞれ thread と subprocess で。データの確認のあと、launcher に入る前で要求を止める。B を読み込み、200 が返る。要求を進める | 200。job は `completed` で、A で学習した。workspace は B を見せたまま | 6 通りのうち 5 つが `DATA_MISMATCH` で落ちる。thread の unpause は通る |
+| 2 | frame と path は同じ読み込みのもの | unpause、Re-tune、Resume。subprocess で、route が view を取る直前と直後に gate を置く。(a) A の中身を別の file に写した C を 1 つ目の gate で、(b) B を 1 つ目の gate で、(c) C を 2 つ目の gate で読み込む。両方の mode で、(d) `launch_view` は A の view を渡し、workspace 自体は B を持つ | 子が本当に始まった path を確かめる。(a) C の path、A の中身で学習。(b) 409 `DATA_MISMATCH`、子の process はない。(c) A の path、A で学習。(d) A で学習し、子は A の path を受け取る。view のほかに workspace の field を読む route はここで落ちる | (c) は落ちる: 子が C の path を受け取る。(d) は route が view を取らないので届かない |
+| 3 | 受付のあとは何も変わらない | 5 つの route を両方の mode で。`set_data` で lock を通さずに B を workspace に入れる。Fit と Tune では slot を取ったあと launcher の本体が動く前、ほかでは前の worker を待つ間。待ちの間に HTTP で読み込むと 409 `WORKSPACE_LOCKED` | job は `completed` で、A で学習した。launcher の入口の spy は、どの route も、比べた frame と path を持つ `data` を渡すことを確かめる | thread の Re-tune と Resume、subprocess の 5 つ全部で学習が失敗する。spy は 10 通りすべてで落ちる |
+| 4 | unpause は、読み込まれた path を使う | 保存した path がなくなった、一時停止中の Tune。同じ中身を別の path から読み込む。subprocess | 終わりまで進み、A で学習した | 通る。通り続けること |
+| 5 | reset はやはり勝つ | Re-tune と Resume、両方の mode。reset を、(a) 前の worker を待つ間、(b) データの確認のあと子を作る前に行う。(c) は (a)、(d) は (b) のあとに A をもう一度読み込む | (a) 200、子は `cancelled`。(c) 409 `JOB_CONFLICT`、子は `cancelled`。(b) と (d) 200、子は「No data loaded in workspace; cannot re-tune」で `failed`。何も学習しない。slot と親の lock は空く | 測定: (a)(b)(c) は通る。(d) は落ちる: 学習する |
+| 6 | 要求の時点でデータがなければ、job にもない | Re-tune と Resume を、(a) データを読み込まずに、(b) subprocess で、reference に path のない frame で（`set_data`）。さらにそれぞれ、確認と受付の間に A を HTTP で読み込んで | 子は今の文で失敗し、何も学習しない | 後からの読み込みがなければ通る。あれば落ちる: 学習する |
+| 7 | 最後の照合は残る | A を読み込んだまま、launcher に B をデータとして渡す。thread の Re-tune と Resume は `data` で、subprocess の起動し直し 3 つは B の本物の file の path で、thread の unpause は `dataframe` で | `DATA_MISMATCH` で `failed`、学習は 0 回。子では checkpoint の複写もない | `data` には届かない。thread の unpause は通る |
+| 8 | ほかは変わらない | 今ある起動、起動し直し、reset、一時停止、P-0125、P-0129 の test を、上の 2 つのほかは変えずに回す | 通る | 通る |
+
+#### Decision
+
+- Codex critique: 3 round（`ls-p0133-critique-20261224T155934Z-8a5cb37a`）、どれも CHANGES_REQUESTED。最後の round の major 3 件への答えは、acceptance の 2 行と、答えが変わる場合の 1 つの明記で、本文に入れた。loop は上限で終わり、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
+- 2026-12-25 **Accepted**（owner、[#851 comment 8039814820](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039814820)）。承認された英語の本文は [comment 8039729805](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039729805)。
+- 実装での補足（PR #866 の review round 1）: データがなくて始まらない Re-tune / Resume は、`current_job_id` を slot を放したあとに書いていた。その間に始まった新しい Fit の id を、古い子の id で上書きできる。変更前の code でも起きる。`start_worker` が slot を放す前に書くようにした。単独の起動のあとの値、答え、子の状態は変わらない。
+- **Implementation（2026-12-25）:** PR #866（`2e09b96`、2026-12-25 merge、0.12.0 で release）で実装した。
+
+### P-0134: 最初の試行の前に一時停止した Tune は、いつでも再開できる（Change Gate: 状態遷移、Issue #849）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted
+- **Related**: Issue #849、P-0117 D3（版をまたぐ unpause の拒否）、P-0128（一時停止が効く時点）、P-0116 D4（study の状態の確認）
+
+Gate-category: state-machine
+
+#### Purpose
+
+最初の試行が始まる前に一時停止が 2 回効いた Tune は、再開できない。2 回目の unpause が 400 `PICKLE_INCOMPATIBLE`（「The paused job has no checkpoint sidecar」）を返す。試行は始まっていないので仕事は失われないが、user は job を取り消してやり直すしかない。
+
+**原因:** unpause の前の確認（P-0117 D3）は、sidecar のない study を、保存に失敗したものとみなす。study ができたあとはそれで正しい。終わった試行はどれも、一時停止が効く前に sidecar を書くからである。しかし 1 回目の unpause は study の round を読み、その読み取りが空の `optuna.db` を作る。それ以降の確認は、保存用の file があり、中に study がなく、sidecar もない状態を見る。
+
+**測定:** HTTP API と本物の子 process で、3 試行の Tune を、tuning が始まる前に一時停止した。
+
+| 最初の試行の前の一時停止 | `develop` | この設計の試作 |
+|---|---|---|
+| 1 回 | completed、3 試行 | completed、3 試行 |
+| 2 回 | **2 回目の unpause が 400**、job は `paused` のまま | completed、3 試行 |
+| 4 回 | 2 回目の unpause で同じ | completed、3 試行 |
+
+拒否された unpause のあとの study の状態を `read_study_lineage` で読むと、どれも `absent`。
+
+#### 設計
+
+lizyml adapter の `verify_study_continuable` は順序を変えない。保存先が SQLite の file であること、study の lineage、sidecar の版の順に見る。最後の step に規則を 1 つ足す。
+
+- lineage の状態が `absent`（保存先にこの job の study がない）で、**かつ** sidecar の file がなければ、unpause を受け付ける。版が違いうる試行が 1 つもない。worker は、`optuna.db` のない job と同じく、round 1 から study を始める。
+
+ほかは今と同じ。再開できない lineage の状態は、sidecar を見る前に拒否する。ほかの状態の study に sidecar がなければ拒否する。sidecar があれば、状態が何であっても同じ規則で判断する。読めて、今の lizyml と同じ major.minor を名乗っていなければならない。
+
+`verify_continuable` は読んだ lineage を返すので、この確認は保存先を 1 回だけ読む。worker は今と同じく自分でもう一度読み、`absent` なら round 1 を計画する。study は `Model.tune` が作る。
+
+すでにこの状態にある job も直る。この規則は、不具合の修正の中の必須の確認の一部で、仕事を省かないので、Firing rate は対象外とする。上の表では、1 回目のあとのすべての unpause で働いた（4 回中 4 回）。
+
+#### Impact scope
+
+- `backends/lizyml/checkpoint_mixin.py`、`backends/lizyml/study_continuation.py`、`backends/lizyml/unpause_version.py` の module の説明（sidecar がないのは正当な状態ではない、と書いてある）、`backends/base.py` の docstring、test、BLUEPRINT、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- `BackendAdapter` の signature、API の形、OpenAPI、画面、保存の形式、route は変えない。`paused` から `running` への遷移を受け付ける場合が 1 つ増える。
+
+#### Compatibility
+
+- 変わるのは 1 つだけ。保存先に study がなく、sidecar もない一時停止中の job は、400 `PICKLE_INCOMPATIBLE`（`missing_meta`）ではなく、この確認を通る。そのあとの確認は残る。別のデータが読み込まれていれば 409 `DATA_MISMATCH`、200 には受付も要る。
+- 別の版の lizyml の下で、最初の試行の前に一時停止した Tune も再開できる。試行がないので、すべての試行が今の版で行われる。
+
+#### 覆えない範囲
+
+- `optuna.db` がなくなった job: 今と同じく確認を飛ばし、sidecar があっても Tune は最初から始まる。
+- **job の directory に人が手で置いた database。** 各 job は自分の `optuna.db` を持ち、Studio はそこに自分の study しか書かない。別の名前の study の試行があり sidecar のない file は、今は拒否され、これからは受け付ける。その study には触れず、Tune は自分の study を始める。
+- **checkpoint を保存できなかった、終わった試行**（P-0128 の限界）: study は `open` で sidecar がなく、unpause は今と同じく拒否する。
+- **確認が保存先を読む間の削除**は、`optuna.db` を戻すことがある（P-0132 に記載）。今と同じ。
+- **2 回の一時停止にまたがって競合する 2 つの unpause。** 片方を確認のあとで止め、もう片方が checkpoint を保存できない試行を行い、job がまた一時停止する。止まっていたほうは、新しい確認なしに受け付けられる。1 回目の unpause では今もそうなる。
+- 同じ版の sidecar の横でなくなった study: 今と同じく受け付け、Tune は最初から始まる。
+- 空の `optuna.db` そのもの。残り、最初の試行が始まるときに study が使う。
+- 一時停止した Re-tune や Resume（P-0128 が拒否する）。
+
+#### Alternatives
+
+- **file を作らない**（lineage を読む前に file を探す）: すでにこの状態にある job が残り、lineage を読むほかの所がまた同じ状態を作りうる。
+- **最初の一時停止で sidecar を書く:** checkpoint のない新しい file を、この確認のためだけに作る。
+- **試行のない study をすべて受け付ける**（`uninitialized`、`no_round`）: 一時停止中の job はこの状態にならない。一時停止は `Model.tune` が study を作る前の「Starting tuning...」で効き、そこから最初の試行が保存されるまで、一時停止を見る所はない。届かない規則は入れない。
+
+#### Acceptance Criteria
+
+1〜4 と 7 は、HTTP API と 3 試行の本物の Tune で行う。1〜3 と 7 では、subprocess の子を `tests/p0126_hold.py` の `startup` で止め、子ごとに仕掛け直す。thread では本物の adapter を、最初の進捗の報告の前で止める。**「study のない一時停止」** を、どの unpause の前にも確かめる。job は `paused`、学習の呼び出しは 0 回、`model_meta.json` はない。`optuna.db` は、1 回目の一時停止のあとにはなく（lineage を読む前に file system で見る）、それより後の一時停止のあとにはあって lineage が `absent`。
+
+| # | 保証 | 場合 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 最初の試行の前の一時停止は何回でもよい | subprocess。study のない一時停止を 2 回と 4 回、それぞれのあとに unpause | どの unpause も 200。job は `completed` で終わり、自分の `optuna.db` に、3 試行が終わった完了の round が 1 つある | 落ちる: 2 回目の unpause が 400 `missing_meta` |
+| 2 | thread でも同じ | 一時停止 2 回 | 1 と同じ | 同じように落ちる |
+| 3 | 間の再起動 | 1 の 2 回の場合で、2 回目の unpause の前に、同じ job の上で app を起動し直し、同じデータを読み込む | 1 と同じ | 同じように落ちる |
+| 4 | sidecar のない終わった仕事は拒否する | 最初の学習の呼び出しを止め（`train`）、一時停止を頼み、進める。job は試行 1 つで `paused`。sidecar を消す | 400 `missing_meta`、job は `paused` のまま、worker は始まらず、試行は変わらない | 通る。通り続けること |
+| 5 | ほかの study は通らない | adapter の確認そのもの。lineage は代わりの値。sidecar なしで `uninitialized`、`no_round`、番号のある round が開いた `open`、round が閉じた `completed` と `failed`。合う sidecar の有無それぞれで `legacy`、`unreadable`、`inconsistent`、番号のない `open` | 前の組は `missing_meta`、後の組は `study_not_resumable` | 通る。通り続けること |
+| 6 | study がなくても、sidecar があれば判断する | study のない保存先で、adapter の確認。P-0117 の各 sidecar（別の minor、壊れた JSON、壊れた UTF-8、object でない、版がない、空の版、文字列でない版、読めない版）、その名前の directory（`corrupt_meta`）、今の版のもの、今の minor の別の patch のもの | study がある場合と同じ kind。最後の 2 つは受け付ける | 通る。通り続けること |
+| 7 | 取り消しは、そのような unpause に勝つ | 2 回目の unpause を、route が `start_tune_async` を呼ぶ所で止める。取り消しが 200 を返す。unpause を進める | 400 `JOB_NOT_PAUSED`。job は `cancelled`、worker は始まらず、学習の呼び出しはなく、slot は空く | 落ちる: 400 `PICKLE_INCOMPATIBLE`。test は gate か早い答えを待ち、gate に着いたときだけ取り消す |
+| 8 | ほかは変わらない | 一時停止と unpause についての P-0116、P-0117、P-0119、P-0128 の test を変えずに回す | 通る | 通る |
+
+#### Decision
+
+- Codex critique: 3 round、最後は APPROVE。
+- 2026-12-25 **Accepted**（owner、[#849 comment 8039815811](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039815811)）。承認された英語の本文は [comment 8039730755](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039730755)。
+- **Implementation（2026-12-25）:** PR #867（`8c27ec6`、2026-12-25 merge、0.12.0 で release）で実装した。

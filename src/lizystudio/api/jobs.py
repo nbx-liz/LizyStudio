@@ -11,7 +11,6 @@ import re
 from dataclasses import asdict
 from typing import Any, Literal  # noqa: UP035
 
-import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -57,6 +56,7 @@ from lizystudio.backends.exceptions import (
 from lizystudio.services._job_control_flags import FlagNotPersistedError
 from lizystudio.services._job_lifecycle_types import AdmissionRefused
 from lizystudio.services._job_sinks import emit_effects
+from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import require_job_data
 from lizystudio.services.export import export_code_as_zip, export_model, export_report
 from lizystudio.services.jobs import (
@@ -303,12 +303,22 @@ def pause_job(
     job answers 400 ``JOB_NOT_RUNNING`` (P-0119). The paused job keeps
     the slot so the user's subsequent /unpause click resumes the same
     job in place (P-0099 v3-20c invariant).
+
+    A Re-tune or Resume child answers 400 ``JOB_NOT_PAUSEABLE`` (P-0128):
+    it keeps no study an unpause could continue.
     """
     job = _get_job_or_404(job_id, job_store)
     if job.job_type != "tune":
         raise StudioError(
             "JOB_NOT_PAUSEABLE",
             f"Pause is only available on tune jobs (job_type: {job.job_type})",
+            400,
+        )
+    if job.parent_job_id is not None:
+        raise StudioError(
+            "JOB_NOT_PAUSEABLE",
+            "A Re-tune or Resume job cannot be paused: it could not be continued. "
+            "Let it finish, or cancel it.",
             400,
         )
     try:
@@ -361,17 +371,18 @@ def unpause_job(
     """
     reset_gen = job_store.capture_reset_gen()
     job = _get_job_or_404(job_id, job_store)
-    dataframe = _require_unpausable(job, ws, job_store)
+    data = _require_unpausable(job, ws, job_store)
     try:
         start_tune_async(
             ws=ws,
             job_store=job_store,
             broadcaster=broadcaster,
             config=job.config,
-            dataframe=dataframe,
+            dataframe=data.dataframe,
             job=job,
             reset_gen=reset_gen,
             resume_from_existing_study=True,
+            data=data,
         )
     except AdmissionRefused as exc:
         raise unpause_refusal(job_id, exc) from None
@@ -382,11 +393,11 @@ def unpause_job(
 
 def _require_unpausable(
     job: Job, ws: WorkspaceState, job_store: JobStore
-) -> pd.DataFrame:
+) -> LaunchData:
     """The unpause preconditions checked before admission.
 
     400s, then 409 ``DATA_MISMATCH`` when the loaded data is not the job's
-    (P-0125). Returns the frame that was compared, for the launch.
+    (P-0125). Returns the data that was compared, for the launch.
     """
     if job.job_type != "tune":
         raise StudioError(
@@ -400,8 +411,17 @@ def _require_unpausable(
             f"Unpause requires a paused job (status: {job.status})",
             400,
         )
-    dataframe = ws.dataframe
-    if dataframe is None or ws.data_ref is None:
+    # P-0128: paused before such a pause was refused. It has no study of its
+    # own, so a relaunch would run the config's Tune anew and drop the trials.
+    if job.parent_job_id is not None:
+        raise StudioError(
+            "JOB_NOT_PAUSEABLE",
+            "This paused Re-tune or Resume job cannot be continued. Cancel it, "
+            "and start again from its original job.",
+            400,
+        )
+    view = ws.launch_view()
+    if view.dataframe is None or view.data_ref is None:
         raise WorkspaceNoDataError()
     # P-0116 D5: the /fit and /tune config gate also applies to a relaunch.
     from lizystudio.api.workspace import require_relaunchable_config
@@ -413,8 +433,8 @@ def _require_unpausable(
         verify_unpause_study(backend=ws.backend, job_store=job_store, job=job)
     except CheckpointIncompatibleError as exc:
         raise pickle_incompatible_from(job.job_id, exc) from exc
-    require_job_data(dataframe, job.data_ref)
-    return dataframe
+    require_job_data(view.dataframe, job.data_ref)
+    return LaunchData.from_view(view)
 
 
 # --- Result viewing ---

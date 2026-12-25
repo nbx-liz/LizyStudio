@@ -13,6 +13,7 @@ interface ModelPanelProps {
   running: boolean;
   activeTab?: "fit" | "tune";
   onActiveTabChange?: (tab: "fit" | "tune") => void;
+  appliedConfigs?: number;
 }
 
 export function ModelPanel({
@@ -23,6 +24,7 @@ export function ModelPanel({
   running,
   activeTab: controlledTab,
   onActiveTabChange,
+  appliedConfigs,
 }: ModelPanelProps) {
   const [internalTab, setInternalTab] = useState<"fit" | "tune">("fit");
   const activeTab = controlledTab ?? internalTab;
@@ -32,7 +34,12 @@ export function ModelPanel({
   };
   const [savePresetOpen, setSavePresetOpen] = useState(false);
 
-  const data = useModelPanelData({ hasData, running, activeTab });
+  const data = useModelPanelData({
+    hasData,
+    running,
+    activeTab,
+    appliedConfigs,
+  });
   const {
     schema,
     config,
@@ -53,6 +60,9 @@ export function ModelPanel({
     confirmSavePreset,
     handleLoadPreset,
     writePending,
+    locked,
+    replacing,
+    paused,
   } = data;
 
   const backendLabel = backend ? `${backend.name} v${backend.version}` : null;
@@ -75,6 +85,8 @@ export function ModelPanel({
         activeTab={activeTab}
         hasData={hasData}
         running={running}
+        locked={locked || replacing}
+        paused={paused}
         errors={errors}
         emptyChoiceKeys={emptyChoiceKeys}
         schema={schema}
@@ -86,7 +98,7 @@ export function ModelPanel({
       />
 
       <ModelPanelActions
-        running={running}
+        locked={locked}
         config={config}
         canUndo={history.canUndo}
         canRedo={history.canRedo}
