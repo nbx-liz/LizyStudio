@@ -6855,3 +6855,86 @@ P-0125 の照合は、route と学習の直前という今の場所に残す。�
 - Codex critique: 3 round（`ls-p0133-critique-20261224T155934Z-8a5cb37a`）、どれも CHANGES_REQUESTED。最後の round の major 3 件への答えは、acceptance の 2 行と、答えが変わる場合の 1 つの明記で、本文に入れた。loop は上限で終わり、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-25 **Accepted**（owner、[#851 comment 8039814820](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039814820)）。承認された英語の本文は [comment 8039729805](https://github.com/nbx-liz/LizyStudio/issues/851#issuecomment-8039729805)。
 - 実装での補足（PR #866 の review round 1）: データがなくて始まらない Re-tune / Resume は、`current_job_id` を slot を放したあとに書いていた。その間に始まった新しい Fit の id を、古い子の id で上書きできる。変更前の code でも起きる。`start_worker` が slot を放す前に書くようにした。単独の起動のあとの値、答え、子の状態は変わらない。
+
+### P-0134: 最初の試行の前に一時停止した Tune は、いつでも再開できる（Change Gate: 状態遷移、Issue #849）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted
+- **Related**: Issue #849、P-0117 D3（版をまたぐ unpause の拒否）、P-0128（一時停止が効く時点）、P-0116 D4（study の状態の確認）
+
+Gate-category: state-machine
+
+#### Purpose
+
+最初の試行が始まる前に一時停止が 2 回効いた Tune は、再開できない。2 回目の unpause が 400 `PICKLE_INCOMPATIBLE`（「The paused job has no checkpoint sidecar」）を返す。試行は始まっていないので仕事は失われないが、user は job を取り消してやり直すしかない。
+
+**原因:** unpause の前の確認（P-0117 D3）は、sidecar のない study を、保存に失敗したものとみなす。study ができたあとはそれで正しい。終わった試行はどれも、一時停止が効く前に sidecar を書くからである。しかし 1 回目の unpause は study の round を読み、その読み取りが空の `optuna.db` を作る。それ以降の確認は、保存用の file があり、中に study がなく、sidecar もない状態を見る。
+
+**測定:** HTTP API と本物の子 process で、3 試行の Tune を、tuning が始まる前に一時停止した。
+
+| 最初の試行の前の一時停止 | `develop` | この設計の試作 |
+|---|---|---|
+| 1 回 | completed、3 試行 | completed、3 試行 |
+| 2 回 | **2 回目の unpause が 400**、job は `paused` のまま | completed、3 試行 |
+| 4 回 | 2 回目の unpause で同じ | completed、3 試行 |
+
+拒否された unpause のあとの study の状態を `read_study_lineage` で読むと、どれも `absent`。
+
+#### 設計
+
+lizyml adapter の `verify_study_continuable` は順序を変えない。保存先が SQLite の file であること、study の lineage、sidecar の版の順に見る。最後の step に規則を 1 つ足す。
+
+- lineage の状態が `absent`（保存先にこの job の study がない）で、**かつ** sidecar の file がなければ、unpause を受け付ける。版が違いうる試行が 1 つもない。worker は、`optuna.db` のない job と同じく、round 1 から study を始める。
+
+ほかは今と同じ。再開できない lineage の状態は、sidecar を見る前に拒否する。ほかの状態の study に sidecar がなければ拒否する。sidecar があれば、状態が何であっても同じ規則で判断する。読めて、今の lizyml と同じ major.minor を名乗っていなければならない。
+
+`verify_continuable` は読んだ lineage を返すので、この確認は保存先を 1 回だけ読む。worker は今と同じく自分でもう一度読み、`absent` なら round 1 を計画する。study は `Model.tune` が作る。
+
+すでにこの状態にある job も直る。この規則は、不具合の修正の中の必須の確認の一部で、仕事を省かないので、Firing rate は対象外とする。上の表では、1 回目のあとのすべての unpause で働いた（4 回中 4 回）。
+
+#### Impact scope
+
+- `backends/lizyml/checkpoint_mixin.py`、`backends/lizyml/study_continuation.py`、`backends/lizyml/unpause_version.py` の module の説明（sidecar がないのは正当な状態ではない、と書いてある）、`backends/base.py` の docstring、test、BLUEPRINT、CHANGELOG、PLAN、ROADMAP、HISTORY。
+- `BackendAdapter` の signature、API の形、OpenAPI、画面、保存の形式、route は変えない。`paused` から `running` への遷移を受け付ける場合が 1 つ増える。
+
+#### Compatibility
+
+- 変わるのは 1 つだけ。保存先に study がなく、sidecar もない一時停止中の job は、400 `PICKLE_INCOMPATIBLE`（`missing_meta`）ではなく、この確認を通る。そのあとの確認は残る。別のデータが読み込まれていれば 409 `DATA_MISMATCH`、200 には受付も要る。
+- 別の版の lizyml の下で、最初の試行の前に一時停止した Tune も再開できる。試行がないので、すべての試行が今の版で行われる。
+
+#### 覆えない範囲
+
+- `optuna.db` がなくなった job: 今と同じく確認を飛ばし、sidecar があっても Tune は最初から始まる。
+- **job の directory に人が手で置いた database。** 各 job は自分の `optuna.db` を持ち、Studio はそこに自分の study しか書かない。別の名前の study の試行があり sidecar のない file は、今は拒否され、これからは受け付ける。その study には触れず、Tune は自分の study を始める。
+- **checkpoint を保存できなかった、終わった試行**（P-0128 の限界）: study は `open` で sidecar がなく、unpause は今と同じく拒否する。
+- **確認が保存先を読む間の削除**は、`optuna.db` を戻すことがある（P-0132 に記載）。今と同じ。
+- **2 回の一時停止にまたがって競合する 2 つの unpause。** 片方を確認のあとで止め、もう片方が checkpoint を保存できない試行を行い、job がまた一時停止する。止まっていたほうは、新しい確認なしに受け付けられる。1 回目の unpause では今もそうなる。
+- 同じ版の sidecar の横でなくなった study: 今と同じく受け付け、Tune は最初から始まる。
+- 空の `optuna.db` そのもの。残り、最初の試行が始まるときに study が使う。
+- 一時停止した Re-tune や Resume（P-0128 が拒否する）。
+
+#### Alternatives
+
+- **file を作らない**（lineage を読む前に file を探す）: すでにこの状態にある job が残り、lineage を読むほかの所がまた同じ状態を作りうる。
+- **最初の一時停止で sidecar を書く:** checkpoint のない新しい file を、この確認のためだけに作る。
+- **試行のない study をすべて受け付ける**（`uninitialized`、`no_round`）: 一時停止中の job はこの状態にならない。一時停止は `Model.tune` が study を作る前の「Starting tuning...」で効き、そこから最初の試行が保存されるまで、一時停止を見る所はない。届かない規則は入れない。
+
+#### Acceptance Criteria
+
+1〜4 と 7 は、HTTP API と 3 試行の本物の Tune で行う。1〜3 と 7 では、subprocess の子を `tests/p0126_hold.py` の `startup` で止め、子ごとに仕掛け直す。thread では本物の adapter を、最初の進捗の報告の前で止める。**「study のない一時停止」** を、どの unpause の前にも確かめる。job は `paused`、学習の呼び出しは 0 回、`model_meta.json` はない。`optuna.db` は、1 回目の一時停止のあとにはなく（lineage を読む前に file system で見る）、それより後の一時停止のあとにはあって lineage が `absent`。
+
+| # | 保証 | 場合 | 期待する結果 | 変更前 |
+|---|---|---|---|---|
+| 1 | 最初の試行の前の一時停止は何回でもよい | subprocess。study のない一時停止を 2 回と 4 回、それぞれのあとに unpause | どの unpause も 200。job は `completed` で終わり、自分の `optuna.db` に、3 試行が終わった完了の round が 1 つある | 落ちる: 2 回目の unpause が 400 `missing_meta` |
+| 2 | thread でも同じ | 一時停止 2 回 | 1 と同じ | 同じように落ちる |
+| 3 | 間の再起動 | 1 の 2 回の場合で、2 回目の unpause の前に、同じ job の上で app を起動し直し、同じデータを読み込む | 1 と同じ | 同じように落ちる |
+| 4 | sidecar のない終わった仕事は拒否する | 最初の学習の呼び出しを止め（`train`）、一時停止を頼み、進める。job は試行 1 つで `paused`。sidecar を消す | 400 `missing_meta`、job は `paused` のまま、worker は始まらず、試行は変わらない | 通る。通り続けること |
+| 5 | ほかの study は通らない | adapter の確認そのもの。lineage は代わりの値。sidecar なしで `uninitialized`、`no_round`、番号のある round が開いた `open`、round が閉じた `completed` と `failed`。合う sidecar の有無それぞれで `legacy`、`unreadable`、`inconsistent`、番号のない `open` | 前の組は `missing_meta`、後の組は `study_not_resumable` | 通る。通り続けること |
+| 6 | study がなくても、sidecar があれば判断する | study のない保存先で、adapter の確認。P-0117 の各 sidecar（別の minor、壊れた JSON、壊れた UTF-8、object でない、版がない、空の版、文字列でない版、読めない版）、その名前の directory（`corrupt_meta`）、今の版のもの、今の minor の別の patch のもの | study がある場合と同じ kind。最後の 2 つは受け付ける | 通る。通り続けること |
+| 7 | 取り消しは、そのような unpause に勝つ | 2 回目の unpause を、route が `start_tune_async` を呼ぶ所で止める。取り消しが 200 を返す。unpause を進める | 400 `JOB_NOT_PAUSED`。job は `cancelled`、worker は始まらず、学習の呼び出しはなく、slot は空く | 落ちる: 400 `PICKLE_INCOMPATIBLE`。test は gate か早い答えを待ち、gate に着いたときだけ取り消す |
+| 8 | ほかは変わらない | 一時停止と unpause についての P-0116、P-0117、P-0119、P-0128 の test を変えずに回す | 通る | 通る |
+
+#### Decision
+
+- Codex critique: 3 round、最後は APPROVE。
+- 2026-12-25 **Accepted**（owner、[#849 comment 8039815811](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039815811)）。承認された英語の本文は [comment 8039730755](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039730755)。
