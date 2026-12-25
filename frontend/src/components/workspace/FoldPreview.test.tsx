@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FoldPreview } from "./FoldPreview";
 
@@ -130,5 +130,95 @@ describe("FoldPreview", () => {
     await waitFor(() => {
       expect(mockFetchSplitPreview).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it.each(["response", "error"])(
+    "shows loading as soon as the key changes after a previous %s",
+    async (previous) => {
+      if (previous === "response") {
+        mockFetchSplitPreview.mockResolvedValue(kfoldPreview);
+      } else {
+        mockFetchSplitPreview.mockRejectedValueOnce(new Error("Old error"));
+      }
+      const { rerender } = render(
+        <FoldPreview enabled={true} cvKey="kfold-5" debounceMs={100} />,
+      );
+      await screen.findByTestId(
+        previous === "response" ? "fold-preview" : "fold-preview-error",
+      );
+      rerender(
+        <FoldPreview enabled={true} cvKey="kfold-10" debounceMs={100} />,
+      );
+
+      expect(screen.queryByTestId("fold-preview")).toBeNull();
+      expect(screen.queryByTestId("fold-preview-error")).toBeNull();
+      expect(screen.getByTestId("fold-preview-loading")).toBeInTheDocument();
+      expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["response", "error"])(
+    "ignores a late %s after the new key has answered",
+    async (outcome) => {
+      let releaseOld: () => void = () => {
+        throw new Error("old request did not start");
+      };
+      let releaseNew: () => void = () => {
+        throw new Error("new request did not start");
+      };
+      const newer = {
+        strategy: "holdout",
+        n_splits: 1,
+        folds: kfoldPreview.folds.slice(0, 1),
+      };
+      mockFetchSplitPreview.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            releaseOld = () => {
+              if (outcome === "response") resolve(kfoldPreview);
+              else reject(new Error("Old error"));
+            };
+          }),
+      );
+      mockFetchSplitPreview.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseNew = () => resolve(newer);
+          }),
+      );
+      const { rerender } = render(
+        <FoldPreview enabled={true} cvKey="kfold-5" debounceMs={0} />,
+      );
+      await waitFor(() =>
+        expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1),
+      );
+      rerender(<FoldPreview enabled={true} cvKey="holdout" debounceMs={0} />);
+      await waitFor(() =>
+        expect(mockFetchSplitPreview).toHaveBeenCalledTimes(2),
+      );
+      await act(async () => releaseNew());
+      expect(screen.getByTestId("fold-summary")).toHaveTextContent(
+        "Total: 1 folds (holdout)",
+      );
+      await act(async () => releaseOld());
+      expect(screen.getByTestId("fold-summary")).toHaveTextContent(
+        "Total: 1 folds (holdout)",
+      );
+      expect(screen.queryByTestId("fold-preview-error")).toBeNull();
+    },
+  );
+
+  it("requests the same key again when re-enabled", async () => {
+    mockFetchSplitPreview.mockResolvedValue(kfoldPreview);
+    const { container, rerender } = render(
+      <FoldPreview enabled={true} cvKey="kfold-5" debounceMs={0} />,
+    );
+    await screen.findByTestId("fold-summary");
+    expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1);
+    rerender(<FoldPreview enabled={false} cvKey="kfold-5" debounceMs={0} />);
+    expect(container.firstChild).toBeNull();
+    rerender(<FoldPreview enabled={true} cvKey="kfold-5" debounceMs={0} />);
+    await screen.findByTestId("fold-summary");
+    expect(mockFetchSplitPreview).toHaveBeenCalledTimes(2);
   });
 });

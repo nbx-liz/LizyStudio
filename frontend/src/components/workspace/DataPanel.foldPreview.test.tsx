@@ -25,6 +25,18 @@ vi.mock("@/api/workspace", () => ({
   fetchConfig: (...args: unknown[]) => mockFetchConfig(...args),
   updateConfig: (...args: unknown[]) => mockUpdateConfig(...args),
   fetchPreview: vi.fn().mockResolvedValue({ columns: [], data: [] }),
+  fetchColumnStats: vi.fn().mockResolvedValue({
+    name: "time",
+    dtype: "object",
+    unique_count: 3,
+    total_count: 100,
+    null_count: 0,
+    value_counts: [
+      { value: "p1", count: 30 },
+      { value: "p2", count: 30 },
+      { value: "p3", count: 40 },
+    ],
+  }),
   fetchColumns: vi.fn().mockResolvedValue({
     columns: ["time", "target"].map((name) => ({
       name,
@@ -48,12 +60,15 @@ const storedConfig = {
   split: { method: "purged_time_series", n_splits: 4, purge_gap: 0 },
 };
 
-async function renderPanel() {
+async function renderPanel(
+  config: Record<string, unknown> = storedConfig,
+  structuralSharing = true,
+) {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, structuralSharing } },
   });
-  queryClient.setQueryData(queryKeys.config(), storedConfig);
-  mockFetchConfig.mockResolvedValue(storedConfig);
+  queryClient.setQueryData(queryKeys.config(), config);
+  mockFetchConfig.mockResolvedValue(config);
   mockUpdateConfig.mockImplementation(async (config) => ({
     config,
     validation_errors: [],
@@ -86,7 +101,7 @@ async function renderPanel() {
       target: "target",
       task: "regression",
     });
-    ref.current?.alignWithServer(storedConfig);
+    ref.current?.alignWithServer(config);
   });
   await waitFor(() => expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1));
   return { queryClient, ref };
@@ -176,6 +191,36 @@ describe("DataPanel fold preview of the stored split", () => {
         training: { seed: 7 },
       });
     });
+    await waitPastDebounce();
+    expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refetch when only the split's key order changes", async () => {
+    const config = {
+      ...storedConfig,
+      split: {
+        method: "blocked_group_kfold",
+        blocks: { col: "time", cutoffs: ["p1", "p3"], mode: "sliding" },
+        groups: { col: "group", n_splits: 3 },
+      },
+    };
+    // Make the replacement object visible to the subscriber, even when
+    // React Query could reuse the old split through structural sharing.
+    const { queryClient, ref } = await renderPanel(config, false);
+    const reordered = {
+      ...config,
+      split: {
+        groups: { n_splits: 3, col: "group" },
+        blocks: { mode: "sliding", cutoffs: ["p1", "p3"], col: "time" },
+        method: "blocked_group_kfold",
+      },
+    };
+    expect(reordered).toEqual(config);
+    await act(async () => {
+      queryClient.setQueryData(queryKeys.config(), reordered);
+      ref.current?.alignWithServer(reordered);
+    });
+    expect(queryClient.getQueryData(queryKeys.config())).toBe(reordered);
     await waitPastDebounce();
     expect(mockFetchSplitPreview).toHaveBeenCalledTimes(1);
   });

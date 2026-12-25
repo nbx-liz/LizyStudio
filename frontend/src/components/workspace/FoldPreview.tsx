@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { getErrorMessage } from "@/api/errors";
 import type { FoldInfo, SplitPreviewResponse } from "@/api/types";
 import { fetchSplitPreview } from "@/api/workspace";
@@ -24,6 +24,12 @@ export interface FoldPreviewProps {
   debounceMs?: number;
 }
 
+interface PreviewResult {
+  cvKey: string;
+  preview: SplitPreviewResponse | null;
+  error: string | null;
+}
+
 /**
  * Displays a visual preview of CV fold splits.
  *
@@ -38,42 +44,32 @@ export function FoldPreview({
   cvKey,
   debounceMs = DEBOUNCE_MS,
 }: FoldPreviewProps) {
-  const [preview, setPreview] = useState<SplitPreviewResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [result, setResult] = useState<PreviewResult | null>(null);
 
-  const fetchPreview = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchSplitPreview();
-      setPreview(data);
-    } catch (err) {
-      setError(getErrorMessage(err));
-      setPreview(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: cvKey triggers refetch on CV config change
   useEffect(() => {
-    if (!enabled) {
-      setPreview(null);
-      return;
-    }
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(fetchPreview, debounceMs);
+    setResult(null);
+    if (!enabled) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const preview = await fetchSplitPreview();
+        if (!cancelled) setResult({ cvKey, preview, error: null });
+      } catch (err) {
+        if (!cancelled) {
+          setResult({ cvKey, preview: null, error: getErrorMessage(err) });
+        }
+      }
+    }, debounceMs);
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      cancelled = true;
+      clearTimeout(timer);
     };
-    // cvKey is included to re-fetch when CV config changes
-  }, [enabled, debounceMs, fetchPreview, cvKey]);
+  }, [enabled, debounceMs, cvKey]);
 
   if (!enabled) return null;
 
-  if (loading) {
+  if (!result || result.cvKey !== cvKey) {
     return (
       <p
         className="text-xs text-muted-foreground animate-pulse"
@@ -84,6 +80,7 @@ export function FoldPreview({
     );
   }
 
+  const { preview, error } = result;
   if (error) {
     return (
       <p className="text-xs text-destructive" data-testid="fold-preview-error">
