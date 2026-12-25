@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The fold preview of a `time_series` or `purged_time_series` split shows the train and valid sizes that the training uses (#870). It ignored Train Size Max, Test Size Max and Purge Gap, and for `time_series` the rows left over when the data cannot be divided evenly. A purged fold with no training rows left is not listed, as lizyml skips it. The page loads the preview again after a changed split is saved, not while the save is under way.
+  - Not covered: the limits of `group_time_series`, which count groups and not rows, are still not shown. For a `time_series` split that lizyml refuses, because its gap or test size is too large for the data, the preview still shows sizes; it does not check whether the training can start.
+
 ## [0.12.0] - 2026-12-25
 
 A workspace-consistency release: while a job holds the workspace, its configuration cannot change, however the page was opened (P-0129); after a preset, Undo, Redo, Import or Apply to Fit the whole page shows the configuration that is stored (P-0131); and a started job trains on the data that its request checked (P-0133). A Tune that is paused while a round runs now stops at the next trial that ends, not after the whole round (P-0128). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2, and lizyml stays at `>=0.24.0,<0.25.0`.

@@ -69,6 +69,7 @@ from lizystudio.services.data import (
     get_preview,
     load_dataframe,
     make_data_ref,
+    split_preview_options,
 )
 from lizystudio.services.jobs import JobStore, get_job_store
 from lizystudio.services.memory_guard import fit_memory_errors
@@ -387,9 +388,7 @@ def data_split_preview(
     split_cfg = ws.config.get("split", {})
     strategy = split_cfg.get("method", "")
     n_splits = split_cfg.get("n_splits", 5)
-    gap = split_cfg.get("gap", 0)
-    max_train_size = split_cfg.get("max_train_size")
-    max_test_size = split_cfg.get("max_test_size")
+    gap, max_train_size, max_test_size = split_preview_options(split_cfg)
     n_rows = len(ws.dataframe)
     preview = compute_split_preview(
         n_rows,
