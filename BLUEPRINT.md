@@ -416,6 +416,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
 - **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめるので、確認と複写の間に Delete が入る余地は残る。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
+- **INV-LC-7**（job の削除、P-0132）: `JobStore.delete` は job ごとに、directory の再確認、`meta.json` の削除、残りの file の削除を、lifecycle lock の 1 つの区間で行う。lifecycle の操作（cancel、pause、reset、受付、commit）と store の `request_cancel` / `request_pause` は、その全体の前か後にだけ入る。`meta.json` を最初に消すので、読み手（lock を取らない）が delete のために file を失ったら、`meta.json` もない。`get` はそれを確かめて `None`（404）を返し、`meta.json` が残っていれば元の error を上げる。cascade の走査と model cache は lock の外。違反: cancel が消えかけの directory を見て 500 を返す、または CANCEL file を置いて directory が残る。対象外: 削除のあとに書く worker とその subprocess、unpause の前の検査、推論の保存（Issue #626、`tests/regression/test_reg_0856_*.py`）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`JobLifecycle.lock` → `WorkspaceState` の lock（葉。workspace の書き込みの区間、P-0129。逆の順では取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
 
@@ -2020,6 +2021,8 @@ Optimization History → Best Params → Score → Learning Curve → Plots（�
 | `true` | 指定 job と全 descendant を再帰的に削除。active children は先に cancel を要求してから削除 |
 
 レスポンスには削除された全 job_id のリストが含まれる。UI はこのリストを元にローカル状態を更新する。
+
+file の削除は可能な分だけ行う。file system が拒んで directory が残っても、応答は変わらず、server の log に `event='job.delete_incomplete'` の warning が job ごとに 1 行出る（P-0132）。
 
 ##### Running ジョブ
 

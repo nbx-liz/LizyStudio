@@ -1668,9 +1668,22 @@ HISTORY P-0131（2026-12-24 accepted）。Load Preset、Undo、Redo、Import、A
 
 ---
 
+## Phase v3-38: P-0132 — job の directory を lifecycle lock の 1 区間で消す（Issue #856）
+
+HISTORY P-0132（2026-12-24 accepted）。削除を lock の中に入れ、`meta.json` を最初に消し、file を失った読み手は「ない」と答える。
+
+| サブフェーズ | 内容 | 状態 | PR |
+|---|---|---|---|
+| v3-38a | 削除の区間、`meta.json` を先に消す、`get` と `get_log` の再確認、flag の method 2 つの lock、残った directory の warning | 🚧 実装済み・PR 待ち | #864 |
+
+**DoD:**
+- [ ] P-0132 の Acceptance Criteria 1〜10 を満たす（9 の 1500 組の競合は手元で測る）
+
+---
+
 ## 採番ガイダンス（v3-28 以降）
 
 - 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
-- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、`v3-37` = P-0131、次は `v3-38`...）の順で進める。
+- 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、`v3-37` = P-0131（PR #863）、`v3-38` = P-0132、次は `v3-39`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。
