@@ -36,9 +36,17 @@ def _install_study(
     child_dir: Path,
 ) -> None:
     staging = child_dir / ".resume-copy"
-    if not store.write_files_if_live(child_id, sink.token, staging.mkdir):
-        raise CancelledError
+
+    def discard() -> None:
+        # A worker process has its own lock and can stop between the two renames.
+        if not (child_dir / "optuna.db").exists():
+            (child_dir / "model_meta.json").unlink(missing_ok=True)
+        with suppress(FileNotFoundError):
+            shutil.rmtree(staging)
+
     try:
+        if not store.write_files_if_live(child_id, sink.token, staging.mkdir):
+            raise CancelledError
         backend.copy_study_for_resume(
             parent_dir / "optuna.db",
             _build_optuna_study_name(parent_id),
@@ -54,11 +62,11 @@ def _install_study(
         if not store.write_files_if_live(child_id, sink.token, publish):
             raise CancelledError
     finally:
-        # A worker process has its own lock and can stop between the two renames.
-        if not (child_dir / "optuna.db").exists():
-            (child_dir / "model_meta.json").unlink(missing_ok=True)
-        with suppress(FileNotFoundError):
-            shutil.rmtree(staging)
+        # Only the first SIGTERM raises KeyboardInterrupt, so two attempts suffice.
+        try:
+            discard()
+        finally:
+            discard()
 
 
 def run_resume(

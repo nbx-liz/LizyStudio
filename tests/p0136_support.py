@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -26,27 +27,51 @@ PUBLICATION_FLAG = "P0136_PUBLICATION_FLAG"
 
 
 def install_publication_hold() -> None:
+    flag = os.environ.get(PUBLICATION_FLAG)
+    if not flag:
+        return
+    flag_path = Path(flag)
+    mkdir = Path.mkdir
     replace = os.replace
+    rmtree = shutil.rmtree
+    held = False
+
+    def hold(point: str) -> None:
+        nonlocal held
+        if held or flag_path.name != point:
+            return
+        held = True
+        flag_path.touch()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+        raise AssertionError("publication hold did not receive a signal")
+
+    def held_mkdir(path: Path, *args: Any, **kwargs: Any) -> None:
+        mkdir(path, *args, **kwargs)
+        if path.name == ".resume-copy":
+            hold("staging-created")
 
     def held_replace(source: Any, dest: Any, *args: Any, **kwargs: Any) -> None:
         replace(source, dest, *args, **kwargs)
-        flag = os.environ.get(PUBLICATION_FLAG)
         if (
-            flag
-            and Path(source).parent.name == ".resume-copy"
+            Path(source).parent.name == ".resume-copy"
             and Path(dest).name == "model_meta.json"
         ):
-            Path(flag).touch()
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                time.sleep(0.02)
-            raise AssertionError("publication hold did not receive a signal")
+            hold("sidecar-published")
 
+    def held_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).name == ".resume-copy":
+            hold("staging-removal")
+        rmtree(path, *args, **kwargs)
+
+    Path.mkdir = held_mkdir
     os.replace = held_replace
+    shutil.rmtree = held_rmtree
 
 
-def enable_publication_hold(env: RelaunchEnv) -> Path:
-    flag = env.tmp_path / "sidecar-published"
+def enable_publication_hold(env: RelaunchEnv, point: str) -> Path:
+    flag = env.tmp_path / point
     env.patch.setenv(PUBLICATION_FLAG, str(flag))
     site = Path(os.environ["PYTHONPATH"]) / "sitecustomize.py"
     with site.open("a", encoding="utf-8") as file:

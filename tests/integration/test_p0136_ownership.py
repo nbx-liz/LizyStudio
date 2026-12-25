@@ -337,11 +337,14 @@ def test_revoked_child_at_publication_keeps_both_or_neither(
 
 
 @pytest.mark.parametrize("revoke", ["cancel", "reset"])
-def test_subprocess_revoked_between_publication_renames(
-    env: RelaunchEnv, revoke: str
+@pytest.mark.parametrize(
+    "point", ["staging-created", "sidecar-published", "staging-removal"]
+)
+def test_subprocess_revoked_during_study_installation(
+    env: RelaunchEnv, revoke: str, point: str
 ) -> None:
     parent = env.parent("resume", open_resume=True)
-    flag = enable_publication_hold(env)
+    flag = enable_publication_hold(env, point)
     with env.app("subprocess") as client:
         load(client, env.data)
         store = store_of(client)
@@ -353,9 +356,15 @@ def test_subprocess_revoked_between_publication_renames(
         worker = workspace.previous_job_thread()
         assert worker is not None
         try:
-            wait_for(flag.exists, "child sidecar publication")
-            assert (directory / "model_meta.json").is_file()
-            assert not (directory / "optuna.db").exists()
+            wait_for(flag.exists, f"child {point}")
+            staging = directory / ".resume-copy"
+            assert staging.is_dir()
+            assert (directory / "model_meta.json").is_file() == (
+                point != "staging-created"
+            )
+            assert (directory / "optuna.db").is_file() == (point == "staging-removal")
+            assert (staging / "optuna.db").is_file() == (point == "sidecar-published")
+            assert not (staging / "model_meta.json").exists()
             if revoke == "cancel":
                 assert client.post(f"/api/jobs/{child}/cancel").status_code == 200
             else:
@@ -367,6 +376,7 @@ def test_subprocess_revoked_between_publication_renames(
         assert (directory / "model_meta.json").exists() == (
             directory / "optuna.db"
         ).exists()
+        assert (directory / "optuna.db").is_file() == (point == "staging-removal")
         assert not (directory / ".resume-copy").exists()
         wait_parent_free(store, parent.job_id)
         wait_slot_free(store)
