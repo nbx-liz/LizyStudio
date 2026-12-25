@@ -1,4 +1,5 @@
 import { forwardRef, useImperativeHandle } from "react";
+import { useConfig } from "@/api/queries/useWorkspace";
 import type { UiSchema } from "@/api/types";
 import { fetchConfig } from "@/api/workspace";
 import {
@@ -124,6 +125,9 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
       showsData,
       clearData,
     } = useDataPanel({ onDataChanged, onTaskChanged, uiSchema });
+
+    // Refresh the preview only when the server's saved split changes.
+    const { data: storedConfig } = useConfig({ enabled: false });
 
     // P-0129: besides a job this page started, the lock of any other job.
     const { configLocked, dataLocked, replacing, configNumber } =
@@ -308,11 +312,7 @@ export const DataPanel = forwardRef<DataPanelHandle, DataPanelProps>(
                   <FoldPreview
                     key={configNumber}
                     enabled={!!target && !!task && shape !== null}
-                    cvKey={JSON.stringify({
-                      strategy: cv.strategy,
-                      folds: cv.folds,
-                      gap: cv.gap,
-                    })}
+                    cvKey={JSON.stringify(storedConfig?.split ?? null)}
                   />
                 </div>
               </AccordionContent>

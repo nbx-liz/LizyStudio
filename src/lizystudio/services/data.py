@@ -422,6 +422,33 @@ _TIME_SERIES_STRATEGIES = frozenset(
 )
 
 
+def split_preview_options(
+    split: dict[str, Any],
+) -> tuple[int, int | None, int | None]:
+    """Map persisted limit names to splitter arguments and merge legacy gap aliases."""
+    strategy = split.get("method")
+    if strategy not in _TIME_SERIES_STRATEGIES:
+        return 0, None, None
+    if strategy == "purged_time_series":
+        gap = int(split.get("purge_gap", split.get("purge_window", 0)))
+        for key in ("embargo", "embargo_pct", "gap"):
+            if key in split:
+                gap += int(split[key])
+                break
+    else:
+        gap = int(split.get("gap", 0))
+    if strategy == "group_time_series":
+        # Group limits count groups, which the row preview cannot represent.
+        return gap, None, None
+    train_limit = split.get("train_size_max")
+    test_limit = split.get("test_size_max")
+    return (
+        gap,
+        int(train_limit) if train_limit is not None else None,
+        int(test_limit) if test_limit is not None else None,
+    )
+
+
 def compute_split_preview(
     n_rows: int,
     strategy: str,
@@ -434,13 +461,17 @@ def compute_split_preview(
     """Compute approximate fold sizes for a CV strategy using arithmetic only.
 
     No sklearn or backend calls are needed.  The calculation mirrors the
-    standard scikit-learn split logic:
+    splitters' row arithmetic:
 
     * KFold-family: each fold has ``n_rows - fold_size`` train rows and
       ``fold_size`` valid rows, where ``fold_size = n_rows // n_splits``
       (larger folds get +1 row for the remainder).
-    * TimeSeriesSplit-family: fold *i* has ``(i + 1) * fold_size`` train
-      rows and ``fold_size`` valid rows, minus the ``gap``.
+    * time_series: validation windows are aligned to the end of the data.
+    * purged_time_series: validation uses equal chunks; folds with no training
+      rows after the purge are omitted.
+    * group_time_series: row-based approximation using equal chunks.
+    * Time-series previews apply gaps and row limits without checking whether
+      the splitter accepts the config.
     * blocked_group_kfold: not calculable without data — returns empty folds.
 
     Raises ``ValueError`` if ``n_splits < 2`` or ``n_rows < n_splits``.
@@ -460,6 +491,7 @@ def compute_split_preview(
         folds = _compute_time_series(
             n_rows,
             n_splits,
+            strategy=strategy,
             gap=gap,
             max_train_size=max_train_size,
             max_test_size=max_test_size,
@@ -486,22 +518,38 @@ def _compute_time_series(
     n_rows: int,
     n_splits: int,
     *,
+    strategy: str,
     gap: int = 0,
     max_train_size: int | None = None,
     max_test_size: int | None = None,
 ) -> list[FoldInfo]:
-    """TimeSeriesSplit-family: expanding window with optional gap and caps."""
-    # Mirror sklearn TimeSeriesSplit logic
-    test_size = n_rows // (n_splits + 1)
+    """Forward-chaining fold sizes with optional gap and row limits."""
+    fold_size = n_rows // (n_splits + 1)
+    test_size = fold_size
     if max_test_size is not None:
-        test_size = min(test_size, max_test_size)
+        test_size = (
+            max_test_size
+            if strategy == "time_series"
+            else min(fold_size, max_test_size)
+        )
+    if strategy != "group_time_series" and max_train_size == 0:
+        max_train_size = None
 
     folds: list[FoldInfo] = []
     for i in range(n_splits):
-        train_end = test_size * (i + 1) + test_size
-        train_size = train_end - test_size - gap
+        if strategy == "time_series":
+            train_size = max(n_rows - (n_splits - i) * test_size - gap, 0)
+        elif strategy == "purged_time_series":
+            train_size = (i + 1) * fold_size - gap
+            if train_size <= 0:
+                continue
+        else:
+            train_size = (i + 1) * test_size - gap
         if max_train_size is not None:
             train_size = min(train_size, max_train_size)
-        train_size = max(train_size, 0)
-        folds.append(FoldInfo(fold=i, train_size=train_size, valid_size=test_size))
+        if strategy == "group_time_series":
+            train_size = max(train_size, 0)
+        folds.append(
+            FoldInfo(fold=len(folds), train_size=train_size, valid_size=test_size)
+        )
     return folds

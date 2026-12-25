@@ -71,6 +71,25 @@ describe("FoldPreview", () => {
     });
   });
 
+  it("counts the listed folds when purging removes a fold", async () => {
+    mockFetchSplitPreview.mockResolvedValue({
+      strategy: "purged_time_series",
+      n_splits: 4,
+      folds: [
+        { fold: 0, train_size: 15, valid_size: 20 },
+        { fold: 1, train_size: 35, valid_size: 20 },
+        { fold: 2, train_size: 55, valid_size: 20 },
+      ],
+    });
+    render(<FoldPreview enabled={true} cvKey="purged" debounceMs={0} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("fold-summary")).toHaveTextContent(
+        "Total: 3 folds (purged_time_series)",
+      );
+    });
+  });
+
   it("shows error message on fetch failure", async () => {
     mockFetchSplitPreview.mockRejectedValue(new Error("No config"));
     render(<FoldPreview enabled={true} cvKey="error" debounceMs={0} />);

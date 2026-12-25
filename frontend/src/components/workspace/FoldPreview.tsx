@@ -111,7 +111,7 @@ export function FoldPreview({
     <div className="space-y-2" data-testid="fold-preview">
       {/* Summary badge */}
       <Badge variant="secondary" className="text-xs" data-testid="fold-summary">
-        Total: {preview.n_splits} folds ({preview.strategy})
+        Total: {preview.folds.length} folds ({preview.strategy})
       </Badge>
 
       {/* Visual flow diagram */}
