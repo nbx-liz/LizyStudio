@@ -44,7 +44,7 @@ export function useDataLoad({
   // This is the path of the data on the page, the one a config may save.
   const [loadedPath, setLoadedPathState] = useState("");
   const loadedPathRef = useRef("");
-  /** The last path the page itself put into the field. */
+  /** The last path the page put into the field or successfully loaded. */
   const fieldPathRef = useRef("");
   /** P-0131: whether the text of the field was kept over a replaced config. */
   const keptRef = useRef(false);
@@ -54,6 +54,7 @@ export function useDataLoad({
     setDataPath(path);
   };
   const editPath = (path: string) => {
+    fieldPathRef.current = "";
     keptRef.current = false;
     setDataPath(path);
   };
@@ -105,6 +106,7 @@ export function useDataLoad({
     // An unlock during the load put the path before it into the field.
     const before = loadedPathRef.current;
     setDataPath((text) => (text === before ? path : text));
+    fieldPathRef.current = path;
     setLoadedPath(path);
     loadsRef.current.done += 1;
   };
@@ -256,7 +258,7 @@ export function useDataLoad({
       const res = await uploadData(file);
       accept(res.data_ref, res.data_ref.path);
       setShape(res.data_ref.shape);
-      editPath(res.data_ref.path);
+      putPath(res.data_ref.path);
       const prev = await fetchPreview(5);
       setPreview(prev);
       const cols = await fetchColumns();
@@ -305,8 +307,8 @@ export function useDataLoad({
     acceptedRef.current = null;
     shownRef.current = null;
     failedPathRef.current = null;
-    const known = [fieldPathRef.current, loadedPathRef.current];
-    setDataPath((text) => (known.includes(text) ? "" : text));
+    const known = fieldPathRef.current;
+    setDataPath((text) => (text === known ? "" : text));
     setLoadedPath("");
     setShape(null);
     setPreview(null);

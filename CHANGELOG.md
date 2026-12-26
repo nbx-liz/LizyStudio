@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a Fit or Tune is refused at its start, the Workspace page shows the reason (P-0135, #876). It said only "Config validation failed", for example for a Fit over the memory budget or a search space with an inverted range.
 - The fold preview of a `time_series` or `purged_time_series` split shows the train and valid sizes that the training uses (#870). It ignored Train Size Max, Test Size Max and Purge Gap, and for `time_series` the rows left over when the data cannot be divided evenly. A purged fold with no training rows left is not listed, as lizyml skips it. The page loads the preview again after a changed split is saved, not while the save is under way.
   - Not covered: the limits of `group_time_series`, which count groups and not rows, are still not shown. For a `time_series` split that lizyml refuses, because its gap or test size is too large for the data, the preview still shows sizes; it does not check whether the training can start.
+- After an upload that could not be read completely and a reset from another client, the Path field of the Workspace no longer keeps the path of the uploaded file, which the server has deleted (#854). A path that you typed in the meantime stays.
 
 ## [0.12.0] - 2026-12-25
 
