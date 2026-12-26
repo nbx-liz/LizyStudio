@@ -195,6 +195,7 @@ def _claim_retune_slot(parent_job_id: str, job_store: JobStore) -> str:
     """
     placeholder = f"pending_{parent_job_id}"
     if not job_store.acquire_parent_lock(parent_job_id, placeholder):
+        job_store.check_available(parent_job_id)
         raise ParentLockedError(
             parent_job_id, job_store.get_locked_child(parent_job_id)
         )
@@ -268,6 +269,7 @@ def retune_job(
     ``cancelled``).
     """
     parent = _get_job_or_404(job_id, job_store)
+    job_store.check_available(job_id)
     if parent.status != "completed":
         raise JobNotCompletedError(job_id)
     _require_tune_job_with_checkpoint(parent, job_store, ws.backend)
@@ -343,6 +345,7 @@ def resume_job(
     as for ``POST /jobs/{job_id}/retune``.
     """
     parent = _get_job_or_404(job_id, job_store)
+    job_store.check_available(job_id)
     if parent.status != "failed":
         raise StudioError(
             "JOB_NOT_FAILED",

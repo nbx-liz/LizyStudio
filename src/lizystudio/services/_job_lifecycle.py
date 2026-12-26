@@ -19,8 +19,9 @@ lock is a leaf too: a workspace write is committed under ``lock``
 (``slot_gate``, P-0129), and nothing takes ``lock`` while holding it.
 
 This module holds the admission / commit half; the API-facing operations
-(cancel, pause, reset, force-release, recover, delete) are in
-:mod:`lizystudio.services._job_lifecycle_ops`.
+(cancel, pause, reset, force-release, recover) are in
+:mod:`lizystudio.services._job_lifecycle_ops`. HTTP Delete admission and waiting
+are in :mod:`lizystudio.services._job_deletion`.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+from lizystudio.api.errors import JobBeingDeletedError, JobNotFoundError
 from lizystudio.services._job_active_slot import ActiveJobSlot
 from lizystudio.services._job_control_flags import JobControlFlags
 from lizystudio.services._job_lifecycle_ops import LifecycleOps
@@ -53,6 +55,7 @@ from lizystudio.services._job_lifecycle_types import (
 )
 from lizystudio.services._job_metadata import Job, JobMetadataStore
 from lizystudio.services._job_outcome_file import remove_outcome
+from lizystudio.services._job_writers import JobWriters, ancestors
 
 _logger = logging.getLogger(__name__)
 
@@ -75,6 +78,8 @@ class JobLifecycle(LifecycleOps):
         self._flags = flags
         self.lock = threading.Lock()
         self._tokens: dict[str, RunToken] = {}
+        self._passed_gate: set[RunToken] = set()
+        self.writers = JobWriters()
         self._last_run_gen = 0
         self._reset_gen = 0
         self._started = False
@@ -143,7 +148,33 @@ class JobLifecycle(LifecycleOps):
     def create_child(self, **create: Any) -> tuple[Job, int]:
         """Create a retune / resume child (no slot) and the request's generation."""
         with self.lock:
+            parent = create.get("parent_job_id")
+            if parent is not None:
+                self._check_available_locked(parent)
             return self._meta.create(**create), self._reset_gen
+
+    def _check_available_locked(self, job_id: str) -> None:
+        if not self._meta.path_for(job_id, "meta").is_file():
+            raise JobNotFoundError(job_id)
+        if self.writers.marks[job_id]:
+            raise JobBeingDeletedError(job_id)
+
+    def check_available(self, job_id: str) -> None:
+        with self.lock:
+            self._check_available_locked(job_id)
+
+    @contextmanager
+    def request_writer(self, job_id: str) -> Iterator[None]:
+        with self.lock:
+            self._check_available_locked(job_id)
+            self.writers.requests[job_id] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.writers.requests[job_id] -= 1
+                if not self.writers.requests[job_id]:
+                    del self.writers.requests[job_id]
 
     # --- admission and the start gate -----------------------------------
 
@@ -182,9 +213,15 @@ class JobLifecycle(LifecycleOps):
     ) -> AdmissionReason | None:
         """The admission preconditions, in their order (a test seam: it runs
         under the lock, so holding it here holds every lifecycle operation)."""
+        if job is None:
+            return "missing"
+        if self.writers.marks[job_id]:
+            return "deleting"
+        if any(self.writers.marks[parent] for parent in ancestors(self._meta, job_id)):
+            return "ancestor_deleting"
         if not self._same_reset_gen_locked(reset_gen):
             return "reset_gen"
-        if job is None or job.status != expect:
+        if job.status != expect:
             return "status"
         if self._flags.is_cancel_requested(job_id):
             return "cancel"
@@ -217,17 +254,38 @@ class JobLifecycle(LifecycleOps):
             return None
         if job.job_id in self._tokens:
             return None
-        if reason in ("reset_gen", "cancel"):
+        if reason in ("reset_gen", "cancel", "deleting", "ancestor_deleting"):
             return self._settle_locked(job, "cancelled", None)
         return self._settle_locked(
             job, "failed", "Another job is already running", code="JOB_CONFLICT"
         )
 
     def start(self, token: RunToken) -> bool:
-        """The start gate: True while *token* is live (checked right before
-        the worker thread starts)."""
+        """Register the writer atomically with passing the start gate."""
         with self.lock:
-            return self._is_live_locked(token)
+            if not self._is_live_locked(token):
+                return False
+            if not self._meta.path_for(token.job_id, "meta").is_file():
+                return False
+            parents = ancestors(self._meta, token.job_id)
+            if self.writers.marks[token.job_id] or any(
+                self.writers.marks[parent] for parent in parents
+            ):
+                self._flags.mark_cancel_in_memory(token.job_id)
+                return False
+            self.writers.start(token, parents)
+            self._passed_gate.add(token)
+            return True
+
+    def finish_writer(self, token: RunToken) -> None:
+        with self.lock:
+            self.writers.finish(token)
+
+    def keep_child_writer(
+        self, token: RunToken, poll: Callable[[], int | None]
+    ) -> None:
+        with self.lock:
+            self.writers.keep_process(token, poll)
 
     def is_live(self, token: RunToken) -> bool:
         """True while *token* is the job's live run token."""
@@ -246,7 +304,10 @@ class JobLifecycle(LifecycleOps):
         """Remove *job_id*'s token (caller holds ``lock``), through the emit
         gate so no fenced frame of that run is in flight."""
         with self._emit_gate:
-            return self._tokens.pop(job_id, None)
+            token = self._tokens.pop(job_id, None)
+            if token is not None:
+                self._passed_gate.discard(token)
+            return token
 
     # --- commit and abort ----------------------------------------------
 
@@ -335,13 +396,15 @@ class JobLifecycle(LifecycleOps):
         *,
         error: str | None,
         completed_at: str | None,
+        metadata_only: bool = False,
     ) -> None:
         """Write a status under :data:`LEGAL_TRANSITIONS` (INV-3).
 
         If the write raises after it landed (the parent-directory ``fsync``),
         the re-read decides: a stored *status* counts as published.
         """
-        current = self._meta.load_job(job_id).status
+        load = self._meta.load_meta_job if metadata_only else self._meta.load_job
+        current = load(job_id).status
         if (current, status) not in LEGAL_TRANSITIONS:
             msg = (
                 f"INV-3 violation: illegal transition {current!r} -> {status!r} "
@@ -349,11 +412,23 @@ class JobLifecycle(LifecycleOps):
             )
             raise IllegalTransitionError(msg)
         try:
-            self._meta.write_status_locked(
-                job_id, status, error=error, completed_at=completed_at
-            )
+            if metadata_only:
+                self._meta.write_status_locked(
+                    job_id,
+                    status,
+                    error=error,
+                    completed_at=completed_at,
+                    metadata_only=True,
+                )
+            else:
+                self._meta.write_status_locked(
+                    job_id, status, error=error, completed_at=completed_at
+                )
         except Exception:
-            if self._stored_status(job_id) != status:
+            stored = (
+                load(job_id).status if metadata_only else self._stored_status(job_id)
+            )
+            if stored != status:
                 raise
             _logger.exception(
                 "event='lifecycle.write_error_after_publish' job=%s status=%s",

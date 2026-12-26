@@ -208,7 +208,13 @@ def test_delete_release_refuses_a_root_with_a_live_run(tmp_path: Path) -> None:
     deletes has a live run, and changes nothing (slot, flags, token)."""
     store = JobStore(tmp_path / "jobs")
     job, token = _admitted(store)
-    assert store.release_for_delete([job.job_id]) is False
+    from lizystudio.api.errors import JobRunningError
+    from lizystudio.services._job_deletion import admit_delete
+
+    marked: list[str] = []
+    with pytest.raises(JobRunningError):
+        admit_delete(store._lc, job.job_id, cascade=False, marked=marked, effects=[])
+    assert marked == []
     assert store.active_job_id == job.job_id
     assert store.is_cancel_requested(job.job_id) is False
     assert store.is_live(token) is True

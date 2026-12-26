@@ -120,19 +120,8 @@ class JobLineage:
         """Return True when any direct child is pending, running, or
         paused (H-0062, P-0099 v3-20c).
 
-        Only walks direct children, not the whole descendant tree. This
-        matches the Phase B MVP invariant that nested Re-tune is
-        rejected server-side (``_require_tune_job_with_checkpoint``
-        blocks grandchild creation), so no grandchildren can exist and
-        a direct-child scan is complete. If the nested-retune
-        restriction is ever relaxed, this helper must be rewritten as a
-        full subtree walk, otherwise cascade-delete guards will miss
-        running grandchildren and silently destroy their work.
-
-        v3-20c: ``paused`` also counts as active — a paused tune holds
-        the workspace's training slot AND owns the Optuna sqlite that
-        feeds the resume worker, so a non-cascade delete of the parent
-        would silently destroy resume state otherwise.
+        HTTP deletion admission examines the entire descendant graph and
+        recorded writer ancestry in one lifecycle lock section (P-0137).
         """
         for cid in self.get_child_job_ids(parent_job_id):
             child = self._metadata.get(cid)

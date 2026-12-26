@@ -2,9 +2,11 @@
 
 import pytest
 
-from lizystudio.services import training
+from lizystudio.api.errors import JobNotFoundError
+from lizystudio.services import inference, training
 from lizystudio.services.inference import InferenceStore
 from lizystudio.services.jobs import JobStore
+from tests.p0137_support import ObservedDelete
 from tests.regression.p0119_harness import (
     Call,
     Gate,
@@ -55,24 +57,30 @@ def test_inference_writer_after_parent_delete(
 
     gate = Gate()
     attempts = []
-    # Before create on P-0130 and before the equivalent write on the base.
-    seam = "create" if hasattr(InferenceStore, "create") else "save"
-    write = getattr(InferenceStore, seam)
+    seam = "_compute_inference_metrics"
+    compute = getattr(inference, seam)
 
-    def delayed_write(self, *args, **kwargs):
+    def delayed_write(*args, **kwargs):
+        result = compute(*args, **kwargs)
         gate.hold()
         attempts.append(seam)
-        return write(self, *args, **kwargs)
+        return result
 
-    monkeypatch.setattr(InferenceStore, seam, delayed_write)
     drawn = candidate_ids(monkeypatch, "inf", FIRST, SECOND)
 
     def delete():
         assert store.delete(job.job_id) == [job.job_id]
         assert not store.job_dir(job.job_id).exists()
 
-    new = run_while_held(gate, lambda: predict(store, job, tmp_path, 3), delete)
+    with monkeypatch.context() as patch:
+        patch.setattr(inference, seam, delayed_write)
+        with pytest.raises(JobNotFoundError):
+            run_while_held(gate, lambda: predict(store, job, tmp_path, 3), delete)
     assert attempts == [seam]
+    assert not store.job_dir(job.job_id).exists()
+    assert drawn == []
+    surviving = store.create(**job_args())
+    new = predict(store, surviving, tmp_path, 3)
     assert new.inf_id == f"inf_{SECOND}"
     assert drawn == [FIRST, SECOND]
     assert_saved(tmp_jobs_dir, new)
@@ -157,30 +165,39 @@ class TestLateWritersHttp:
         request = Call(
             lambda: env.post(f"/api/jobs/{parent_id}/retune", json={"n_trials": 1})
         )
+        observation = None
         try:
             gate.wait_reached()
             if active_writer:
                 assert store.active_job_id == child_id
-                response = env.client.delete(f"/api/jobs/{parent_id}?cascade=true")
-                assert response.status_code == 200, response.text
-                assert set(response.json()["removed_job_ids"]) == {parent_id, child_id}
-                assert not store.job_dir(parent_id).exists()
-                assert store.active_job_id == child_id
+                observation = ObservedDelete(monkeypatch, store, [parent_id, child_id])
+                delete = observation.begin(
+                    env.client, f"/api/jobs/{parent_id}?cascade=true"
+                )
+                observation.assert_waiting()
             else:
                 assert env.status(child_id) == "pending"
                 response = env.client.delete(f"/api/jobs/{child_id}")
                 assert response.status_code == 200, response.text
                 assert store.active_job_id is None
 
-            _assert_deleted(store, child_id)
+                _assert_deleted(store, child_id)
             drawn = candidate_ids(monkeypatch, "job", FIRST, SECOND, THIRD)
             new = store.create(**job_args())
             victim = store.job_dir(new.job_id)
             before = files_under(victim)
         finally:
             gate.release.set()
+            if observation is not None:
+                observation.wait.release.set()
         response = request.result()
         join_worker(env.client)
+        if observation is not None:
+            deleted = delete.result()
+            assert deleted.status_code == 200, deleted.text
+            assert set(deleted.json()["removed_job_ids"]) == {parent_id, child_id}
+            assert not store.job_dir(parent_id).exists()
+            _assert_deleted(store, child_id)
         assert attempted and attempted[0] == child_id
         assert new.job_id == f"job_{SECOND}"
         assert drawn == [FIRST, SECOND]
@@ -189,11 +206,15 @@ class TestLateWritersHttp:
         assert env.status(new.job_id) == "pending"
         assert store.active_job_id is None
 
+        if active_writer:
+            retried = candidate_ids(monkeypatch, "job", FIRST, THIRD)
         follow_up = env.post("/api/workspace/fit")
         assert follow_up.status_code == 200, follow_up.text
         follow_up_id = follow_up.json()["job_id"]
         join_worker(env.client)
         assert follow_up_id == f"job_{THIRD}"
+        if active_writer:
+            assert retried == [FIRST, THIRD]
         assert env.status(follow_up_id) == "completed"
         assert store.active_job_id is None
 

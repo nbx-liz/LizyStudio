@@ -1,7 +1,7 @@
 """The API-facing operations of the job lifecycle primitive (P-0119).
 
 A mixin of :class:`lizystudio.services._job_lifecycle.JobLifecycle`: cancel,
-pause, reset, force-release, startup recovery, the delete release and the
+pause, reset, force-release, startup recovery and the
 settle of a reservation whose launch failed. Every method takes the
 lifecycle lock for its whole read-check-write and returns the effects it
 owes; nothing here broadcasts or counts a metric.
@@ -41,7 +41,7 @@ _EXTRA_PAUSED = (
 
 
 class LifecycleOps:
-    """Cancel / pause / reset / force-release / recover / delete (P-0119)."""
+    """Cancel / pause / reset / force-release / recover (P-0119)."""
 
     _meta: JobMetadataStore
     _slot: ActiveJobSlot
@@ -215,32 +215,6 @@ class LifecycleOps:
             self._slot.release(token.job_id)
             self._flags.clear_pause(token.job_id)
             _logger.error("event='lifecycle.run_abandoned' job=%s", token.job_id)
-            return True
-
-    # --- delete (Q5) -----------------------------------------------------
-
-    def release_for_delete(self, job_ids: list[str]) -> bool:
-        """Before ``rmtree``: flag live runs to stop; for token-less jobs,
-        release the slot they hold and clear their flags (no status write —
-        the rows are about to be removed).
-
-        Refuses (returns False, changing nothing) when the first id — the job
-        the request deletes — has a live run: the route's ``running`` check
-        read the row outside the lock, and a run admitted since then must not
-        lose its directory.
-        """
-        with self.lock:
-            if job_ids and job_ids[0] in self._tokens:
-                return False
-            for job_id in job_ids:
-                if job_id in self._tokens:
-                    # The directory is about to be removed: the flag only has
-                    # to reach the run (in-memory; its poll loop reads it).
-                    self._flags.mark_cancel_in_memory(job_id)
-                    continue
-                self._slot.release(job_id)
-                self._flags.clear_cancel(job_id)
-                self._flags.clear_pause(job_id)
             return True
 
     # --- startup recovery (Q6) -------------------------------------------

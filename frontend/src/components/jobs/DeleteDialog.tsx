@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { getErrorCode, getErrorMessage } from "@/api/errors";
 import { deleteJob } from "@/api/jobs";
+import { useJobsInvalidator } from "@/api/queries/useJobsInvalidator";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -36,6 +38,7 @@ export function DeleteDialog({
 }: DeleteDialogProps) {
   const [deleting, setDeleting] = useState(false);
   const [cascade, setCascade] = useState(false);
+  const invalidateJobs = useJobsInvalidator();
 
   // Reset the cascade choice whenever the dialog closes so reopening
   // on a different job does not carry the previous selection.
@@ -63,8 +66,10 @@ export function DeleteDialog({
       }
       handleOpenChange(false);
       onDeleted();
-    } catch {
-      toast.error("Failed to delete job");
+    } catch (err) {
+      const message = getErrorCode(err) !== null ? getErrorMessage(err) : "";
+      toast.error(message || "Failed to delete job");
+      invalidateJobs();
     } finally {
       setDeleting(false);
     }

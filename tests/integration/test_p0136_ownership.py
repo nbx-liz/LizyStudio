@@ -22,6 +22,7 @@ from tests.p0125_support import RelaunchEnv, files_of, finish, load, store_of
 from tests.p0126_support import wait_for
 from tests.p0133_support import held_call
 from tests.p0136_support import PUBLICATION_FLAG, enable_publication_hold
+from tests.p0137_support import ObservedDelete
 from tests.regression.p0119_harness import (
     Call,
     Gate,
@@ -85,14 +86,14 @@ def test_parent_delete_between_admission_and_capture(env: RelaunchEnv) -> None:
         load(client, env.data)
         store = store_of(client)
         env.patch.setattr(store, "delete", deleting.wrap(store.delete))
-        actor = Call(lambda: client.delete(f"/api/jobs/{parent.job_id}"))
+        actor = Call(lambda: store.delete(parent.job_id))
         try:
             deleting.wait_reached()
             started = resume(client, parent)
             assert started.status_code == 200, started.text
             with held_worker(capture):
                 deleting.release.set()
-                assert actor.result(10).status_code == 200
+                assert actor.result(10) == [parent.job_id]
             done = finish(client, started)
             assert done["status"] == "failed"
             assert "The original job was deleted" in done["error"]
@@ -205,18 +206,24 @@ def test_cascade_delete_after_install_does_not_recreate_study(env: RelaunchEnv) 
         assert started.status_code == 200, started.text
         child = started.json()["job_id"]
         directory = store.job_dir(child)
+        observation = ObservedDelete(env.patch, store, [parent.job_id, child])
         try:
             with held_worker(gate):
                 assert (directory / "optuna.db").is_file()
-                deleted = client.delete(f"/api/jobs/{parent.job_id}?cascade=true")
-                assert deleted.status_code == 200, deleted.text
-                assert set(deleted.json()["removed_job_ids"]) == {parent.job_id, child}
-                assert not store.job_dir(parent.job_id).exists()
-                assert not directory.exists()
+                actor = observation.begin(
+                    client, f"/api/jobs/{parent.job_id}?cascade=true"
+                )
+                observation.assert_waiting()
+            observation.wait.release.set()
+            deleted = actor.result()
+            assert deleted.status_code == 200, deleted.text
+            assert set(deleted.json()["removed_job_ids"]) == {parent.job_id, child}
+            assert not store.job_dir(parent.job_id).exists()
+            assert not directory.exists()
         finally:
+            observation.wait.release.set()
             join_worker(client)
-        if directory.exists():
-            assert {path.name for path in directory.iterdir()} <= {"execution.log"}
+        assert not directory.exists()
         assert store.get(child) is None
 
 
@@ -244,6 +251,7 @@ def test_revoked_child_during_copy_publishes_nothing(
             workspace, _, _ = app_parts(client)
             worker = workspace.previous_job_thread()
             assert worker is not None
+            observation = None
             try:
                 with held_worker(gate):
                     assert (directory / ".resume-copy" / "optuna.db").is_file()
@@ -258,19 +266,23 @@ def test_revoked_child_during_copy_publishes_nothing(
                                 client.post("/api/workspace/reset").status_code == 200
                             )
                         if revoke == "reset_delete":
-                            assert (
-                                client.delete(f"/api/jobs/{child}").status_code == 200
-                            )
-                            assert not directory.exists()
+                            observation = ObservedDelete(patch, store, [child])
+                            actor = observation.begin(client, f"/api/jobs/{child}")
+                            observation.assert_waiting()
+                if observation is not None:
+                    observation.wait.release.set()
+                    assert actor.result().status_code == 200
+                    assert not directory.exists()
             finally:
+                if observation is not None:
+                    observation.wait.release.set()
                 # Reset clears the workspace's reference to this worker.
                 worker.join(60)
                 assert not worker.is_alive()
         for name in ("optuna.db", "model_meta.json", ".resume-copy"):
             assert not (directory / name).exists(), name
         if revoke == "reset_delete":
-            if directory.exists():
-                assert {path.name for path in directory.iterdir()} <= {"execution.log"}
+            assert not directory.exists()
             assert store.get(child) is None
         else:
             assert client.get(f"/api/jobs/{child}").json()["status"] == "cancelled"

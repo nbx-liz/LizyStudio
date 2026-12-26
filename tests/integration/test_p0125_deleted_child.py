@@ -17,10 +17,12 @@ import pytest
 from lizystudio.api import workspace as workspace_api
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
 from lizystudio.services import training_resume, training_retune
+from lizystudio.services._job_deletion import admit_delete
 from lizystudio.services._job_sinks import ChildOutcomeSink
 from lizystudio.services.jobs import Job, JobStore
 from tests.lifecycle_seed import admit_running, admitted_sink
 from tests.p0125_support import RelaunchEnv, body_of, files_of, finish, load, store_of
+from tests.p0137_support import ObservedDelete
 
 pytestmark = pytest.mark.integration
 
@@ -89,9 +91,15 @@ def test_a_deleted_child_gets_no_checkpoint_and_the_parent_relaunches(
         child = client.post(url, json=body_of(route)).json()["job_id"]
         assert reached.wait(_WAIT)
         assert client.post("/api/workspace/reset").status_code == 200
-        assert client.delete(f"/api/jobs/{child}").status_code == 200
+        observation = ObservedDelete(env.patch, store, [child])
+        try:
+            delete = observation.begin(client, f"/api/jobs/{child}")
+            observation.assert_waiting()
+        finally:
+            release.set()
+            observation.wait.release.set()
+        assert delete.result().status_code == 200
         assert not store.job_dir(child).exists()
-        release.set()
         assert ended.wait(_WAIT)
 
         assert not _CHECKPOINT & _left(store.job_dir(child))
@@ -140,9 +148,16 @@ def test_a_child_marked_for_a_cascade_delete_copies_nothing(env: RelaunchEnv) ->
     store = JobStore(env.jobs_dir)
     child = _new_child(store, parent)
     sink = admitted_sink(store, child)
-    assert store.release_for_delete([parent.job_id, child.job_id])
-
-    done = _run(env, store, parent, child, sink)
+    token = sink.token
+    assert token is not None and store.start(token)
+    marked: list[str] = []
+    try:
+        admit_delete(store._lc, parent.job_id, cascade=True, marked=marked, effects=[])
+        done = _run(env, store, parent, child, sink)
+    finally:
+        store.finish_writer(token)
+        with store.lifecycle_lock:
+            store._lc.writers.unmark(marked)
 
     assert done.status == "cancelled"
     assert not _CHECKPOINT & _left(store.job_dir(child.job_id))
