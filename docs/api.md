@@ -269,7 +269,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `INFERENCE_NOT_FOUND` | Inference does not exist, or it lacks what the request asks for, such as metrics of data without ground truth | 404 |
 | `PLOT_NOT_AVAILABLE` | The job or the inference has no plot of this type | 404 |
 | `JOB_STOPPING` | `DELETE`: a training or a request that writes to one of the jobs did not end within 12 seconds. Nothing was deleted, and descendants that were asked to stop stay stopped. Delete again in a moment (P-0137) | 409 |
-| `JOB_BEING_DELETED` | `/retune`, `/resume`, `/unpause`, or an inference that is about to be saved, on a job that is being deleted (P-0137) | 409 |
+| `JOB_BEING_DELETED` | `/retune`, `/resume`, `/unpause`, or an inference that is about to be saved, on a job that is being deleted and whose record is still there. Once the record is removed, the answer is `JOB_NOT_FOUND` (P-0137) | 409 |
 | `CANCEL_NOT_PERSISTED` | The cancel request could not be written, so it was not accepted. `DELETE` with `cascade=true` answers it too, when it cannot stop a running descendant; nothing was deleted (P-0119, P-0137) | 500 |
 | `PAUSE_NOT_PERSISTED` | The pause request could not be written, so it was not accepted (P-0119) | 500 |
 | `JOB_CONFLICT` | Another job already holds the active slot; or, on `/fit` and `/tune`, the config, the Tune settings or the data changed while the job was starting (P-0129) | 409 |
@@ -277,7 +277,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |
 | `PARENT_LOCKED` | A re-tune / resume child is already running for this parent (H-0062) | 409 |
 | `PARENT_HAS_ACTIVE_CHILDREN` | `DELETE` without `cascade=true` on a job with an active descendant (H-0062, P-0137) | 409 |
-| `PICKLE_PREFLIGHT_FAILED` | Not an HTTP answer. The worker checks that it can write the job's checkpoint before the trials; when it cannot, the launch has already answered `200`, and the job ends `failed` with the reason in its `error` (H-0062) | — |
+| `PICKLE_PREFLIGHT_FAILED` | Not an HTTP answer: the launch answers `200` with the job's id. The job's worker checks before the trials that it can write the checkpoint. When it cannot, the job ends `failed` with the reason in its `error` (H-0062) | — |
 | `PICKLE_INCOMPATIBLE` | Re-tune rejected because the pickle schema or the library's major.minor version differs (H-0062); unpause rejected before the relaunch because the stored study cannot be continued, e.g. one lizyml 0.15 wrote (`details.kind` `study_not_resumable`, P-0116 D4). `/resume` reads no pickle: before a child exists it is rejected when `model_meta.json` cannot be read (`corrupt_meta`), names another lizyml major.minor or no readable one (`lizyml_version_mismatch`), or the study cannot be continued (`study_not_resumable`), which includes a study without a recorded round and one whose last round ended with every trial failed (P-0136) | 400 |
 | `CHECKPOINT_MISSING` | Re-tune: the job has no `model.pkl`. Resume: the job keeps no study of its own, as a Re-tune child does not, or it finished no trial (P-0136) | 400 |
 | `REFIT_REQUIRED` | The stored model was written by an older backend version and lacks what the operation needs; fit again (P-0116 D4). `details.kind` is `shap_per_fold_state_missing` (SHAP importance and plots) or `export_param_names` (export-code of a Tuned job; `details.names` lists the names) | 400 |

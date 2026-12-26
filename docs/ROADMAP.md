@@ -338,7 +338,7 @@ open の Issue は [GitHub](https://github.com/nbx-liz/LizyStudio/issues) が正
 
 ## 7. 推奨 Next Action
 
-次に着手するものは §5 の順番に従う。以前ここにあった候補のうち、残っているのは #488（Vite 8）と、#618（CI の検査の抜け。Nightly の mutation test の見直しを含む）で、どちらも §5 にある。
+次に着手するものは §5 の順番に従う。以前ここにあった候補のうち、残っているものも §5 にある。
 
 ### 長期の候補（計画に入れていない）
 

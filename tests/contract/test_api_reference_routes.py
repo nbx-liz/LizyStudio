@@ -22,6 +22,8 @@ Route = tuple[str, str]
 _API_MD = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 # The operations of an OpenAPI path item.
 _METHODS = {"GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"}
+_ENDPOINTS = "| Method | Path | Description |"
+_WEBSOCKETS = "| Path | Direction | Description |"
 
 
 def _shape(path: str) -> str:
@@ -39,26 +41,28 @@ def _served() -> set[Route]:
 
 
 def _documented(markdown: str) -> list[Route]:
-    """The rows of the ``Method | Path`` tables in the Endpoints section.
+    """The rows of the endpoint tables in the Endpoints section.
 
-    A line of such a table that names no method or no path is an error, not a
-    line to skip.
+    Only one way to write such a table is read, one that Markdown renders as a
+    table. Anything else in the section that could look like a row is an error,
+    not a row to count or to skip.
     """
     section = markdown.split("\n## Endpoints\n", 1)[1].split("\n## ", 1)[0]
+    # Fenced, HTML or indented text.
+    hidden = re.search(r"^[ \t]*(```|~~~|<)|<!--|^[ \t]+\S.*\|", section, re.MULTILINE)
+    assert not hidden, f"unreadable in Endpoints: {hidden and hidden[0]!r}"
     rows: list[Route] = []
-    in_fence = in_table = False
-    for line in section.splitlines():
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if in_fence or not line.strip():
-            in_table = False
-        elif cells[:2] == ["Method", "Path"]:
-            in_table = True
-        elif in_table and not re.fullmatch(r":?-+:?", cells[0]):
-            path = re.fullmatch(r"`(/[^`\s]*)`", cells[1]) if cells[1:] else None
-            assert cells[0] in _METHODS and path, f"unreadable endpoint row: {line}"
-            rows.append((cells[0], _shape(path[1])))
+    for block in re.split(r"\n[ \t]*\n", section.strip()):
+        if "|" not in block:
+            continue
+        lines = block.splitlines()
+        assert lines[0] in (_ENDPOINTS, _WEBSOCKETS) and re.fullmatch(
+            r"\|(-+\|){3}", "".join(lines[1:2])
+        ), f"unreadable in Endpoints: {block!r}"
+        for line in lines[2:] if lines[0] == _ENDPOINTS else []:
+            row = re.fullmatch(r"\| ([A-Z]+) \| `(/[^`\s]*)` \| \S.* \|", line)
+            assert row and row[1] in _METHODS, f"unreadable in Endpoints: {line!r}"
+            rows.append((row[1], _shape(row[2])))
     return rows
 
 
@@ -89,8 +93,10 @@ def test_every_route_has_a_row_and_every_row_a_route() -> None:
     assert _differences(served, _API_MD.read_text(encoding="utf-8")) == _NONE
 
 
-_TABLE = "# API\n\n## Endpoints\n\n| Method | Path | Text |\n|---|---|---|\n"
+_HEAD = f"{_ENDPOINTS}\n|---|---|---|\n"
+_TABLE = f"# API\n\n## Endpoints\n\n{_HEAD}"
 _ROW = "| GET | `/a` | text |\n"
+_ROW_B = "| GET | `/b` | text |\n"
 
 
 @pytest.mark.parametrize(
@@ -117,22 +123,8 @@ _ROW = "| GET | `/a` | text |\n"
             id="both-slash-forms-served",
         ),
         pytest.param(
-            {("GET", "/a")},
-            _TABLE + _ROW + "|  GET  |`/b`  | text |\n",
-            {"rows without a route": [("GET", "/b")]},
-            id="padded-row",
-        ),
-        pytest.param(
-            {("GET", "/a")},
-            _TABLE + _ROW + "GET | `/b` | text\n",
-            {"rows without a route": [("GET", "/b")]},
-            id="row-without-outer-pipes",
-        ),
-        pytest.param(
             {("GET", "/a"), ("GET", "/b")},
-            _TABLE
-            + _ROW
-            + "\n## Notes\n\n| Method | Path |\n|---|---|\n| GET | `/b` |\n",
+            f"{_TABLE}{_ROW}\n## Notes\n\n{_HEAD}{_ROW_B}",
             {"routes without a row": [("GET", "/b")]},
             id="row-outside-the-section",
         ),
@@ -150,7 +142,25 @@ def test_differences_are_reported(
     assert _differences(served, markdown) == _NONE | expected
 
 
-@pytest.mark.parametrize("row", ["| get | `/b` | text |\n", "| GET | /b | text |\n"])
-def test_an_unreadable_row_is_refused(row: str) -> None:
-    with pytest.raises(AssertionError, match="unreadable endpoint row"):
-        _differences({("GET", "/a")}, _TABLE + _ROW + row)
+@pytest.mark.parametrize(
+    "added",
+    [
+        pytest.param("| get | `/b` | text |\n", id="lower-case-method"),
+        pytest.param("| GET | /b | text |\n", id="path-without-code"),
+        pytest.param("|  GET  | `/b` | text |\n", id="padded-row"),
+        pytest.param("GET | `/b` | text\n", id="row-without-outer-pipes"),
+        pytest.param("| --- | `/b` | text |\n", id="dashes-as-method"),
+        pytest.param(f"\n{_ENDPOINTS}\n{_ROW_B}", id="no-separator"),
+        pytest.param(f"\n{_ENDPOINTS}\n", id="header-only"),
+        pytest.param(f"\n{_ROW_B}", id="row-without-table"),
+        pytest.param(f"\n| Verb | Path | Text |\n|---|---|---|\n{_ROW_B}", id="header"),
+        pytest.param(f"\n~~~\n\n{_HEAD}{_ROW_B}\n~~~\n", id="tilde-fence"),
+        pytest.param(f"\n```\n\n{_HEAD}{_ROW_B}\n```\n", id="backtick-fence"),
+        pytest.param(f"\n<!--\n\n{_HEAD}{_ROW_B}\n-->\n", id="comment"),
+        pytest.param(f"\n    {_ENDPOINTS}\n    |---|---|---|\n", id="indented"),
+    ],
+)
+def test_a_row_that_may_not_render_is_refused(added: str) -> None:
+    assert _documented(_TABLE + _ROW) == [("GET", "/a")]
+    with pytest.raises(AssertionError, match="unreadable in Endpoints"):
+        _documented(_TABLE + _ROW + added)
