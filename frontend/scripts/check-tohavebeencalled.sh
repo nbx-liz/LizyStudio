@@ -1,5 +1,5 @@
 #!/bin/bash
-# CI guard: forbid bare ``.toHaveBeenCalled()`` in frontend test files.
+# CI guard: forbid bare .toHaveBeenCalled() and .toBeCalled() in test files.
 #
 # Issue #537: the v0.6.2 Target-select bug cluster (#529 / #530 / #531)
 # slipped past the unit suite because assertions checked *that* a mock was
@@ -12,8 +12,9 @@
 #   - ``.toHaveBeenCalledTimes(N)``  — the count-precise form
 #   - ``.not.toHaveBeenCalled()``    — already encodes a count of 0
 #   - ``.toHaveBeenCalledWith(...)`` — asserts args, a different question
+# The corresponding toBeCalled aliases follow the same rules.
 #
-# Exit 1 if any bare ``.toHaveBeenCalled()`` is found.
+# Exit 1 if any bare call assertion is found.
 # Usage: bash scripts/check-tohavebeencalled.sh
 
 set -euo pipefail
@@ -28,31 +29,40 @@ if ! command -v grep >/dev/null 2>&1; then
   exit 2
 fi
 
-echo "Scanning src/ test files for bare .toHaveBeenCalled() (Issue #537 guard)..."
+echo "Scanning src/ test files for bare .toHaveBeenCalled() or .toBeCalled() (Issue #537 guard)..."
 
-# ``.toHaveBeenCalled()`` matches the bare assertion. It also appears inside
-# ``.not.toHaveBeenCalled()`` — those lines are filtered out below. The
-# ``Times`` / ``With`` variants do not contain the literal ``Called()`` so
-# they never match in the first place.
-MATCHES="$(grep -rHn \
+# Collect candidate lines, preserving both filenames and line numbers.
+# grep status 1 means no matches; any other nonzero status means the scan
+# failed and must propagate to CI.
+PATTERN='\.(toHaveBeenCalled|toBeCalled)\(\)'
+if MATCHES="$(grep -raHnE \
   --include='*.test.ts' --include='*.test.tsx' \
-  '\.toHaveBeenCalled()' src/ || true)"
+  "$PATTERN" src/)"; then
+  :
+else
+  status=$?
+  if [[ "$status" -ne 1 ]]; then
+    echo "ERROR: grep failed to scan src/ (exit $status)." >&2
+    exit "$status"
+  fi
+fi
 
 VIOLATIONS=""
 if [[ -n "$MATCHES" ]]; then
   while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    # ``.not.toHaveBeenCalled()`` already encodes count 0 — allowed.
-    if [[ "$line" == *".not.toHaveBeenCalled()"* ]]; then
-      continue
+    # Remove only the allowed occurrences, so a bare assertion on the same
+    # line is still reported.
+    remaining="${line//.not.toHaveBeenCalled()/}"
+    remaining="${remaining//.not.toBeCalled()/}"
+    if [[ "$remaining" =~ $PATTERN ]]; then
+      VIOLATIONS+="${line}"$'\n'
     fi
-    VIOLATIONS+="${line}"$'\n'
   done <<< "$MATCHES"
 fi
 
 if [[ -n "$VIOLATIONS" ]]; then
   echo ""
-  echo "ERROR: bare .toHaveBeenCalled() found in test files:"
+  echo "ERROR: bare .toHaveBeenCalled() or .toBeCalled() found in test files:"
   echo ""
   printf '%s' "$VIOLATIONS"
   echo ""
@@ -63,4 +73,4 @@ if [[ -n "$VIOLATIONS" ]]; then
   exit 1
 fi
 
-echo "OK: no bare .toHaveBeenCalled() in test files."
+echo "OK: no bare .toHaveBeenCalled() or .toBeCalled() in test files."
