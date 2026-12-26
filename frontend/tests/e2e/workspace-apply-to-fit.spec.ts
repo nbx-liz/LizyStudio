@@ -103,8 +103,10 @@ test.describe("Workspace Apply-to-Fit (G-1, P-0092 Phase 6)", () => {
     expect(tuneTerminal.status).toBe("completed");
     const tuneResult = tuneTerminal.tune_result as {
       best_params: Record<string, number>;
+      trials: unknown[];
     } | null;
     expect(tuneResult).toBeTruthy();
+    expect(tuneResult?.trials).toHaveLength(10);
     expect(tuneResult?.best_params).toBeTruthy();
     const bestParams = tuneResult?.best_params ?? {};
     // Sanity: at least one tunable parameter must have come back —

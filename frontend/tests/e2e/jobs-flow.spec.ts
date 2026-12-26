@@ -238,6 +238,8 @@ test.describe("Jobs page flow", () => {
     // Wait for tune to complete
     const tuneDetail = await waitForJobDone(request, tuneJobId);
     expect(tuneDetail.status).toBe("completed");
+    const tuneResult = tuneDetail.tune_result as { trials: unknown[] };
+    expect(tuneResult.trials).toHaveLength(2);
 
     // GET /jobs → should have at least 2 jobs
     const allRes = await request.get(`${API}/jobs`);
