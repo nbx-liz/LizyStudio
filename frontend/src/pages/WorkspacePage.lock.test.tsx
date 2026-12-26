@@ -511,51 +511,54 @@ describe("the end of the lock", () => {
     );
   });
 
-  it("a failed upload leaves only typed text after the workspace was cleared", async () => {
+  async function uploadThenReset(typedPaths: string[], expectedPath: string) {
     server.active = PAUSED;
     server.hasData = false;
     openPage();
     const user = userEvent.setup();
 
-    const uploadThenReset = async (typedPath: string) => {
-      await screen.findByTestId("paused-info-bar");
-      await user.click(screen.getByText("Upload"));
-      const file = screen.getByLabelText("Drop CSV/Parquet or click to upload");
-      await waitFor(() => expect(file).toBeEnabled());
-      const release = hold("columns");
-      await user.upload(file, new File(["a\n1"], "new.csv"));
-      await screen.findByRole("table"); // the upload was taken, columns held
-      const path = await pathInput(user);
-      expect(path).toHaveValue("/new.csv");
-      if (typedPath) {
-        expect(path).toBeEnabled();
-        fireEvent.change(path, { target: { value: typedPath } });
-      }
-
-      server.active = null;
-      server.hasData = false;
-      server.config = {};
-      server.columnsFail = true;
-      await jobDone();
-      await settle();
-      expect(page.locked).toBe(true);
-      release();
-      await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
-      await settle();
+    await screen.findByTestId("paused-info-bar");
+    await user.click(screen.getByText("Upload"));
+    const file = screen.getByLabelText("Drop CSV/Parquet or click to upload");
+    await waitFor(() => expect(file).toBeEnabled());
+    const release = hold("columns");
+    await user.upload(file, new File(["a\n1"], "new.csv"));
+    await screen.findByRole("table"); // the upload was taken, columns held
+    const path = await pathInput(user);
+    expect(path).toHaveValue("/new.csv");
+    for (const typedPath of typedPaths) {
+      expect(path).toBeEnabled();
+      fireEvent.change(path, { target: { value: typedPath } });
       expect(path).toHaveValue(typedPath);
-      expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
-      expect(screen.queryAllByRole("table")).toHaveLength(0);
-      expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
-    };
+    }
 
-    await uploadThenReset("");
-    expect(server.sent).toEqual([{ call: "upload" }]);
-
-    server.active = PAUSED;
-    server.columnsFail = false;
+    server.active = null;
+    server.hasData = false;
+    server.config = {};
+    server.columnsFail = true;
     await jobDone();
-    await uploadThenReset("/typed.csv");
-    expect(server.sent).toEqual([{ call: "upload" }, { call: "upload" }]);
+    await settle();
+    expect(page.locked).toBe(true);
+    release();
+    await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
+    await settle();
+    expect(path).toHaveValue(expectedPath);
+    expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
+    expect(screen.queryAllByRole("table")).toHaveLength(0);
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(server.sent).toEqual([{ call: "upload" }]);
+  }
+
+  it("a failed upload clears the unedited path after the workspace was cleared", async () => {
+    await uploadThenReset([], "");
+  }, 10_000);
+
+  it("a failed upload preserves typed text after the workspace was cleared", async () => {
+    await uploadThenReset(["/typed.csv"], "/typed.csv");
+  }, 10_000);
+
+  it("a failed upload preserves the re-entered upload path after the workspace was cleared", async () => {
+    await uploadThenReset(["/typed.csv", "/new.csv"], "/new.csv");
   }, 10_000);
 
   it("a read crossed by a refused load leaves nothing after a reset", async () => {

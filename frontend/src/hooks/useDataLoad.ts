@@ -54,6 +54,7 @@ export function useDataLoad({
     setDataPath(path);
   };
   const editPath = (path: string) => {
+    fieldPathRef.current = "";
     keptRef.current = false;
     setDataPath(path);
   };
