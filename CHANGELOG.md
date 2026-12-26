@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
+A job-lifecycle release: a Resume of a failed Tune finishes the trials that are left (P-0136), a deleted job no longer comes back (P-0137), and lizyml 0.27 lets a paused Tune go on with new random draws (P-0135). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+
 ### Upgrade notes
 
-- **Finish a paused Tune before the upgrade (P-0135, #876).** lizyml moves from 0.24 to 0.27, and a Tune is continued only by the lizyml minor that wrote it. A Tune that was paused after at least one finished trial, and Re-tune and Resume of an earlier Tune, answer `400 PICKLE_INCOMPATIBLE`; start a new Tune instead. A Tune paused before its first trial can still be resumed. Completed jobs keep their metrics, plots, inference and exports.
+- **Finish a paused Tune before the upgrade (P-0135, #876).** lizyml moves from 0.24 to 0.27, and a Tune is continued only by the lizyml minor that wrote it. A Tune that was paused after at least one finished trial, and Re-tune and Resume of an earlier Tune, answer `400 PICKLE_INCOMPATIBLE`, or `400 CHECKPOINT_MISSING` for the Resume of one that finished no trial; start a new Tune instead. A Tune paused before its first trial can still be resumed. Completed jobs keep their metrics, plots, inference and exports.
+- **A client that resumes or deletes jobs may need a change (P-0136, P-0137).** `POST /api/jobs/{id}/resume` refuses a request that names `n_trials`, and `DELETE /api/jobs/{id}` can take up to 12 seconds and answer `409 JOB_STOPPING`; repeat it then. Both are described under Changed.
 
 ### Changed
 
@@ -77,6 +82,7 @@ A workspace-consistency release: while a job holds the workspace, its configurat
 - Opening a job while it is deleted answers `404 JOB_NOT_FOUND`, not `500`, when a file is missing and the job's record is gone. A request that read the record just before can still answer `200` with the job, with or without its result, and one that meets a delete that could not remove the record can still answer `500` (P-0132).
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
 - Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
+  - A Re-tune or Resume that ends at its start because no data is loaded no longer replaces, in `current_job_id`, the id of a job that was started after it.
 - A Re-tune or a Resume of a failed Tune no longer trains when the workspace is reset, and the same data loaded again, after its request checked the data and before its job was created. The job fails with "No data loaded in workspace; cannot re-tune" (P-0133). A reset while the job waits for the previous one to end cancels it, as before; the answer is `409 JOB_CONFLICT` when data was loaded again by then, except for a request that began without data, which now answers `200`.
 - A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
 - The preview of a Parquet file shows a missing value as an empty cell also in a category, a nullable number or boolean, a date or a duration column (#855). `GET /api/workspace/data/preview` answered `500` when a previewed row had one, so the Workspace page could not use the file.

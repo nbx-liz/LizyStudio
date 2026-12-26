@@ -3145,6 +3145,7 @@ frontend で virtualization / top-N を入れても、転送する payload 自�
 
 #### Decision
 
+- 2026-12-26 追記（#629）: 同じ PR #385（v0.4.0）で `GET /api/diagnostic/export`（R-3.4）も入ったが、この記録と BLUEPRINT に書いていなかった。仕様は BLUEPRINT §5.10 に書いた。
 - 2026-05-04 **Proposed** — Phase B (v0.4.0) 起点として起票。Acceptance criteria を満たす実装は同 PR に含める。**ユーザ承認済** (auto mode で Phase B 実装着手)
 
 ### P-0098: load_dataframe チャンク化による fail-fast メモリガード（PR-B3 / R-5.2）
@@ -6863,17 +6864,17 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 
 #### Acceptance Criteria
 
-2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
+2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。放したあと、両方が決めた時間の内に終わらなければ、test は落ちる。「削除の中で止める」場所は `shutil.rmtree` の呼び出しで、変更の前も後も通る。変更後はそこで lock を持っていて、`meta.json` はもうない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
 
 | # | 保証 | 順序 | 期待する結果 | 変更前 |
 |---|---|---|---|---|
-| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の親を cascade で消し、親を消したところで止める。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
-| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は 404。1 つ目は待ち、あとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
-| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の delete を削除の中で止め、(a) `pause`、(b) `reset_cancel_active`、(c) `commit`、(d) `admit` を始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
-| 4 | flag を直接書く method も同じ | `request_cancel` と `request_pause` を file を動かす直前で止め、delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
-| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、削除の途中で放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
+| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の worker は止めておき、何も書かせない。親を cascade で消し、親を model cache から外すところで止める（親は消えていて、lock は空いている）。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
+| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は、delete がまだ止まっている間に 404。1 つ目は待ち、delete を放したあとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
+| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の直接の delete を削除の中で止め、(a) 受付済みの Tune の `pause`、(b) その job が slot にあるときの `reset_cancel_active`、(c) 有効な token での `commit`、(d) `pending` の子の `admit` を、それぞれ別の test で始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
+| 4 | flag を直接書く method も同じ | `JobStore` の `request_cancel` と `request_pause` を file を動かす直前で止め、直接の delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
+| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、delete が削除の中で止まっていて directory がまだある間に放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(d) は delete を放す前に返る。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
 | 6 | 壊れた行を「消された」と答えない | `fit_result.json` を開くと `FileNotFoundError`。`meta.json` は (a) ある、(b) 権限がなく確かめられない | `get` はその error を上げる | 通る。通り続けること |
-| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
+| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる。その拒否が終わってから、2 つ目が進む | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
 | 8 | 拒まれた削除を知らせる | `meta.json` 以外の file と、`meta.json` 自体を、それぞれ消せなくする | 答えは変更前と同じ。前者は一覧に出ず、後者は出る。cascade は続き、warning が job を示す | 落ちる: warning がない |
 | 9 | 落ちていた test と、測った競合 | `test_concurrent_cancel_and_delete` を変えずに 300 回。上の 1500 組 | 失敗なし。500 も残る directory もない | ときどき落ちる |
 | 10 | ほかは変わらない | 今ある job、lifecycle、retune、reset、P-0130 の test を変えずに回す | 通る | 通る |
@@ -6885,6 +6886,7 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 - Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
 - 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
+- 2026-12-26: 日本語の Acceptance Criteria から落ちていた条件（終わるまでの時間の上限、止める場所、1〜5 と 7 の順序の条件）を、承認された英語の本文のとおりに補った（#862）。設計と期待する結果は変えていない。
 - **Implementation（2026-12-25）:** PR #864（`fccb53c`、2026-12-25 merge、0.12.0 で release）で実装した。
 
 ### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
@@ -7164,6 +7166,7 @@ lizyml の範囲を `>=0.24.0,<0.25.0` から `>=0.27.0,<0.28.0` に上げる。
 
 - Codex critique: 3 round と差分の確認 1 回、最後は APPROVE。
 - 2026-12-25 **Accepted**（owner、[#876 comment 8064935721](https://github.com/nbx-liz/LizyStudio/issues/876#issuecomment-8064935721)）。
+- **Implementation（2026-12-25）:** PR #878（`5e396c0`、2026-12-25 merge、0.13.0 で release）で実装した。
 
 ### P-0136: 失敗した Tune の Resume は、残りの試行だけを続ける（Change Gate: API・状態遷移・所有権、Issue #733）
 
@@ -7340,11 +7343,12 @@ Firing rate: unmeasurable before implementation (Issue #733 found no failed Tune
 
 - Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、Compatibility の軽微な 1 文だけ。
 - 2026-12-25 **Accepted**（owner、[#733 comment 8068175535](https://github.com/nbx-liz/LizyStudio/issues/733#issuecomment-8068175535)）。
+- **Implementation（2026-12-26）:** PR #881（`b8b66d3`、2026-12-26 merge、0.13.0 で release）で実装した。
 
 ### P-0137: 削除は、書き手が終わるのを待ってから directory を消す（Change Gate: 状態遷移・所有権・共有状態の不変条件・API、Issue #626）
 
 - **Date**: 2026-12-26
-- **Status**: Accepted（実装中）
+- **Status**: Accepted
 - **Related**: Issue #626、H-0062（cascade delete）、P-0119（受付、run token、Reset）、P-0126（server と一緒に終わる子）、P-0130（推論の id）、P-0132（1 区間での削除）、P-0136（study の写し）
 
 Gate-category: state-machine, concurrency-ownership, shared-state-invariant
@@ -7530,3 +7534,4 @@ HTTP から確かめ、断りがなければ thread と subprocess の両方で�
 
 - Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、軽微な 2 点（Compatibility の 1 文と、受け入れ条件 20 の確認 1 つ）だけ。
 - 2026-12-26 **Accepted**（owner、[#626 comment 8082864265](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8082864265)）。方針の「止まるのを待って消す」は [comment 8081988854](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8081988854)。
+- **Implementation（2026-12-26）:** PR #883（`7aa5eeb`、2026-12-26 merge、0.13.0 で release）で実装した。test の不足 3 件は PR #887（#886）で足した。

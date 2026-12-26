@@ -453,7 +453,9 @@ def start_worker(
     unpause, ``cancelled`` with CANCEL, ``failed`` otherwise — and re-raises.
 
     A launch that passed the gate points the workspace at its job before the
-    thread starts (P-0127), and leaves it there when the start fails.
+    thread starts (P-0127), and leaves it there when the start fails. A launch
+    that *precheck* refuses points it at its job too, before the abort frees
+    the slot, so it cannot replace the id of a newer launch (P-0133).
     """
 
     @wraps(run)
