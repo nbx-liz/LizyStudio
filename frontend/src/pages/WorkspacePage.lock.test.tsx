@@ -511,21 +511,31 @@ describe("the end of the lock", () => {
     );
   });
 
-  async function uploadThenReset(typedPaths: string[], expectedPath: string) {
+  async function uploadThenReset(
+    typedPaths: string[],
+    expectedPath: string,
+    hasData = false,
+  ) {
     server.active = PAUSED;
-    server.hasData = false;
+    server.hasData = hasData;
     openPage();
     const user = userEvent.setup();
 
     await screen.findByTestId("paused-info-bar");
+    if (hasData) {
+      await shown();
+      await settle();
+      expect(await pathInput(user)).toHaveValue("/data.csv");
+      expect(screen.getAllByRole("table")).toHaveLength(1);
+    }
     await user.click(screen.getByText("Upload"));
     const file = screen.getByLabelText("Drop CSV/Parquet or click to upload");
     await waitFor(() => expect(file).toBeEnabled());
     const release = hold("columns");
     await user.upload(file, new File(["a\n1"], "new.csv"));
-    await screen.findByRole("table"); // the upload was taken, columns held
+    await screen.findByRole("table");
     const path = await pathInput(user);
-    expect(path).toHaveValue("/new.csv");
+    await waitFor(() => expect(path).toHaveValue("/new.csv"));
     for (const typedPath of typedPaths) {
       expect(path).toBeEnabled();
       fireEvent.change(path, { target: { value: typedPath } });
@@ -560,6 +570,37 @@ describe("the end of the lock", () => {
   it("a failed upload preserves the re-entered upload path after the workspace was cleared", async () => {
     await uploadThenReset(["/typed.csv", "/new.csv"], "/new.csv");
   }, 10_000);
+
+  it("a failed upload preserves the re-entered loaded path after the workspace was cleared", async () => {
+    await uploadThenReset(["/data.csv"], "/data.csv", true);
+  }, 10_000);
+
+  it("a successful path load clears the loaded path after the workspace was cleared", async () => {
+    server.active = PAUSED;
+    openPage();
+    await shown();
+    await settle();
+    const user = userEvent.setup();
+    const path = await pathInput(user);
+    expect(path).toHaveValue("/data.csv");
+    fireEvent.change(path, { target: { value: "/mine.csv" } });
+    await user.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(mockToast.success).toHaveBeenCalledTimes(1));
+    expect(path).toHaveValue("/mine.csv");
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+
+    server.active = null;
+    server.hasData = false;
+    server.config = {};
+    await jobDone();
+    await unlocked();
+    await settle();
+    expect(path).toHaveValue("");
+    expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
+    expect(screen.queryAllByRole("table")).toHaveLength(0);
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
+    expect(server.sent).toEqual([{ call: "load", body: "/mine.csv" }]);
+  });
 
   it("a read crossed by a refused load leaves nothing after a reset", async () => {
     server.active = PAUSED;
