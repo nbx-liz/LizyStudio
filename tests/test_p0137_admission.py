@@ -6,15 +6,81 @@ from typing import Any
 
 import pytest
 
+from lizystudio.api import jobs as jobs_api
 from lizystudio.services import training, training_retune
 from lizystudio.services._job_lifecycle_types import Outcome
 from tests.p0127_support import Launches, launch, prepare, use_subprocess
-from tests.p0137_support import ObservedDelete, assert_clean
-from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
+from tests.p0137_support import ObservedDelete, assert_clean, assert_mark_count
+from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker, metric
 from tests.test_p0137_delete import parent_and_child
 from tests.test_p0137_refusals import assert_error
+from tests.test_p0137_removal import new_child
 
 __all__ = ["env"]
+
+
+def test_non_cascade_refuses_paused_descendant(env: Env) -> None:
+    root, parent = parent_and_child(env, 2)
+    child = new_child(env, parent, "paused")
+    statuses = {root: "completed", parent: "completed", child: "paused"}
+    for target in [root, parent]:
+        response = env.client.delete(f"/api/jobs/{target}")
+        assert_error(response, 409, "PARENT_HAS_ACTIVE_CHILDREN")
+        assert response.json()["error"]["details"]["active_children"] == [child]
+        assert {job_id: env.status(job_id) for job_id in statuses} == statuses
+        assert all(env.store.job_dir(job_id).is_dir() for job_id in statuses)
+        assert_clean(env.store, list(statuses))
+
+
+@pytest.mark.parametrize("content", ["not JSON", "null", '{"format_version":999}'])
+def test_non_cascade_refuses_live_descendant_through_bad_header(
+    env: Env, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    root, parent = parent_and_child(env, 2)
+    training_gate = Gate()
+    env.trainer.tune_gate = training_gate
+    monkeypatch.setattr(jobs_api, "_DELETE_WAIT_TIMEOUT", 0.1)
+    try:
+        response = launch(env, f"/api/jobs/{parent}/retune")
+        assert response.status_code == 200, response.text
+        child = response.json()["job_id"]
+        training_gate.wait_reached()
+        assert env.status(child) == "running"
+        env.store.path_for(parent, "meta").write_text(content, encoding="utf-8")
+        ids = [root, parent, child]
+        observation = ObservedDelete(monkeypatch, env.store, ids)
+        observation.wait.release.set()
+        response = env.client.delete(f"/api/jobs/{root}")
+        assert_error(response, 409, "PARENT_HAS_ACTIVE_CHILDREN")
+        assert response.json()["error"]["details"]["active_children"] == [child]
+        assert not observation.wait_started.is_set()
+        assert not env.store.is_cancel_requested(child)
+        for job_id in ids:
+            assert_mark_count(env.store, job_id, 0)
+        assert env.store.job_dir(root).is_dir()
+    finally:
+        training_gate.release.set()
+        join_worker(env.client)
+    assert env.status(child) == "completed"
+    assert env.client.delete(f"/api/jobs/{root}").status_code == 200
+    assert_clean(env.store, ids)
+
+
+def test_cascade_removes_running_child_without_settling(env: Env) -> None:
+    root, _ = parent_and_child(env, 1)
+    child = new_child(env, root, "running")
+    ids = [root, child]
+    assert env.status(child) == "running"
+    assert_clean(env.store, ids)
+    before = metric(env.client, "tune", "cancelled")
+    response = env.client.delete(f"/api/jobs/{root}?cascade=true")
+    assert response.status_code == 200, response.text
+    assert set(response.json()["removed_job_ids"]) == set(ids)
+    assert all(not env.store.job_dir(job_id).exists() for job_id in ids)
+    assert env.rec.writes_of(child, "cancelled") == 0
+    assert env.rec.terminal_frames(child) == []
+    assert metric(env.client, "tune", "cancelled") == before
+    assert_clean(env.store, ids)
 
 
 @pytest.mark.parametrize("mode", ["thread", "subprocess"])
