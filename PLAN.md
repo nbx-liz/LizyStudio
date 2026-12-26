@@ -1742,7 +1742,7 @@ HISTORY P-0137（2026-12-26 accepted）。削除は、対象の job に書く wo
 | v3-43a | 書き手の数と「削除中」の印、3 段の削除、起動・推論の保存・unpause の拒否、画面の削除の dialog | ✅ merged 2026-12-26（`7aa5eeb`、0.13.0 で release） | #883 |
 
 **DoD:**
-- [x] P-0137 の Acceptance Criteria 1〜22 を満たす（#883、test の不足は #887）
+- [x] P-0137 の Acceptance Criteria 1〜22 を満たす（#883、test の不足は #887 と #889）
 
 ---
 

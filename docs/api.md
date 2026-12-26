@@ -165,8 +165,8 @@ still answers `422` with the legacy envelope below, on every path.
 | POST | `/api/workspace/config/validate` | Validate config (dry run) |
 | POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
 | GET | `/api/workspace/config/download` | Download config as YAML |
-| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults}`: the values a Tune would use, and the backend's defaults (P-0109) |
-| PUT | `/api/workspace/config/tuning-overrides` | Replace the user's Tune settings. The body holds only the settings that differ from the defaults; an unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers the resulting settings (P-0109) |
+| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109) |
+| PUT | `/api/workspace/config/tuning-overrides` | Replace everything the user set for the Tune. A setting that the body leaves out uses the default; one that it holds counts as set by the user, also when it equals the default or is `timeout: null`. An unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers `{tuning_effective}` (P-0109) |
 
 ### Workspace — Data
 
@@ -205,8 +205,8 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/jobs/{job_id}/export-code` | Download standalone code (ZIP) |
 | GET | `/api/jobs/{job_id}/log` | Execution log |
 | POST | `/api/jobs/{job_id}/cancel` | Cancel running job |
-| POST | `/api/jobs/{job_id}/pause` | Pause a running Tune: it stops at the next trial that ends and keeps the active slot (P-0099, P-0128). `400 JOB_NOT_PAUSEABLE` for a Fit and for a Re-tune or Resume job, `400 JOB_NOT_RUNNING` when it is not running |
-| POST | `/api/jobs/{job_id}/unpause` | Continue a paused Tune in the same job; it runs the trials that are left. The job's data must be loaded. `400 JOB_NOT_PAUSED`, `400 JOB_NOT_PAUSEABLE`, `400 WORKSPACE_NO_DATA`, `400 PICKLE_INCOMPATIBLE` or `409 DATA_MISMATCH` when it cannot be continued |
+| POST | `/api/jobs/{job_id}/pause` | Ask a running Tune to pause (P-0099, P-0128). While a round runs, it stops at the next trial that ends. During the setup it can stop before its first trial, and a request that is accepted at the very end can still leave the job `completed`. A paused job keeps the active slot. `400 JOB_NOT_PAUSEABLE` for a Fit and for a Re-tune or Resume job, `400 JOB_NOT_RUNNING` when it is not running or is being cancelled |
+| POST | `/api/jobs/{job_id}/unpause` | Continue a paused Tune in the same job; it runs the trials that are left. The job's data must be loaded. Refused, for example, with `400 JOB_NOT_PAUSED`, `400 JOB_NOT_PAUSEABLE`, `400 WORKSPACE_NO_DATA`, `400 PICKLE_INCOMPATIBLE` or `409 DATA_MISMATCH`; the job then stays as it is |
 | POST | `/api/jobs/{job_id}/retune` | Re-tune from a completed tune job (H-0062) |
 | POST | `/api/jobs/{job_id}/resume` | Resume a failed tune job: a child job copies its study and runs only the trials that are left. The body is `{}`; naming `n_trials` answers 422 (H-0062, P-0136) |
 | GET | `/api/jobs/{job_id}/lineage` | Parent / child tree for re-tune chains (H-0062) |
@@ -262,11 +262,11 @@ still answers `422` with the legacy envelope below, on every path.
 | `JOB_NOT_FOUND` | Job does not exist | 404 |
 | `JOB_NOT_COMPLETED` | Job still running or failed | 400 |
 | `JOB_RUNNING` | `DELETE` of a job that is running, also with `cascade=true`; cancel it first | 400 |
-| `JOB_NOT_RUNNING` | Cancel or pause of a job that is not running (a paused Tune can be cancelled) | 400 |
+| `JOB_NOT_RUNNING` | Cancel of a job that has already ended (a `pending` or `paused` one can be cancelled), or pause of a job that is not running or is being cancelled | 400 |
 | `JOB_NOT_PAUSEABLE` | Pause or unpause of a Fit, or of a Re-tune or Resume job (P-0099, P-0128) | 400 |
 | `JOB_NOT_PAUSED` | Unpause of a job that is not paused (P-0099) | 400 |
-| `JOB_NOT_FAILED` | Resume of a job that is not a failed Tune (H-0062) | 400 |
-| `INFERENCE_NOT_FOUND` | Inference does not exist | 404 |
+| `JOB_NOT_FAILED` | Resume of a job whose status is not `failed` (H-0062). A failed Fit answers `INVALID_PARAM` | 400 |
+| `INFERENCE_NOT_FOUND` | Inference does not exist, or it lacks what the request asks for, such as metrics of data without ground truth | 404 |
 | `PLOT_NOT_AVAILABLE` | The job or the inference has no plot of this type | 404 |
 | `JOB_STOPPING` | `DELETE`: a training or a request that writes to one of the jobs did not end within 12 seconds. Nothing was deleted, and descendants that were asked to stop stay stopped. Delete again in a moment (P-0137) | 409 |
 | `JOB_BEING_DELETED` | `/retune`, `/resume`, `/unpause`, or an inference that is about to be saved, on a job that is being deleted (P-0137) | 409 |
@@ -277,13 +277,13 @@ still answers `422` with the legacy envelope below, on every path.
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |
 | `PARENT_LOCKED` | A re-tune / resume child is already running for this parent (H-0062) | 409 |
 | `PARENT_HAS_ACTIVE_CHILDREN` | `DELETE` without `cascade=true` on a job with an active descendant (H-0062, P-0137) | 409 |
-| `PICKLE_PREFLIGHT_FAILED` | The check before a Tune found that its checkpoint could not be written (H-0062) | 400 |
+| `PICKLE_PREFLIGHT_FAILED` | Not an HTTP answer. The worker checks that it can write the job's checkpoint before the trials; when it cannot, the launch has already answered `200`, and the job ends `failed` with the reason in its `error` (H-0062) | — |
 | `PICKLE_INCOMPATIBLE` | Re-tune rejected because the pickle schema or the library's major.minor version differs (H-0062); unpause rejected before the relaunch because the stored study cannot be continued, e.g. one lizyml 0.15 wrote (`details.kind` `study_not_resumable`, P-0116 D4). `/resume` reads no pickle: before a child exists it is rejected when `model_meta.json` cannot be read (`corrupt_meta`), names another lizyml major.minor or no readable one (`lizyml_version_mismatch`), or the study cannot be continued (`study_not_resumable`), which includes a study without a recorded round and one whose last round ended with every trial failed (P-0136) | 400 |
 | `CHECKPOINT_MISSING` | Re-tune: the job has no `model.pkl`. Resume: the job keeps no study of its own, as a Re-tune child does not, or it finished no trial (P-0136) | 400 |
 | `REFIT_REQUIRED` | The stored model was written by an older backend version and lacks what the operation needs; fit again (P-0116 D4). `details.kind` is `shap_per_fold_state_missing` (SHAP importance and plots) or `export_param_names` (export-code of a Tuned job; `details.names` lists the names) | 400 |
 | `VALIDATION_ERROR` | Config validation failed | 422 |
 | `INVALID_PATCH` | A `PATCH /api/workspace/config` operation is not valid | 422 |
-| `CONFIG_IMPORT_ERROR` | The uploaded config is not readable YAML or JSON | 400 |
+| `CONFIG_IMPORT_ERROR` | The uploaded config is not readable YAML or JSON, or its top level is not a mapping | 400 |
 | `INVALID_PARAM` | A value in the request is out of range or cannot be used for this job | 400 |
 | `FILE_INVALID` | File read error | 400 |
 | `PATH_NOT_FOUND` | Path does not exist | 400 |

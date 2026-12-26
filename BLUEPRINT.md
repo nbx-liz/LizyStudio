@@ -3082,7 +3082,7 @@ lizystudio_active_jobs 0.0
 | GET | `/api/diagnostic/export` | query `job_id`（必須）の job の記録を JSON で返す。job がなければ 404 `JOB_NOT_FOUND` |
 
 - 答えは `schema_version`（1）、`timestamp`、`job`（`job_id`・`status`・`job_type`・`backend_name`・`config`・`data_ref`・`error`・`created_at`・`completed_at`・`parent_job_id`）、`system`（`platform`・`python_version`・`lizystudio_version`・`lizyml_version`）。
-- `config`・`data_ref`・`error` は job が持つ値をそのまま返すので、データの path と列名を含む。他人に渡す前に利用者が確かめる。job の directory と `model_path` は含めない。
+- `config`・`data_ref`・`error` は job が持つ値をそのまま返すので、データの path と列名を含む。`error` は、job の directory の path を含むこともある。他人に渡す前に利用者が確かめる。job の directory と `model_path` のための項目はない。
 
 ---
 
@@ -3099,13 +3099,13 @@ lizystudio_active_jobs 0.0
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
 | `JOB_RUNNING` | 実行中の job の DELETE。`cascade=true` でも断る。先に cancel する | 400 |
-| `INFERENCE_NOT_FOUND` | 指定された推論が存在しない | 404 |
+| `INFERENCE_NOT_FOUND` | 指定された推論が存在しない。または、求めたものがその推論にない（正解のないデータの metrics など） | 404 |
 | `PLOT_NOT_AVAILABLE` | その job や推論では使えない種類の plot（Issue #355） | 404 |
 | `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`）。`/fit` / `/tune` では、検証したあとに config・Tune の設定・データが変わったときも（P-0129、job は作らない） | 409 |
 | `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
 | `INVALID_PATCH` | `PATCH /config` の操作が正しくない（H-0037） | 422 |
-| `CONFIG_IMPORT_ERROR` | アップロードした Config を YAML / JSON として読めない（H-0041） | 400 |
+| `CONFIG_IMPORT_ERROR` | アップロードした Config を YAML / JSON として読めない、または最上位が mapping でない（H-0041） | 400 |
 | `INVALID_PARAM` | request の値が範囲外、または対象の job に使えない | 400 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
 | `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |
@@ -3115,7 +3115,7 @@ lizystudio_active_jobs 0.0
 | `MODEL_ARTIFACT_INVALID` | 保存されたモデルをバックエンドが読めない（P-0117 D2）。例: 未知の `category_identity_version`、壊れた `identity_columns`、unpickle できない `analysis_context.pkl`（P-0121）。`details` は `BACKEND_INPUT_REJECTED` と同じ形。message は固定の文言で、ローカルのパスを含まない | 409 |
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
-| `PICKLE_PREFLIGHT_FAILED` | Tune 開始前の pickle 事前検証失敗（書き込み権限/picklable 検査）(H-0062) | 400 |
+| `PICKLE_PREFLIGHT_FAILED` | 試行の前の pickle 事前検証の失敗（書き込み権限/picklable 検査）(H-0062)。検査は worker が行うので、HTTP の応答には出ない。起動は 200 を返し、job が `failed` になって理由を `error` に持つ | — |
 | `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134）。`/resume` も子を作る前に同じ 2 つの理由で拒否し、`study_not_resumable` には、記録された round がない study と、最後の round の全試行が失敗した study を含む（P-0136） | 400 |
 | `REFIT_REQUIRED` | 旧い backend の版で作ったモデルで、その操作に必要なものが無い。再 Fit が必要（P-0116 D4）。`details.kind` は `shap_per_fold_state_missing`（SHAP の重要度と plot）または `export_param_names`（Tune した job の export-code、`details.names` に該当する名前） | 400 |
 | `PARENT_LOCKED` | 同一 parent への Re-tune/Resume が既に実行中 (H-0062) | 409 |

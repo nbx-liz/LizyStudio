@@ -6886,7 +6886,7 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 - Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
 - 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
-- 2026-12-26: 日本語の Acceptance Criteria から落ちていた条件（終わるまでの時間の上限、止める場所、1〜5 と 7 の順序の条件）を、承認された英語の本文のとおりに補った（#862）。設計と期待する結果は変えていない。
+- 2026-12-26: 日本語の Acceptance Criteria から落ちていた条件（終わるまでの時間の上限、止める場所、1〜5 と 7 の順序の条件）を、承認された英語の本文のとおりに補った（#862）。設計と期待する結果は変えていない。表の行は承認したときの場面である。いまの HTTP の test は、行 1 の順序を、起動していない `paused` の子の cancel を status を書く直前で止めて確かめる。
 - **Implementation（2026-12-25）:** PR #864（`fccb53c`、2026-12-25 merge、0.12.0 で release）で実装した。
 
 ### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
@@ -7534,4 +7534,4 @@ HTTP から確かめ、断りがなければ thread と subprocess の両方で�
 
 - Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、軽微な 2 点（Compatibility の 1 文と、受け入れ条件 20 の確認 1 つ）だけ。
 - 2026-12-26 **Accepted**（owner、[#626 comment 8082864265](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8082864265)）。方針の「止まるのを待って消す」は [comment 8081988854](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8081988854)。
-- **Implementation（2026-12-26）:** PR #883（`7aa5eeb`、2026-12-26 merge、0.13.0 で release）で実装した。test の不足 3 件は PR #887（#886）で足した。
+- **Implementation（2026-12-26）:** PR #883（`7aa5eeb`、2026-12-26 merge、0.13.0 で release）で実装した。test は PR #887（`659a412`、#886 の不足 3 件）と PR #889（`26c1ccd`、#862 の 9〜12）で足した。
