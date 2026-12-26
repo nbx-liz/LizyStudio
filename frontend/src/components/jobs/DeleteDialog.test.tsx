@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   cleanup,
   render as renderComponent,
@@ -95,16 +99,35 @@ describe("DeleteDialog", () => {
     (deleteJob as ReturnType<typeof vi.fn>).mockRejectedValue(error);
     const { toast } = await import("sonner");
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const fetchJobs = vi.fn(async () => []);
 
-    render(<DeleteDialog {...defaultProps} />);
+    function JobsListObserver() {
+      useQuery({ queryKey: queryKeys.jobs(), queryFn: fetchJobs });
+      return null;
+    }
+
+    render(
+      <>
+        <JobsListObserver />
+        <DeleteDialog {...defaultProps} />
+      </>,
+    );
     const deleteButton = screen.getByRole("button", { name: "Delete" });
 
     const { fireEvent, waitFor } = await import("@testing-library/react");
+    await waitFor(() => {
+      expect(queryClient.getQueryData(queryKeys.jobs())).toEqual([]);
+      expect(fetchJobs).toHaveBeenCalledTimes(1);
+    });
     fireEvent.click(deleteButton);
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(message);
       expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(fetchJobs).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryState(queryKeys.jobs())?.fetchStatus).toBe(
+        "idle",
+      );
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.jobs() });
       expect(invalidate).toHaveBeenCalledTimes(1);
     });
