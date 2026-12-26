@@ -256,7 +256,7 @@ export function useDataLoad({
       const res = await uploadData(file);
       accept(res.data_ref, res.data_ref.path);
       setShape(res.data_ref.shape);
-      editPath(res.data_ref.path);
+      putPath(res.data_ref.path);
       const prev = await fetchPreview(5);
       setPreview(prev);
       const cols = await fetchColumns();
