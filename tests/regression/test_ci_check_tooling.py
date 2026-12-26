@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -117,6 +119,25 @@ def test_stryker_loads_plugin_and_writes_json_report() -> None:
     assert config["jsonReporter"]["fileName"] == "stryker-report.json"
     assert not any(key.startswith("_comment") for key in config)
     assert config["thresholds"]["break"] == 0
+
+
+def test_stryker_selects_funnel_test_files() -> None:
+    frontend = ROOT / "frontend"
+    config = json.loads((frontend / "stryker.conf.json").read_text(encoding="utf-8"))
+    assert config["vitest"]["configFile"] == "vitest.mutation.config.ts"
+    source = (frontend / config["vitest"]["configFile"]).read_text(encoding="utf-8")
+    # Require one literal include array, with no globs or computed entries.
+    includes = re.findall(r"(?m)^\s*include:\s*(\[[^\]]*\]),\s*$", source)
+    assert len(includes) == 1
+    files = ast.literal_eval(includes[0])
+    assert files == [
+        "src/hooks/useConfigWriteFunnel.test.ts",
+        "src/hooks/useConfigWriteFunnel.pbt.test.ts",
+        "src/hooks/useConfigWriteFunnel.hold.test.ts",
+        "src/hooks/useConfigWriteFunnel.strict.test.tsx",
+    ]
+    for file in files:
+        assert (frontend / file).is_file(), f"Missing mutation test file: {file}"
 
 
 def _mutmut_report(**counts: int) -> dict:
