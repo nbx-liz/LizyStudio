@@ -367,7 +367,7 @@ class BackendAdapter(
   - **INV-restart-1**: CANCEL file のある `running` / `pending` / `paused` の行は `cancelled` にする（再起動の前に 200 で受け付けた cancel は失われない、INV-LC-4）。CANCEL の無い `running` / `pending` の行は `failed` にする（worker thread / subprocess は前プロセスと共に消えている）。違反: cancel を受け付けた job が再起動で `failed` になる。
   - **INV-restart-2**: CANCEL の無い `paused` の生き残りは高々 1 つ（`created_at` の新しいもの）で、token の無い slot の保持として `active_job_id` に戻る（INV-7）。ほかの `paused` は `failed`。
   - **INV-restart-3**: terminal の行は書き換えない。`recover` は idempotent。
-- **Reload restoration (P-0102 / v3-24 / R-2.2、P-0127 / v3-33)**: `current_job_id` を `GET /api/workspace/status` で露出している。値は、workspace が最後に始めた job の id である。`start_worker` が、前の worker の join と start gate を通ったあと、thread を始める直前に書くので、学習中もその job を指す（reset より前に始めた起動の書き込みは、P-0114 の fence が捨てる）。thread の開始に失敗したときも、その job を指したままにする。Fit / Tune の要約は job の終わりに書くので、学習の間、`has_result` は前の job の要約についての値である。frontend は `?job_id=` 不在時にこの id を fallback として、mount ごとに 1 回だけ hydrate し、長時間学習中のリロードや、ほかの画面からの戻りで進捗を見失わないようにする。fallback に使うのは、今回の mount のために始めて成功した取得の答えだけで、cache の id や、前の mount の取得の答えは使わない（Data Panel の復元は cache も使う）。例外は HISTORY P-0127 の「覆えない範囲」に書いた。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
+- **Reload restoration (P-0102 / v3-24 / R-2.2、P-0127 / v3-33)**: `current_job_id` を `GET /api/workspace/status` で露出している。値は、workspace が最後に始めた job の id である。`start_worker` が、前の worker の join と start gate を通ったあと、thread を始める直前に書くので、学習中もその job を指す（reset より前に始めた起動の書き込みは、P-0114 の fence が捨てる）。Re-tune / Resume が、join のあとの確認で起動のデータがないなどのために学習せずに終わるときも、`start_worker` が、slot を空ける前に同じ fence の下で書く。slot が空いたあとに始まった新しい job の id を、失敗した起動が上書きすることはない（P-0133）。thread の開始に失敗したときも、その job を指したままにする。Fit / Tune の要約は job の終わりに書くので、学習の間、`has_result` は前の job の要約についての値である。frontend は `?job_id=` 不在時にこの id を fallback として、mount ごとに 1 回だけ hydrate し、長時間学習中のリロードや、ほかの画面からの戻りで進捗を見失わないようにする。fallback に使うのは、今回の mount のために始めて成功した取得の答えだけで、cache の id や、前の mount の取得の答えは使わない（Data Panel の復元は cache も使う）。例外は HISTORY P-0127 の「覆えない範囲」に書いた。dirty な config form を持つ状態の `beforeunload` は browser default confirm dialog を出す（誤リロード防止）。`current_job_id` が null なら従来どおり空状態。1 名利用前提のため multi-tab 衝突制御は scope 外。
 
 #### 3.4.2 Job 状態（永続・ディスク）
 
@@ -422,7 +422,7 @@ paused  → failed       (複数 paused の recover)
 - **INV-LC-4**: API が 200 で受け付けた cancel は失われず、再起動を越えても残る。受け付けは CANCEL file の書き込みが成功したときだけで、書けなければ cancel は 500 `CANCEL_NOT_PERSISTED` を返し、memory の flag も立てない（pause も同じで 500 `PAUSE_NOT_PERSISTED`）。それより後に書かれる終端は `cancelled` である（Q2: worker が先に結果を出していても `cancelled`。結果の sidecar は disk に残るが、workspace には結果を記録しない — `record_completion` は結果なしで呼ばれ、`current_job_id` はその job を指す）。terminal の書き込みが失敗し続けて run を手放す（`abandon`）ときも CANCEL は消さず、再起動の `recover` が `cancelled` を書く。thread / subprocess の両方で成り立つ。違反: cancel に 200 を返した job が、`failed`・`completed`・`paused` で終わる。
 - **INV-LC-5**: 失効した token による操作は捨てられ、ログに残る（`event='lifecycle.stale_commit_dropped'` / `lifecycle.stale_write_dropped` / `lifecycle.stale_frame_dropped` / `lifecycle.stale_outcome_dropped`）。対象は、status の書き込み、slot の解放、flag の消去、通知、結果と warning の書き込み、retune / resume の子への checkpoint の複写、古い世代の outcome である。checkpoint の複写（`JobStore.write_files_if_live`）は、cancel を受け付けた job と、消えた job に対しても行わない。確認と複写は lifecycle lock の下の 1 つの操作なので、Delete は両方の前か後にしか入らない。subprocess の子は token と親の lock を持たず、CANCEL file と job の有無だけを確かめる。HTTP の削除は子 process の終わりを待つので、確認と複写の間には入らない（INV-LC-8）。cancel と reset は入りうるが、残るのは `cancelled` の job の directory の中の file だけである。worker の progress と warning の frame（thread mode の callback、subprocess の JSONL の中継）は送る時点で token を確かめる: token の失効と frame の送信は同じ emit gate（`JobLifecycle._emit_gate`、lifecycle lock の内側の葉）を通るので、失効の後に frame は出ない。
 - **INV-LC-6**: reset が始まったあとは、それより前に取得された reset 世代の受付は通らない。reset 世代は `/fit`・`/tune` では予約と同じ lock の下、retune / resume では `create_child` と同じ lock の下、unpause では request の受信時に取得し、受付に引数で渡す（job の共有の欄には書かない）。
-- **INV-LC-7**（job の削除、P-0132）: `JobStore.delete` は job ごとに、directory の再確認、`meta.json` の削除、残りの file の削除を、lifecycle lock の 1 つの区間で行う。lifecycle の操作（cancel、pause、reset、受付、commit）と store の `request_cancel` / `request_pause` は、その全体の前か後にだけ入る。`meta.json` を最初に消すので、読み手（lock を取らない）が delete のために file を失ったら、`meta.json` もない。`get` はそれを確かめて `None`（404）を返し、`meta.json` が残っていれば元の error を上げる。cascade の走査と model cache は lock の外。違反: cancel が消えかけの directory を見て 500 を返す、または CANCEL file を置いて directory が残る。`JobStore.delete` は書き手を待たない。待つのは HTTP の削除である（INV-LC-8、`tests/regression/test_reg_0856_*.py`）。
+- **INV-LC-7**（job の削除、P-0132）: `JobStore.delete` は job ごとに、directory の再確認、`meta.json` の削除、残りの file の削除を、lifecycle lock の 1 つの区間で行う。lifecycle の操作（cancel、pause、reset、受付、commit）と store の `request_cancel` / `request_pause` は、その全体の前か後にだけ入る。`meta.json` を最初に消すので、読み手（lock を取らない）が delete のために file を失ったら、`meta.json` もない。`get` は、OS が「その file はない」と答えたときだけ `None`（404）を返し、`meta.json` が残っているか、確かめられないときは元の error を上げる。例外: file system が `meta.json` の削除を拒んだときも、残りの file は消そうとし、job は一覧に残る（warning を log に出す）。cascade の走査と model cache は lock の外。違反: cancel が消えかけの directory を見て 500 を返す、または CANCEL file を置いて directory が残る。`JobStore.delete` は書き手を待たない。待つのは HTTP の削除である（INV-LC-8、`tests/regression/test_reg_0856_*.py`）。
 - **INV-LC-8**（書き手を待つ削除、P-0137）: `DELETE /api/jobs/{id}` が 200 を返したあと、`removed_job_ids` の job の directory に、server とその子 process は書かず、directory は作り直されない。`JobLifecycle` が、起動の関門を通った worker（thread、終了を確かめられない子 process）と、推論の保存、unpause の前の study の検査を、書き手として memory で数える。worker には祖先の id も記録する（Re-tune は祖先の study に書く）。削除は 3 段で行う: (1) lock の 1 区間で対象を決め、「削除中」の印を付け、動いている子孫を止める。(2) lock の外で、書き手が 0 になるのを最大 12 秒待つ。(3) INV-LC-7 と同じ 1 job 1 区間の手順で消す。印のある job（受付と関門では、祖先に印がある job も）には、新しい書き手を作らない。例外: file system が削除を拒んだ場合、利用者が書き出し先に job の directory を選んだ export、間の job の行がなくなったか読めなくなったあとに始まった Re-tune（元の job の study に書く。Issue #880）、人が WAL に変えた study の Resume。違反: 200 のあと、例外に当たらないのに directory がある（`tests/test_p0137_*.py`、`tests/integration/test_p0137_*.py`）。
 
 **lock の順序（P-0119）:** `JobLifecycle.lock` → `ActiveJobSlot` の lock → `JobControlFlags` の cancel / pause の lock（葉）。`JobLifecycle.lock` → `JobLifecycle._emit_gate`（葉。frame を送る側は gate だけを取り、lifecycle lock は取らない）。`JobLifecycle.lock` → `WorkspaceState` の lock（葉。workspace の書き込みの区間、P-0129。逆の順では取らない）。`ProgressBroadcaster` と metrics は lock の外でだけ呼ぶ: primitive の操作は書くべき通知（`LifecycleEffects`）を返し、呼び出し側が lock を出てから 1 度だけ出す。lock は join・`Popen`・子の wait・broadcast の間は持たない。`meta.json` の書き込みはすべてこの lock の下で行う（status-free の `update()` を含む）。
@@ -3073,6 +3073,17 @@ lizystudio_active_jobs 0.0
   運用時に Python バージョンやプロセスメモリを外部に出したくない場合は、リバースプロキシで `/api/metrics` を内部ネットワーク限定に制限すること。アプリケーション側では無効化しない（Prometheus のデフォルト挙動を保ち、ツール互換性を優先）。
 - **レート制限なし** — Prometheus の scrape 間隔（通常 15s）を前提に設計。外部公開する場合はリバースプロキシ側で rate limit を設定する想定。
 
+### 5.10 Diagnostic API
+
+問い合わせに添える、job 1 つの小さな記録。Phase R-3.4（PR #385、v0.4.0）。画面からは使わない。
+
+| メソッド | パス | 説明 |
+|----------|------|------|
+| GET | `/api/diagnostic/export` | query `job_id`（必須）の job の記録を JSON で返す。job がなければ 404 `JOB_NOT_FOUND` |
+
+- 答えは `schema_version`（1）、`timestamp`、`job`（`job_id`・`status`・`job_type`・`backend_name`・`config`・`data_ref`・`error`・`created_at`・`completed_at`・`parent_job_id`）、`system`（`platform`・`python_version`・`lizystudio_version`・`lizyml_version`）。
+- `config`・`data_ref`・`error` は job が持つ値をそのまま返すので、データの path と列名を含む。`error` は、job の directory の path を含むこともある。他人に渡す前に利用者が確かめる。job の directory と `model_path` のための項目はない。
+
 ---
 
 ## 6. エラーハンドリング
@@ -3087,9 +3098,15 @@ lizystudio_active_jobs 0.0
 | `WORKSPACE_RESET` | request の途中で workspace が reset された。何も書いていない（P-0129） | 409 |
 | `JOB_NOT_FOUND` | 指定されたジョブが存在しない | 404 |
 | `JOB_NOT_COMPLETED` | ジョブが未完了（Inference/Export等の前提） | 400 |
+| `JOB_RUNNING` | 実行中の job の DELETE。`cascade=true` でも断る。先に cancel する | 400 |
+| `INFERENCE_NOT_FOUND` | 指定された推論が存在しない。または、求めたものがその推論にない（正解のないデータの metrics など） | 404 |
+| `PLOT_NOT_AVAILABLE` | その job や推論では使えない種類の plot（Issue #355） | 404 |
 | `JOB_CONFLICT` | active-job スロットを別ジョブが占有中（CRITICAL-2 / `JobStore.create_and_claim_active`）。`/fit` / `/tune` では、検証したあとに config・Tune の設定・データが変わったときも（P-0129、job は作らない） | 409 |
 | `DATA_MISMATCH` | 読み込んだデータが、job（retune / resume では親）の `data_ref` と違う（P-0125）。unpause / retune / resume は、今までの検査がすべて通ったあとに照合し、job・子・lock・slot のどれにも触らずに拒否する。message は元のファイル名と行数・列数を示す。worker が学習の直前に違うデータを見つけた job は `failed` になり、この code は job の error と WebSocket の `error.code` に出る | 409 |
 | `VALIDATION_ERROR` | Config バリデーション失敗 | 422 |
+| `INVALID_PATCH` | `PATCH /config` の操作が正しくない（H-0037） | 422 |
+| `CONFIG_IMPORT_ERROR` | アップロードした Config を YAML / JSON として読めない、または最上位が mapping でない（H-0041） | 400 |
+| `INVALID_PARAM` | request の値が範囲外、または対象の job に使えない | 400 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
 | `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |
 | `BACKEND_ERROR` | バックエンドライブラリの内部エラー | 500 |
@@ -3098,7 +3115,7 @@ lizystudio_active_jobs 0.0
 | `MODEL_ARTIFACT_INVALID` | 保存されたモデルをバックエンドが読めない（P-0117 D2）。例: 未知の `category_identity_version`、壊れた `identity_columns`、unpickle できない `analysis_context.pkl`（P-0121）。`details` は `BACKEND_INPUT_REJECTED` と同じ形。message は固定の文言で、ローカルのパスを含まない | 409 |
 | `EXPORT_ERROR` | `POST /api/jobs/{id}/export`（model と report）の、分類されない失敗（P-0121）。message は固定の `Export failed (<例外の型名>)` で、例外の文字列（利用者のデータの値やパスを含みうる）を含まない。`details` は `{}`。例外と traceback は server の log に残す。分類された拒否（400 `BACKEND_INPUT_REJECTED`、409 `MODEL_ARTIFACT_INVALID` など）は今までどおりそれぞれの code で答える | 500 |
 | `INTERNAL_ERROR` | 予期しないエラー | 500 |
-| `PICKLE_PREFLIGHT_FAILED` | Tune 開始前の pickle 事前検証失敗（書き込み権限/picklable 検査）(H-0062) | 400 |
+| `PICKLE_PREFLIGHT_FAILED` | 試行の前の pickle 事前検証の失敗（書き込み権限/picklable 検査）(H-0062)。検査は worker が行うので、HTTP の応答には出ない。起動の応答は 200 で、job が `failed` になり、理由を `error` に持つ | — |
 | `PICKLE_INCOMPATIBLE` | 保存された checkpoint のバージョンが現行 runtime と非互換 (H-0062)。unpause では、継続できない study（lizyml 0.15 が書いた study など）を job の起動前に拒否する（`details.kind = "study_not_resumable"`、P-0116 D4）。study を書いた lizyml（checkpoint sidecar の `lizyml_version`）が今の lizyml と major.minor で違う job も起動前に拒否する（`details.kind = "lizyml_version_mismatch"`。sidecar が無い・読めないときは `missing_meta` / `corrupt_meta`。P-0117 D3。最初の試行の前に一時停止した job には study も sidecar もなく、拒否しない。P-0134）。`/resume` も子を作る前に同じ 2 つの理由で拒否し、`study_not_resumable` には、記録された round がない study と、最後の round の全試行が失敗した study を含む（P-0136） | 400 |
 | `REFIT_REQUIRED` | 旧い backend の版で作ったモデルで、その操作に必要なものが無い。再 Fit が必要（P-0116 D4）。`details.kind` は `shap_per_fold_state_missing`（SHAP の重要度と plot）または `export_param_names`（Tune した job の export-code、`details.names` に該当する名前） | 400 |
 | `PARENT_LOCKED` | 同一 parent への Re-tune/Resume が既に実行中 (H-0062) | 409 |
@@ -3110,7 +3127,7 @@ lizystudio_active_jobs 0.0
 | `JOB_NOT_PAUSED` | Unpause は paused job のみ対象 (P-0099 v3-20d) | 400 |
 | `CANCEL_NOT_PERSISTED` | cancel の CANCEL file を書けなかった。cancel は受け付けていない（P-0119 INV-LC-4）。cascade の削除が、動いている子孫を止められなかったときも。何も消していない（P-0137） | 500 |
 | `JOB_STOPPING` | 削除の対象に書いている worker や要求が 12 秒で終わらなかった。何も消していない。少し待って、もう一度削除する（P-0137） | 409 |
-| `JOB_BEING_DELETED` | 削除が進んでいる job への Re-tune / Resume / Unpause / 推論の保存（P-0137） | 409 |
+| `JOB_BEING_DELETED` | 削除が進んでいて、記録（`meta.json`）がまだある job への Re-tune / Resume / Unpause / 推論の保存。記録が消えたあとは `JOB_NOT_FOUND`（P-0137） | 409 |
 | `PAUSE_NOT_PERSISTED` | pause の PAUSE file を書けなかった。pause は受け付けていない（P-0119） | 500 |
 
 > `LegacyFormatProtectionError`（§3.4.4 / P-0103）は専用エラーコードを持たず、`INTERNAL_ERROR` (500) として surface する。発生条件（旧 format_version の disk ファイル上書き）は通常運用では起きないため。recovery 手順は環境変数 `LIZYSTUDIO_ALLOW_LEGACY_WRITE=1`。

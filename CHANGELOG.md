@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
+A job-lifecycle release: a Resume of a failed Tune finishes the trials that are left (P-0136), a delete waits for the trainings that it stops (P-0137), and lizyml 0.27 lets a paused Tune go on with new random draws (P-0135). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+
 ### Upgrade notes
 
-- **Finish a paused Tune before the upgrade (P-0135, #876).** lizyml moves from 0.24 to 0.27, and a Tune is continued only by the lizyml minor that wrote it. A Tune that was paused after at least one finished trial, and Re-tune and Resume of an earlier Tune, answer `400 PICKLE_INCOMPATIBLE`; start a new Tune instead. A Tune paused before its first trial can still be resumed. Completed jobs keep their metrics, plots, inference and exports.
+- **Finish a paused Tune before the upgrade (P-0135, #876).** lizyml moves from 0.24 to 0.27, and a Tune is continued only by the lizyml minor that wrote it. A Tune that was paused after at least one finished trial, and Re-tune and Resume of a Tune from an earlier version, are refused; start a new Tune instead. The answer is `400 PICKLE_INCOMPATIBLE`, or `400 CHECKPOINT_MISSING` when the job has no checkpoint or no study of its own: no trial finished, or, for Resume, the job is itself a Re-tune or Resume. As before, Re-tune does not check the version of a checkpoint that has no record of it (no `model_meta.json`), and starts. A Tune paused before its first trial can still be resumed. Completed jobs keep their metrics, plots, inference and exports.
+- **A client that resumes jobs must not send `n_trials` (P-0136).** `POST /api/jobs/{id}/resume` answers 422 to a request that names it.
+- **A client that deletes jobs gets new refusals (P-0137).** `DELETE /api/jobs/{id}` first waits up to 12 seconds for trainings and saves to end, so the whole request can take longer. When they have not ended, it answers `409 JOB_STOPPING` and deletes nothing; repeat it then. Without `cascade=true` it now refuses a job with an active grandchild too (`409 PARENT_HAS_ACTIVE_CHILDREN`). Re-tune, Resume and Unpause of a job that is being deleted, and saving an inference on it, answer `409 JOB_BEING_DELETED` while its record is still there, and `404 JOB_NOT_FOUND` as soon as the record is removed.
+- **A Fit with a seed out of range can be refused at once (P-0135).** While the memory budget is on, which is the default, `POST /api/workspace/fit` answers `422 VALIDATION_ERROR` and creates no job. It used to return a job that then failed. Without the budget, and for a Tune, the job still starts and fails, now with a message that names the range.
 
 ### Changed
 
@@ -18,15 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BackendAdapter` has two more methods, `verify_study_resumable` and `copy_study_for_resume` (P-0136, #733).
 - `DELETE /api/jobs/{id}` waits up to 12 seconds for a training, or for a request that is saving, to end before it removes anything (P-0137, #626). When that has not ended, it answers `409 JOB_STOPPING` and deletes nothing; descendants that were asked to stop stay stopped, and the delete can be repeated.
   - Without `cascade=true` it now also refuses a job with an active grandchild (`409 PARENT_HAS_ACTIVE_CHILDREN`), not only one with an active child.
-  - While a job is being deleted, Re-tune, Resume and Unpause of it, and saving an inference on it, answer `409 JOB_BEING_DELETED`.
+  - While a job is being deleted and its record is still there, Re-tune, Resume and Unpause of it, and saving an inference on it, answer `409 JOB_BEING_DELETED`. The record is removed first; from then on they answer `404 JOB_NOT_FOUND`.
 
 ### Fixed
 
 - A Tune that is paused early and resumed goes on with new random draws (P-0135, #876). lizyml started its random phase again after a pause, so the first trials after it repeated earlier ones. In a measured Tune of 8 trials paused after 4, 4 different settings were tried before, and 8 now. A search space with few settings can still repeat one.
 - Resume of a failed Tune finishes the trials that are left (P-0136, #733). It used to fail for a Tune that stopped in its first round, or in a later round whose budget differs from the number the page sent, and it added trials to a Tune that had finished them and failed in its final training. The new job now continues a copy of the stopped study, by the same rules as an unpause, and when every trial has run it only repeats the final training. It keeps that copy, so it can be resumed itself, and it can be re-tuned after the original job is deleted.
   - A Tune that cannot be continued is refused with the reason before a job is created: one that finished no trial, one whose last round ended with every trial failed, one written by another lizyml minor, and a Re-tune child, which keeps no study of its own.
-- A deleted job no longer comes back (P-0137, #626). When a job was deleted together with a Re-tune or Resume that was still running, that training went on for a moment and created its folder again, with a log and sometimes results in it, and a running job further down the chain was not asked to stop at all. The delete now stops them and waits for them.
-  - An inference whose job is deleted while it runs answers `404 JOB_NOT_FOUND`. It used to create the job's folder again to save the result.
+- A training that is still running no longer brings a deleted job back (P-0137, #626). When a job was deleted together with a Re-tune or Resume that was still running, that training went on for a moment and created its folder again, with a log and sometimes results in it, and a running job further down the chain was not asked to stop at all. The delete now stops them and waits for them.
+  - Not covered: a job whose record the file system refuses to remove stays in the list. When a job in the middle of a chain of Re-tunes was deleted before, or its record cannot be read, a Re-tune further down can still write to the first job while that one is deleted.
+  - An inference whose job is gone when its result is to be saved answers `404 JOB_NOT_FOUND`. It used to create the job's folder again to save the result. When the model file is already gone as the inference loads the model, the answer is still `500 BACKEND_ERROR`.
   - One job with an unreadable `meta.json` no longer makes the delete of every other job fail.
   - When a delete fails, the page shows the server's reason, and not only "Failed to delete job".
 - A seed outside 0 to 4294967295 is refused before any training, with the range in the message (P-0135, #876). It used to end as a failed job whose error did not name the setting. While the memory budget is on, a Fit is refused before a job is created, and the answer names the setting.
@@ -77,6 +85,7 @@ A workspace-consistency release: while a job holds the workspace, its configurat
 - Opening a job while it is deleted answers `404 JOB_NOT_FOUND`, not `500`, when a file is missing and the job's record is gone. A request that read the record just before can still answer `200` with the job, with or without its result, and one that meets a delete that could not remove the record can still answer `500` (P-0132).
 - When some files of a deleted job cannot be removed, the server log now says so and names the job (P-0132).
 - Resume of a paused Tune, Re-tune and Resume of a failed Tune no longer fail with `DATA_MISMATCH` when other data is loaded while the job is starting (P-0133, #851). The job trains on the data that the request checked, and the Workspace shows the newer data.
+  - A Re-tune or Resume that ends at its start because its data is gone is named in `current_job_id` although it trains nothing. The id is written before the active slot is free again, so it no longer replaces the id of a job that was started after it. It is not written when the workspace was reset after the launcher read the reset generation (the epoch) of the workspace, which it does after the job is created.
 - A Re-tune or a Resume of a failed Tune no longer trains when the workspace is reset, and the same data loaded again, after its request checked the data and before its job was created. The job fails with "No data loaded in workspace; cannot re-tune" (P-0133). A reset while the job waits for the previous one to end cancels it, as before; the answer is `409 JOB_CONFLICT` when data was loaded again by then, except for a request that began without data, which now answers `200`.
 - A Tune that was paused more than once before its first trial can be resumed. The second Resume answered `400 PICKLE_INCOMPATIBLE`, and the job had to be cancelled and started again (P-0134, #849).
 - The preview of a Parquet file shows a missing value as an empty cell also in a category, a nullable number or boolean, a date or a duration column (#855). `GET /api/workspace/data/preview` answered `500` when a previewed row had one, so the Workspace page could not use the file.

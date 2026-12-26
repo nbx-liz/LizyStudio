@@ -16,9 +16,10 @@ from tests.p0134_support import (
     unpause,
 )
 
-pytestmark = [pytest.mark.integration, needs_proc]
+pytestmark = pytest.mark.integration
 
 
+@needs_proc
 @pytest.mark.parametrize("pauses", [2, 4])
 def test_repeated_subprocess_pauses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pauses: int
@@ -46,6 +47,7 @@ def test_repeated_thread_pauses(
         assert_completed(client, job_id)
 
 
+@needs_proc
 def test_repeated_pauses_across_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
