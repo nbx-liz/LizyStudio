@@ -78,17 +78,24 @@ def _stop_descendant(
         return None
     if header is None or (token is None and header.status != "pending"):
         return None
-    job = lc._meta.load_meta_job(job_id)
-    lc._write_status_locked(
-        job_id,
-        "cancelled",
-        error=None,
-        completed_at=datetime.now(UTC).isoformat(),
-        metadata_only=True,
-    )
+    try:
+        job = lc._meta.load_meta_job(job_id)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Cannot read descendant job %s", job_id, exc_info=True)
+        job = None
+    else:
+        lc._write_status_locked(
+            job_id,
+            "cancelled",
+            error=None,
+            completed_at=datetime.now(UTC).isoformat(),
+            metadata_only=True,
+        )
     if token is not None:
         lc._revoke_locked(job_id)
     lc._settle_flags_and_slot_locked(job_id, "cancelled")
+    if job is None:
+        return None
     return lc._effects(
         job, Outcome(status="cancelled", code=CANCELLED_CODE, message=CANCELLED_MESSAGE)
     )

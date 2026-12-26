@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lizystudio.services import jobs
+from lizystudio.services import jobs, training_retune
 from tests.lifecycle_seed import seed_status
-from tests.p0127_support import launch, use_subprocess
+from tests.p0127_support import Launches, launch, use_subprocess
 from tests.p0137_support import assert_clean, assert_mark_count
 from tests.regression.p0119_harness import Call, Env, Gate, env, metric
 from tests.test_p0137_delete import parent_and_child
@@ -50,6 +51,108 @@ def test_cascade_removes_child_with_broken_results(
         assert metric(env.client, "tune", "cancelled") == before + 1
     if hasattr(env.store._lc, "writers"):
         assert_clean(env.store, [root, child])
+
+
+@pytest.mark.parametrize("damage", ["null_config", "null_data_ref", "missing_data_ref"])
+@pytest.mark.parametrize("mode", ["thread", "subprocess"])
+def test_cascade_removes_unreadable_pending_child(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    damage: str,
+    mode: str,
+) -> None:
+    if mode == "subprocess":
+        use_subprocess(monkeypatch)
+    root, _ = parent_and_child(env, 1)
+    damaged = new_child(env, root, "pending")
+    healthy = new_child(env, root, "pending")
+    path = env.store.path_for(damaged, "meta")
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "null_config":
+        row["config"] = None
+    elif damage == "null_data_ref":
+        row["data_ref"] = None
+    else:
+        del row["data_ref"]
+    path.write_text(json.dumps(row), encoding="utf-8")
+    before = metric(env.client, "tune", "cancelled")
+    response = env.client.delete(f"/api/jobs/{root}?cascade=true")
+    assert response.status_code == 200, response.text
+    ids = [root, damaged, healthy]
+    assert sorted(response.json()["removed_job_ids"]) == sorted(ids)
+    assert all(not env.store.job_dir(job_id).exists() for job_id in ids)
+    assert env.rec.terminal_frames(damaged) == []
+    assert env.rec.terminal_frames(healthy) == ["error:JOB_CANCELLED"]
+    assert env.rec.writes_of(damaged, "cancelled") == 0
+    assert metric(env.client, "tune", "cancelled") == before + 1
+    assert any(
+        record.levelname == "WARNING"
+        and damaged in record.getMessage()
+        and record.exc_info is not None
+        for record in caplog.records
+    )
+    assert_clean(env.store, ids)
+
+
+@pytest.mark.parametrize("mode", ["thread", "subprocess"])
+def test_cascade_revokes_unreadable_child_inside_join(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    root, parent = parent_and_child(env, 1)
+    if mode == "subprocess":
+        use_subprocess(monkeypatch)
+    launches = Launches(monkeypatch)
+    gate = Gate()
+    monkeypatch.setattr(
+        training_retune,
+        "_join_previous_thread",
+        gate.wrap(training_retune._join_previous_thread),
+    )
+    request = Call(lambda: launch(env, f"/api/jobs/{parent}/retune"))
+    try:
+        gate.wait_reached()
+        child = env.store.active_job_id
+        assert child is not None
+        token = env.store._lc._tokens[child]
+        assert env.status(child) == "running"
+        path = env.store.path_for(child, "meta")
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row["config"] = None
+        path.write_text(json.dumps(row), encoding="utf-8")
+        rmtree = jobs.shutil.rmtree
+        settled = []
+
+        def observe_removal(path: Any, *args: Any, **kwargs: Any) -> None:
+            if Path(path) == env.store.job_dir(root):
+                # Removal holds the lock and also revokes tokens as a fallback.
+                # Admission must already have settled the child at this point.
+                settled.append(
+                    (
+                        env.store._lc._tokens.get(child) != token,
+                        env.store.active_job_id,
+                    )
+                )
+            rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr(jobs.shutil, "rmtree", observe_removal)
+        response = env.client.delete(f"/api/jobs/{root}?cascade=true")
+        assert response.status_code == 200, response.text
+        assert all(not env.store.job_dir(j).exists() for j in [root, child])
+        assert settled == [(True, None)]
+    finally:
+        gate.release.set()
+    assert_error(request.result(), 409, "JOB_CONFLICT")
+    assert launches.threads == []
+    assert env.trainer.tune_calls == 0
+    assert env.rec.writes_of(child, "cancelled") == 0
+    assert env.rec.terminal_frames(child) == []
+    assert env.store.get_locked_child(parent) is None
+    assert env.store.active_job_id is None
+    assert all(not env.store.job_dir(j).exists() for j in [root, child])
+    assert_clean(env.store, [root, child])
 
 
 @pytest.mark.parametrize("mode", ["thread", "subprocess"])

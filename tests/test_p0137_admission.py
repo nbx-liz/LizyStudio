@@ -6,14 +6,57 @@ from typing import Any
 
 import pytest
 
-from lizystudio.services import training
+from lizystudio.services import training, training_retune
 from lizystudio.services._job_lifecycle_types import Outcome
 from tests.p0127_support import Launches, launch, prepare, use_subprocess
 from tests.p0137_support import ObservedDelete, assert_clean
 from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
+from tests.test_p0137_delete import parent_and_child
 from tests.test_p0137_refusals import assert_error
 
 __all__ = ["env"]
+
+
+@pytest.mark.parametrize("mode", ["thread", "subprocess"])
+def test_retune_precheck_fails_after_cascade_delete(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    root, parent = parent_and_child(env, 1)
+    if mode == "subprocess":
+        use_subprocess(monkeypatch)
+    launches = Launches(monkeypatch)
+    gate = Gate()
+    monkeypatch.setattr(
+        training_retune,
+        "_join_previous_thread",
+        gate.wrap(training_retune._join_previous_thread),
+    )
+    request = Call(lambda: launch(env, f"/api/jobs/{parent}/retune"))
+    try:
+        gate.wait_reached()
+        child = env.store.active_job_id
+        assert child is not None
+        response = env.client.delete(f"/api/jobs/{root}?cascade=true")
+        assert response.status_code == 200, response.text
+        assert all(not env.store.job_dir(j).exists() for j in [root, child])
+        monkeypatch.setattr(env.ws, "dataframe", None)
+    finally:
+        gate.release.set()
+    response = request.result()
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] == child
+    assert env.rec.terminal_frames(child) == ["error:JOB_CANCELLED"]
+    assert all(not env.store.job_dir(j).exists() for j in [root, child])
+    listing = env.client.get("/api/jobs")
+    assert listing.status_code == 200, listing.text
+    assert not {root, child}.intersection(row["job_id"] for row in listing.json())
+    assert launches.threads == []
+    assert env.trainer.tune_calls == 0
+    assert env.store.get_locked_child(parent) is None
+    assert env.store.active_job_id is None
+    assert_clean(env.store, [root, child])
 
 
 @pytest.mark.parametrize("mode", ["thread", "subprocess"])
