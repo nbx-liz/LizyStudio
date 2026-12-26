@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from lizystudio.api import jobs as jobs_api
-from lizystudio.services import training, training_retune
+from lizystudio.backends.exceptions import IncompatibleFormatVersionError
+from lizystudio.services import jobs, training, training_retune
 from lizystudio.services._job_lifecycle_types import Outcome
 from tests.p0127_support import Launches, launch, prepare, use_subprocess
 from tests.p0137_support import ObservedDelete, assert_clean, assert_mark_count
@@ -23,18 +26,35 @@ def test_non_cascade_refuses_paused_descendant(env: Env) -> None:
     root, parent = parent_and_child(env, 2)
     child = new_child(env, parent, "paused")
     statuses = {root: "completed", parent: "completed", child: "paused"}
+    before = {
+        job_id: env.store.path_for(job_id, "meta").read_bytes() for job_id in statuses
+    }
     for target in [root, parent]:
         response = env.client.delete(f"/api/jobs/{target}")
         assert_error(response, 409, "PARENT_HAS_ACTIVE_CHILDREN")
         assert response.json()["error"]["details"]["active_children"] == [child]
         assert {job_id: env.status(job_id) for job_id in statuses} == statuses
         assert all(env.store.job_dir(job_id).is_dir() for job_id in statuses)
+        assert {
+            job_id: env.store.path_for(job_id, "meta").read_bytes()
+            for job_id in statuses
+        } == before
         assert_clean(env.store, list(statuses))
 
 
-@pytest.mark.parametrize("content", ["not JSON", "null", '{"format_version":999}'])
+@pytest.mark.parametrize(
+    ("content", "expected_error"),
+    [
+        pytest.param("not JSON", json.JSONDecodeError, id="invalid-json"),
+        pytest.param("null", AttributeError, id="null"),
+        pytest.param(None, IncompatibleFormatVersionError, id="future-version"),
+    ],
+)
 def test_non_cascade_refuses_live_descendant_through_bad_header(
-    env: Env, monkeypatch: pytest.MonkeyPatch, content: str
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    content: str | None,
+    expected_error: type[Exception],
 ) -> None:
     root, parent = parent_and_child(env, 2)
     training_gate = Gate()
@@ -46,13 +66,23 @@ def test_non_cascade_refuses_live_descendant_through_bad_header(
         child = response.json()["job_id"]
         training_gate.wait_reached()
         assert env.status(child) == "running"
-        env.store.path_for(parent, "meta").write_text(content, encoding="utf-8")
+        meta_path = env.store.path_for(parent, "meta")
+        if content is None:
+            row = json.loads(meta_path.read_text(encoding="utf-8"))
+            row["format_version"] = 999
+            content = json.dumps(row)
+        meta_path.write_text(content, encoding="utf-8")
+        with pytest.raises(expected_error):
+            env.store._meta.read_header(parent)
         ids = [root, parent, child]
         observation = ObservedDelete(monkeypatch, env.store, ids)
         observation.wait.release.set()
+        wait_for_writers = Mock(wraps=jobs.wait_for_writers)
+        monkeypatch.setattr(jobs, "wait_for_writers", wait_for_writers)
         response = env.client.delete(f"/api/jobs/{root}")
         assert_error(response, 409, "PARENT_HAS_ACTIVE_CHILDREN")
         assert response.json()["error"]["details"]["active_children"] == [child]
+        assert wait_for_writers.call_count == 0
         assert not observation.wait_started.is_set()
         assert not env.store.is_cancel_requested(child)
         for job_id in ids:
@@ -63,18 +93,37 @@ def test_non_cascade_refuses_live_descendant_through_bad_header(
         join_worker(env.client)
     assert env.status(child) == "completed"
     assert env.client.delete(f"/api/jobs/{root}").status_code == 200
+    assert wait_for_writers.call_count == 1
     assert_clean(env.store, ids)
 
 
-def test_cascade_removes_running_child_without_settling(env: Env) -> None:
+def test_cascade_removes_running_child_without_settling(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, _ = parent_and_child(env, 1)
     child = new_child(env, root, "running")
     ids = [root, child]
     assert env.status(child) == "running"
     assert_clean(env.store, ids)
+    flags = env.store._lc._flags
+    request_cancel = flags.request_cancel
+    cancel_requests: list[str] = []
+
+    def record_cancel(job_id: str) -> None:
+        cancel_requests.append(job_id)
+        request_cancel(job_id)
+
+    monkeypatch.setattr(flags, "request_cancel", record_cancel)
+    try:
+        env.store.request_cancel(root)
+        assert cancel_requests == [root]
+    finally:
+        env.store.clear_cancel(root)
+    assert not env.store.is_cancel_requested(root)
     before = metric(env.client, "tune", "cancelled")
     response = env.client.delete(f"/api/jobs/{root}?cascade=true")
     assert response.status_code == 200, response.text
+    assert child not in cancel_requests
     assert set(response.json()["removed_job_ids"]) == set(ids)
     assert all(not env.store.job_dir(job_id).exists() for job_id in ids)
     assert env.rec.writes_of(child, "cancelled") == 0
