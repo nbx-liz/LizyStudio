@@ -1439,13 +1439,13 @@ v2 で構築した基盤の上に、Widget 運用知見の移植・UX 改善・�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-24a | Frontend で workspace state を localStorage / IndexedDB に persist（or 既存 GET /status を活用） | 🟡 | — |
-| v3-24b | `beforeunload` で form ダーティ警告（dirty config を保存しないとロストする旨） | 🟡 | — |
-| v3-24c | Playwright で reload 後の data + config + running job 復元を Visual diff verification | 🟡 | — |
+| v3-24a | Frontend で workspace state を localStorage / IndexedDB に persist（or 既存 GET /status を活用） | ✅ v0.5.0 で release | #429 |
+| v3-24b | `beforeunload` で form ダーティ警告（dirty config を保存しないとロストする旨） | ✅ v0.5.0 で release | #430 |
+| v3-24c | Playwright で reload 後の data + config + running job 復元を Visual diff verification | ✅ v0.5.0 で release | #435 |
 
 **DoD:**
-- [ ] reload 後 30s 以内に form / data / progress が前と同じ状態
-- [ ] dirty config がある状態で reload 試行 → confirm ダイアログ表示
+- [x] reload 後 30s 以内に form / data / progress が前と同じ状態（E2E 2 本は Nightly で実行。PR の CI に戻すのは #617）
+- [x] dirty config がある状態で reload 試行 → confirm ダイアログ表示
 
 ---
 
@@ -1463,13 +1463,13 @@ v2 で構築した基盤の上に、Widget 運用知見の移植・UX 改善・�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-25a | `tests/regression/test_format_version_migration_matrix.py` で v0 → v1 → v2 の round-trip | 🟡 | — |
-| v3-25b | CI workflow で過去 fixture (v0 / v1) を fetch + load + 新 release で save → load → 同値 assertion | 🟡 | — |
-| v3-25c | 古い format_version を read-only で開く保護 (CLI の write モードで明示的にエラー) | 🟡 | — |
+| v3-25a | `tests/regression/test_format_version_migration_matrix.py` で v0 → v1 → v2 の round-trip | ✅ v0.5.0 で release | #432 |
+| v3-25b | CI workflow で過去 fixture (v0 / v1) を fetch + load + 新 release で save → load → 同値 assertion | ✅ v0.5.0 で release | #436 |
+| v3-25c | 古い format_version を read-only で開く保護 (CLI の write モードで明示的にエラー) | ✅ v0.5.0 で release | #434 / #438 |
 
 **DoD:**
-- [ ] CI で migration matrix が gating
-- [ ] 古い workspace を新 CLI で開いても `LIZYSTUDIO_ALLOW_LEGACY_READ=1` 無しに data destruction が起きない
+- [x] CI で migration matrix が gating（`format-version-matrix` job。必須 check にするのは #618）
+- [x] 古い workspace を新 CLI で開いても `LIZYSTUDIO_ALLOW_LEGACY_WRITE=1` 無しに data destruction が起きない
 
 ---
 
@@ -1502,8 +1502,8 @@ v2 で構築した基盤の上に、Widget 運用知見の移植・UX 改善・�
 `docs/v0.4-business-readiness-plan.md` §7 を本 v3-17〜v3-26 で消化する。すべての DoD が green、かつ:
 
 - [ ] 24h Tune が SIGKILL / network 切断 / browser リロードで再開可能（INV-3 / INV-4）
-- [ ] ブラウザリロード後に data + config + 進行中 job が完全復元（v3-24）
-- [ ] format_version migration matrix が CI で gating（v3-25）
+- [x] ブラウザリロード後に data + config + 進行中 job が完全復元（v3-24、学習中の復元は v3-33）
+- [x] format_version migration matrix が CI で gating（v3-25）
 - [ ] Slot release が 6 経路全てで test カバー済（INV-1）
 - [ ] 業務利用 KPI (`docs/business-use-definition.md` v0.2 §16) 達成
 
@@ -1713,10 +1713,10 @@ HISTORY P-0135（2026-12-25 accepted）。lizyml の範囲を `>=0.27.0,<0.28.0`
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-41a | 依存、fixture の撮り直し、0.24 の job の見本、seed の分類、Fit の 422 の `path`、起動を断られた理由の表示 | 🔄 PR 作成中 | — |
+| v3-41a | 依存、fixture の撮り直し、0.24 の job の見本、seed の分類、Fit の 422 の `path`、起動を断られた理由の表示 | ✅ merged 2026-12-25（`5e396c0`、0.13.0 で release） | #878 |
 
 **DoD:**
-- [ ] P-0135 の Acceptance Criteria 1〜7 を満たす
+- [x] P-0135 の Acceptance Criteria 1〜7 を満たす（#878）
 
 ---
 
@@ -1726,10 +1726,10 @@ HISTORY P-0136（2026-12-25 accepted）。Resume の子は、元の job の stud
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-42a | adapter の確認と写し、`run_resume`、API の `n_trials` の廃止と起動前の確認、画面の Resume の dialog | 🔄 実装中 | — |
+| v3-42a | adapter の確認と写し、`run_resume`、API の `n_trials` の廃止と起動前の確認、画面の Resume の dialog | ✅ merged 2026-12-26（`b8b66d3`、0.13.0 で release） | #881 |
 
 **DoD:**
-- [ ] P-0136 の Acceptance Criteria 1〜8 を満たす
+- [x] P-0136 の Acceptance Criteria 1〜8 を満たす（#881）
 
 ---
 
@@ -1739,16 +1739,16 @@ HISTORY P-0137（2026-12-26 accepted）。削除は、対象の job に書く wo
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-43a | 書き手の数と「削除中」の印、3 段の削除、起動・推論の保存・unpause の拒否、画面の削除の dialog | 🔄 実装中 | — |
+| v3-43a | 書き手の数と「削除中」の印、3 段の削除、起動・推論の保存・unpause の拒否、画面の削除の dialog | ✅ merged 2026-12-26（`7aa5eeb`、0.13.0 で release） | #883 |
 
 **DoD:**
-- [ ] P-0137 の Acceptance Criteria 1〜22 を満たす
+- [x] P-0137 の Acceptance Criteria 1〜22 を満たす（#883、test の不足は #887 と #889）
 
 ---
 
 ## 採番ガイダンス（v3-28 以降）
 
-- 新規 Proposal は **P-0102** 以降を起票（P-0101 = 2026-05-05 metric-compat watchlist Decision、P-0099 = 2026-05-06 R-1 invariants）。
+- 新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。この文書に番号は書かない（古くなり、番号が重なるため。#629）。
 - 仕様変更を伴う作業は HISTORY.md に Proposal → 本 PLAN.md にフェーズ追加（`v3-27` = P-0119、`v3-28` = P-0120、`v3-29` = P-0124 + P-0122、`v3-30` = P-0118、`v3-31` = P-0125、`v3-32` = P-0126、`v3-33` = P-0127、`v3-34` = P-0128、`v3-35` = P-0129、`v3-36` = P-0130、`v3-37` = P-0131（PR #863）、`v3-38` = P-0132、`v3-39` = P-0133、`v3-40` = P-0134、`v3-41` = P-0135、`v3-42` = P-0136、`v3-43` = P-0137、次は `v3-44`...）の順で進める。
 - 詳細な未着手バックログは `docs/ROADMAP.md` を参照。
 - v0.6+ 候補: 第 2 backend (Issue #403)、Tailwind v4 (#125)、P-0087 Phase 3、LLM 統合、PyTorch backend、監査ログ・認証。

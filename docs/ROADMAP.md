@@ -6,7 +6,7 @@
 - このファイルは **横串インデックス** であり、詳細はリンク先で確認すること。
 - 着手する際は HISTORY に Proposal を起票（変更ゲート対象の場合）→ PLAN にフェーズ追加 → 実装、の順で進める。
 
-最終更新: 2026-12-25（**v0.12.0 の release 準備**: P-0127（#844、Issue #617）・P-0128（#850、Issue #719）・P-0129（#852 / #853、Issue #843）・P-0130（#860、Issue #819）・P-0131（#863、Issue #727）・P-0132（#864、Issue #856）・P-0133（#866、Issue #851）・P-0134（#867、Issue #849）と #855（#857）・#622（#859）・#836（#858）を 0.12.0 で出す。Issue #617 は Nightly の 10 回の記録を取るまで open。以下は 2026-12-23 時点の記述: **v0.11.0 shipped**: lizyml 0.24 への追従（#835、Issue #829、`>=0.24.0,<0.25.0`）・P-0118（#838、Issue #729）・P-0125（#839、Issue #625）・P-0126（#840、Issue #621）と #616（#837）。Issue #729 は W の記録を取るまで open。以下は 2026-12-22 時点の記述: **v0.10.0 shipped**: P-0124 と P-0122（#803、Issue #799 root 1 / #734）。以下は 2026-11-27 時点の記述: **v0.9.0 の release 準備**: P-0120（#776）・P-0110（#781、Issue #536）・P-0121（#784、Issue #777）を 0.9.0 で出す。P-0111（#528）と #734 / P-0122 は 0.9.0 に含めない（owner 2026-11-27、§3）。以下は 2026-11-20 時点の記述: **P-0119 accepted**（job lifecycle の遷移 primitive、Issue #613 / #697、§3）、PR #768（PR-A + PR-B）merged、**v0.8.1** で release（#612 / #614 / #617 step 1 と同梱）。以下は 2026-11-05 時点の記述: **v0.8.0 = P-0117 lizyml 0.21.1 追従**（子 PR 4 本、#749〜#752、Issue #748）。release 待ち（owner が main への merge の直前に確かめる）。P-0110 + P-0111 の release window は v0.9.0 に繰り下げ（owner 2026-11-05）。以下は 2026-10-22 時点の記述: **v0.7.0 = P-0116 lizyml 0.20 追従**（統合ブランチ `feat/lizyml-020` の子 PR 8 本、#722）。P-0110 + P-0111 の release window は v0.8.0 に繰り下げ（版番号は過去の基準による、owner 2026-10-22）。以下は 2026-05-24 時点の記述: **v0.6.4 release 済 (2026-05-23, PyPI `lizystudio==0.6.4`)** — bug-fix + test-infrastructure patch。bundles: #555 (#554 R-1.4 unpause INV-4 fix + #527 `_assert_inv_t3` re-enable), #560 (#559 inference in-flight guard), #558 (#538 PUT_BUDGET fan-out 8/8 surfaces), #561 (#539 mutation+PBT infra), #557 (paths-filter Phase 1), #556 (P-0110/P-0111 Decisions)。挙動・API・format_version 変更なし、`STUDIO_FORMAT_VERSION` は 2 維持。直近の Tier 1 next は v0.7.0 release window 着手判断（**P-0110 RFC 9457 + P-0111 Tune-tab write path** の同 release 内同時実装が承認済）。その他の open issue は 🔒 **#452-b** (2nd-adapter gated) / 🔒 **#488** (Vite Rolldown gated)）
+最終更新: 2026-12-26（**v0.13.0 の release 準備**: P-0135（#878、Issue #876）・P-0136（#881、Issue #733）・P-0137（#883、Issue #626。test は #887〔#886〕と #889〔#862〕）と、#870（#874）・#862 の P-0130 の test（#890）・#854（#888）を 0.13.0 で出す。次の計画は §5。過去の release の内容は `CHANGELOG.md`、決定の経緯は `HISTORY.md` にある）
 
 ---
 
@@ -61,6 +61,11 @@
 | `docs/ui-config-sync-audit-2026-04.md` | Issue #249 起点の Workspace form config-sync 監査 | 2026-04-23 |
 | `docs/v0.4-business-readiness-plan.md` | v0.4「業務利用可能」化の Phase 別計画（R-1〜R-5） — R-1/R-2/R-4.1 は v0.5.0 で着地、R-3.1〜3.3 のみ v0.6+ deferred | 2026-05-07 |
 | `docs/v3-20-tune-resume-design.md` | v3-20 (R-1.4 Tune resume) 設計レビュー資料 — v3-20a〜g で実装完了 | 2026-05-07 |
+| `docs/handoff-2026-05-10-post-h0079.md` | LizyML v0.15.0 のあとの引き継ぎ | 2026-05-10 |
+| `docs/handoff-2026-05-11-post-wave5.md` | Issue 整理 Wave 5 のあとの引き継ぎ | 2026-05-12 |
+| `docs/handoff-2026-05-12-post-wave6.md` | Issue 整理 Wave 6 の途中の引き継ぎ | 2026-05-13 |
+| `docs/handoff-2026-05-13-wave6-complete.md` | Issue 整理 Wave 6 の完了の引き継ぎ | 2026-05-16 |
+| `docs/handoff-2026-05-16-p0109-shipped.md` | P-0109 の完了の引き継ぎ（v0.6.1 で release） | 2026-05-16 |
 | `docs/pre-v05-handoff-2026-05-05.md` | v0.5 着手前 MUST/SHOULD/OPTIONAL 13 件の作業内訳 — 全件消化済 | 2026-05-07 |
 
 ### Project Chrome（外部向け）
@@ -158,7 +163,7 @@
 
 ## 3. アクティブ：仕様変更を伴う Proposal
 
-> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は merge 済みで、0.12.0 で release する（PLAN v3-33〜v3-40）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal は **P-0107 以降**を採番。
+> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は 0.12.0 で release した（PLAN v3-33〜v3-40）。P-0135〜P-0137 は merge 済みで、0.13.0 で release する（PLAN v3-41〜v3-43）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。
 
 ### 3.-1 v0.5 R-1 / R-2 / R-4 Proposal 群（P-0099, P-0102, P-0103 — すべて着地済）
 
@@ -182,9 +187,9 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
-- **P-0137** (🔄 実装中、Issue #626, PLAN v3-43): 削除は、対象の job に書く worker と要求が終わるのを待ってから directory を消す。12 秒で終わらなければ何も消さずに断る（Change Gate: 状態遷移、所有権、共有状態の不変条件、API）。
-- **P-0136** (🔄 実装中、Issue #733, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
-- **P-0135** (🔄 実装中、Issue #876, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。
+- **P-0137** (✅ merged to develop 2026-12-26、PR #883 `7aa5eeb`、0.13.0 で release, Issue #626 closed, PLAN v3-43): 削除は、対象の job に書く worker と要求が終わるのを待ってから directory を消す。12 秒で終わらなければ何も消さずに断る（Change Gate: 状態遷移、所有権、共有状態の不変条件、API）。
+- **P-0136** (✅ merged to develop 2026-12-26、PR #881 `b8b66d3`、0.13.0 で release, Issue #733 closed, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
+- **P-0135** (✅ merged to develop 2026-12-25、PR #878 `5e396c0`、0.13.0 で release, Issue #876 closed, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。
 - **P-0134** (✅ merged to develop 2026-12-25、PR #867 `8c27ec6`、0.12.0 で release, Issue #849 closed, PLAN v3-40): 最初の試行の前に 2 回以上一時停止した Tune を再開できる。確認が読み取りで作った空の `optuna.db` を、保存に失敗した study とみなさない（Change Gate: state-machine）。
 - **P-0133** (✅ merged to develop 2026-12-25、PR #866 `2e09b96`、0.12.0 で release, Issue #851 closed, PLAN v3-39): 起動した job が、要求が確かめたデータで学習する。確認のあとに読み込まれた別のデータで、起動し直しが `DATA_MISMATCH` で失敗しなくなる（Change Gate: concurrency-ownership, shared-state-invariant）。
 - **P-0132** (✅ merged to develop 2026-12-25、PR #864 `fccb53c`、0.12.0 で release, Issue #856 closed, PLAN v3-38): job の directory を lifecycle lock の 1 区間で消し、cascade delete と重なった cancel の 500 と残る directory をなくす（Change Gate: concurrency-ownership, shared-state-invariant）。残り: 削除のあとに書く worker は #626。
@@ -299,17 +304,19 @@
 
 ---
 
-## 5. アクティブ：Open Issues
+## 5. アクティブ：Open Issue と release の計画
 
-Wave 6 完了後の Open Issue は **4 件**（#451 / #453 は 2026-05-13 close 済、#27 / #28 / #125 は 2026-05-04 close 済、#360 / #384 / #403 / #404 / #405 も close 済）。
+open の Issue は [GitHub](https://github.com/nbx-liz/LizyStudio/issues) が正で、この文書に写さない（写しは古くなるため。#629）。ここには、owner が 2026-12-25 に採用した順番だけを書く。
 
-| Issue | タイトル | priority | 推奨アクション |
-|---|---|---|---|
-| **#452** | refactor(backend): reduce 5 over-50-line functions | tier-3 / low | **Wave 6.3** — 完了: `_workspace_metric_compatibility_errors`（P-0106 で obsolete）/ `workspace_reset`（#492）/ `_run_job_core`（#493）/ `run_job_in_subprocess`（#498）。残り 1 件: `backends/lizyml/lifecycle_mixin.py::tune`（167 行）— 「2nd-adapter 議論（§3.3）後」に gated |
-| **#474** | validation: surface inverted-range / log+low≤0 search-space errors early (deferred from P-0104 Wave 3.1a) | tier-3 / medium | backend `validate_config` で `parse_space()` に通して `search_space_invalid` を早期 surface |
-| **#488** | Migrate frontend to Vite 8 (Rolldown) — e2e `/api/ws` proxy regression blocks the bump | priority-low / area-frontend | vite は v6 据え置き、dependabot.yml で semver-major ignore（PR #489）。Vite 8 dev server が e2e proxy を壊す（`project_vite8_migration_held`） |
-| **#495** | chore(ops): weekly stale-doc audit cron (#456 L5, deferred follow-up) | tier-3 / low | `scripts/audit_stale_docs.py` + `.github/workflows/audit-stale-docs.yml`（cron weekly）+ tracking issue 自動更新 |
-| **#513** | observability(api): log every StudioError in `studio_error_handler` (R-3.1 precursor) | enhancement / small | `api/errors.py::studio_error_handler` に WARNING-level log を 1 行追加（`code` / `status_code` / method / path、PII なし）。R-3.1 typed-error 体系（v0.6+ deferred）への precursor。**v0.6.0 検証中に発見した観測性ギャップ**: 4xx 系 StudioError は uvicorn access log のみで `code` が grep できないため、ユーザ報告のエラーが事後追跡不能 |
+| release | Issue（着手順） |
+|---|---|
+| v0.14.0 | #620 → #799 → #788 → #804 |
+| v0.15.0 | #628 → #732・#871・#868・#861 → #827 → #875 |
+| 並行 | #618・#619・#717、Dependabot の更新 |
+| 記録を待つ | #617（Nightly で 10 回続けて 1 度目で通る）、#729（W の記録） |
+| いまは着手しない | #623・#624・#762・#488・#579・#848 |
+
+第 2 の ML backend（§3.3、Epic #638）は、対象の library が未定のため計画に入れていない。
 
 ---
 
@@ -320,7 +327,7 @@ Wave 6 完了後の Open Issue は **4 件**（#451 / #453 は 2026-05-13 close 
 | `BLUEPRINT.md` | ✅ 2026-05-12 reconciled (Issue #453) | — | P-0099（`paused` state + INV-1〜7 + pause/unpause API + `WsPaused` + startup reconcile）/ P-0102（reload restoration）/ P-0103（`LegacyFormatProtectionError` + format-version matrix）/ P-0104〜P-0106 を §3.4 / §5.3 / §5.5 / §6.1 に反映。`tune(storage, study_name)` を §3.3.2 に追記 |
 | `HISTORY.md` Decision 記録 | ✅ 2026-05-12 P-0106 まで | — | v0.5.0 の P-0099〜P-0103、Tune workflow の P-0104〜P-0106 まで Decision 記録済 |
 | `PLAN.md` v3-N | ✅ 2026-05-13 v3-26 完了 | — | v3-16〜v3-26 全て着地（v3-26: P-0107 envelope + nightly pickle-compat matrix） |
-| `docs/architecture.md` / `api.md` / `adapter-guide.md` | ✅ 2026-05-01 reconciled | — | 棚卸し完了。`tests/contract/test_adapter_guide_method_names.py` で adapter-guide.md ↔ Protocol の drift を gating |
+| `docs/architecture.md` / `api.md` / `adapter-guide.md` | ✅ 2026-05-01 reconciled（`api.md` は 2026-12-26） | — | `tests/contract/test_api_reference_routes.py` が `api.md` の endpoint の行と実装のずれを止める。`tests/contract/test_adapter_guide_method_names.py` で adapter-guide.md ↔ Protocol の drift を gating |
 | `docs/architecture-as-implemented.md` | ✅ 2026-05-13 reconciled (Issue #453 / S-4 / #451) | — | `paused` state + INV-1〜7 を state diagram に反映、§5 を #451 後の `JobStore` → `_job_metadata`/`_job_active_slot`/`_job_control_flags`/`_job_lineage` 4-module 構成に更新 |
 | `docs/v0.4-business-readiness-plan.md` | ✅ 2026-05-13 (R-4.2 done) | — | R-1 / R-2 / R-4.1 / R-4.2 全て着地（R-4.2 は P-0107 envelope + nightly matrix）。残るは R-3.1〜R-3.3 (v0.6+ deferred) のみ。Tier 5 相当（ファイル移動はしない） |
 | `docs/issue-cleanup-plan-2026-05-10.md` | 🟡 2026-05-13 | 低 | Wave 1〜6 完了。残るは #452-b（2nd-adapter gated）+ #495（deferred tier-3）のみ。それらが片付いたら header に `Status: ✅ shipped` を付けて Tier 5 へ |
@@ -329,28 +336,11 @@ Wave 6 完了後の Open Issue は **4 件**（#451 / #453 は 2026-05-13 close 
 
 ---
 
-## 7. 推奨 Next Action（ROI 順 / 1 PR 単位）
+## 7. 推奨 Next Action
 
-> v0.5.0 リリース完了 (2026-05-07)。`issue-cleanup-plan-2026-05-10.md` Wave 1〜6 完了 (2026-05-13)。残るバックログは少数。
+次に着手するものは §5 の順番に従う。以前ここにあった候補のうち、残っているものも §5 にある。
 
-### Tier 1：直近の着手候補（ROI 順）
-
-1. **v0.9.0 release window kickoff** — P-0110 (RFC 9457 Problem Details) + P-0111 (Tune-tab write path Option A) の **同 release 内同時実装** が Decision 済。P-0110 は M-1 single-PR cutover (frontend + backend + docs + openapi-typescript regenerate 1 PR で揃え major bump)、P-0111 は Option A (2 経路許容 + criterion reword)。両者の Decision は HISTORY.md / Issue コメントに記録済、実装は cold start 可能。tier-4/medium-high → **2026-11-27 更新**: P-0110 は 0.9.0 で release（#781）。P-0111 は実装しない（#528 は not planned で close、REPLACE の seed が他の書き手と競合するため）。
-2. **mutmut + stryker nightly baseline review** — #561 で導入した nightly mutation-test ジョブの初回 baseline が出たら、score < 70% のモジュールに per-module follow-up Issue を起票（issue #539 の "Out of Scope" に記載のフォロー）
-3. **#452-b `lifecycle_mixin.tune` 分割** — 🔒 2nd-adapter 議論（§3.3）後に解禁。それまで着手しない
-4. **#488 Vite 8 移行** — 🔒 Rolldown 移行 / `/api/ws` proxy regression 解消後に着手
-
-> ~~#529 / #530 / #531 (Target-select 3-issue cluster)~~ ✅ 完了 (PR #532 / #533、2026-05-16〜17 着地。v0.6.2 でリリース)。Target click あたり PUT count 9 → 2、`saved=False` 0 件、`GET /split-preview` 400 解消。修正: (1) `MetricsChips` task-change useEffect を `configSeeded` prop で gate + `buildMergedConfig` に evaluation.metrics seed (#529); (2) `coalesceByReason` を patch+patch -> `kind: "patch-many"` merge に拡張 + `ConfigForm` auto-reset を `funnel.isFlushing()` で gate (#530); (3) #531 は #529 の symptom で auto-resolve。e2e regression spec `workspace-target-select-puts.spec.ts` で lock
->
-> ~~P-0109 PR-6 残作業~~ ✅ 完了 (#522 / #523 / #524、2026-05-16 着地。全 9 PR (#516〜#524) develop に着地、INV-T3 が `LizyMLAdapter.compute_effective_tuning` の SSOT で enforce、`useTuningSnapshot` hook + "Modified" badge 経由で frontend read path 完成、`TASK_DEFAULT_METRICS` frontend 定数削除、HISTORY Decision flip + ROADMAP / BLUEPRINT / architecture-as-implemented reconcile 完了)
->
-> ~~#513 (StudioError observability / R-3.1 precursor)~~ ✅ 完了 (PR #515、2026-05-14。`api/errors.py::studio_error_handler` で全 StudioError を WARNING level で log、`code` / `status_code` / method / path、PII なし、`details` は意図的に除外)
-
-> ~~v3-26 (R-4.2 Pickle compat nightly CI)~~ ✅ 完了 (PR #506 / P-0107 envelope + `scripts/pickle_compat_matrix.sh` + `.github/workflows/nightly.yml::pickle-compat` job) — v0.5 Exit Criteria の format/pickle 互換が完全に gating された。残る Exit #5 = 業務利用 KPI のみ要 verify
->
-> ~~#474 (P-0104 deferred — search-space 早期 validate)~~ ✅ 着地 (PR #507 / P-0108) — `BackendCore.validate_search_space` 追加 + `POST /tune` run-gate で 422、`PUT /config` は引き続き permissive。
-
-### Tier 2：v0.6 候補（要長期計画）
+### 長期の候補（計画に入れていない）
 
 - **第 2 ML backend 実装** — `BackendAdapter` 抽象の妥当性検証（候補: scikit-learn `Pipeline` / xgboost Native API / 他、未決 — §3.3）。これが見えてから #403 の `get_incompatible_metrics` 完全移行 + #452-b `lifecycle_mixin.tune` 分割が解禁される
 - **R-3.1〜R-3.3** — typed error 体系（`StudioError` に `code` / `recovery_hint` / `is_user_error` 必須化）— `docs/v0.4-business-readiness-plan.md` §4。本計画で残る唯一の未着手スコープ
@@ -374,14 +364,12 @@ Wave 6 完了後の Open Issue は **4 件**（#451 / #453 は 2026-05-13 close 
 | v3-25 | R-4.1 format_version migration matrix CI gate (P-0103) | ✅ 完了 (PR #432 + #434 + #436 + #438) |
 | v3-26 | R-4.2 Pickle compatibility nightly CI | ✅ 完了 (feat/v3-26-pickle-compat-nightly / P-0107) |
 
-直近の next: **v0.6.2 patch release**（#529 + #530 + #531 bundle、Target-select write-traffic reduction、リリース直前）。その後は上記 Tier 1 の #527 / #528 (P-0109 follow-up Issue)。v0.6 候補は上記 Tier 2 を参照。
-
 ---
 
 ## 8. 運用メモ
 
-- 新規 Proposal を起票するときは **P-0110 から採番**（P-0107 = `PICKLE_INCOMPATIBLE` structured envelope / v3-26、P-0108 = search-space run-gate / #474、いずれも 2026-05-13 着地。P-0109 = 2026-05-14 起票 → 2026-05-16 Approved & shipped (Option B, 全 9 PR 着地)、Tune 派生 SSOT 化）。`H-XXXX` 採番は終了。
-- 新規 PLAN フェーズは **v3-27 以降**を採番（v3-26 = R-4.2 Pickle compat、2026-05-13 着地で v0.5 phase 完全消化）。
+- 新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。`H-XXXX` の採番は終了。
+- 新規 PLAN フェーズの番号は、PLAN.md にある最後の `v3-N` の次。
 - E2E 単独追加（仕様変更なし）は HISTORY 起票不要、本 ROADMAP の §3 を更新するだけで OK。
 - 本 ROADMAP はステータス変更時に都度更新。タスク完了時は §1 へ移動、新規着手時は §2/§3/§4 へ追加する。
 - 古い ID（B-N coupling、A.M Phase A など）は履歴参照のためそのまま残す。検索性のため改名はしない。
