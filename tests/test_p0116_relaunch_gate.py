@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from lizystudio.backends.types import DataRef
 from lizystudio.services.jobs import JobStore
 from tests.lifecycle_seed import seed_job, seed_status
+from tests.p0136_support import seed_study_files
 
 pytestmark = pytest.mark.integration
 
@@ -89,9 +90,9 @@ def test_resume_refuses_a_stored_stratified_regression_config(
     )
     job.status = "failed"
     seed_job(_store(client), job)
-    _skip_checkpoint_gate(monkeypatch)
+    seed_study_files(_store(client).job_dir(job.job_id), job.job_id)
 
-    _assert_refused(client.post(f"/api/jobs/{job.job_id}/resume", json={"n_trials": 5}))
+    _assert_refused(client.post(f"/api/jobs/{job.job_id}/resume", json={}))
     assert _store(client).get_child_job_ids(job.job_id) == []
 
 

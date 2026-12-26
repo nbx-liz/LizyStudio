@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -205,6 +206,7 @@ def race_processes(
             )
         for index in range(2):
             wait_for_file(tmp_path / f"ready-{index}")
+        assert not ledger_file(jobs_dir, f"{kind}_{FIRST}").exists()
         (tmp_path / "release").touch()
         identifiers = []
         for child in children:
@@ -228,18 +230,27 @@ def _process(
     from lizystudio.services._id_ledger import IdLedger
 
     jobs_dir = Path(root)
+    path = Path(barrier)
+    target = ledger_file(jobs_dir, f"{kind}_{FIRST}")
+    open_file = os.open
+
+    def gated_open(filename, *args, **kwargs):
+        if os.fsdecode(filename) == str(target):
+            (path / f"ready-{index}").touch()
+            wait_for_file(path / "release")
+        return open_file(filename, *args, **kwargs)
+
     with pytest.MonkeyPatch.context() as patch:
         drawn = candidate_ids(patch, kind, FIRST, fallback)
         claim = IdLedger.claim
 
         def gated_claim(self: IdLedger, identifier: str) -> bool:
             # The import can call claim for existing directories. Synchronize
-            # the first draw for creation, after the import has finished.
+            # the ledger file's open for the first draw after import.
             if drawn == [FIRST] and identifier == f"{kind}_{FIRST}":
-                path = Path(barrier)
-                (path / f"ready-{index}").touch()
-                wait_for_file(path / "release")
-                won = claim(self, identifier)
+                with pytest.MonkeyPatch.context() as gate:
+                    gate.setattr(os, "open", gated_open)
+                    won = claim(self, identifier)
                 (path / f"claimed-{index}").write_text(str(won))
                 return won
             return claim(self, identifier)

@@ -243,12 +243,13 @@ def test_a_sigterm_without_a_cancel_still_ends_as_cancelled(
 
 @pytest.mark.parametrize("route", ["retune", "resume"])
 def test_a_running_child_refuses_a_pause_and_goes_on(route: str, app: App) -> None:
-    parent = app.env.parent(route)
+    parent = app.env.parent(route, open_resume=True)
     with app.env.app("subprocess") as client:
         load(client, app.env.data)
         app.children.hold("train")
         started = client.post(
-            f"/api/jobs/{parent.job_id}/{route}", json={"n_trials": 2}
+            f"/api/jobs/{parent.job_id}/{route}",
+            json={} if route == "resume" else {"n_trials": 2},
         )
         assert started.status_code == 200, started.text
         child_id = started.json()["job_id"]
@@ -262,7 +263,10 @@ def test_a_running_child_refuses_a_pause_and_goes_on(route: str, app: App) -> No
         app.children.release("train")
         done = finish(client, started)
         assert done["status"] == "completed", done["error"]
-        assert len(done["tune_result"]["trials"]) == 4
+        trials = parent.config["tuning"]["optuna"]["params"]["n_trials"]
+        assert len(done["tune_result"]["trials"]) == trials + (
+            2 if route == "retune" else 0
+        )
 
 
 def test_a_child_paused_before_the_update_can_only_be_cancelled(app: App) -> None:

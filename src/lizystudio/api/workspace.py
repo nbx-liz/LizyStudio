@@ -17,7 +17,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel  # noqa: F401
 
 import lizystudio.security as security
-from lizystudio.api._lifecycle_http import launch_reserved, teardown_active_job
+from lizystudio.api._lifecycle_http import (
+    LIFECYCLE_WAIT_INTERVAL,
+    LIFECYCLE_WAIT_TIMEOUT,
+    launch_reserved,
+    teardown_active_job,
+)
 from lizystudio.api._workspace_lock import (
     ArrivalEpochRoute,
     arrival_epoch,
@@ -69,6 +74,7 @@ from lizystudio.services.data import (
     get_preview,
     load_dataframe,
     make_data_ref,
+    split_preview_options,
 )
 from lizystudio.services.jobs import JobStore, get_job_store
 from lizystudio.services.memory_guard import fit_memory_errors
@@ -182,8 +188,8 @@ def workspace_status(
 # tune could force-release the slot seconds before the subprocess is
 # done tearing down, leaving a zombie child still writing to the
 # progress file while the parent has already accepted a new fit.
-_RESET_WAIT_TIMEOUT = 12.0
-_RESET_WAIT_INTERVAL = 0.05
+_RESET_WAIT_TIMEOUT = LIFECYCLE_WAIT_TIMEOUT
+_RESET_WAIT_INTERVAL = LIFECYCLE_WAIT_INTERVAL
 
 
 @router.post("/reset")
@@ -387,9 +393,7 @@ def data_split_preview(
     split_cfg = ws.config.get("split", {})
     strategy = split_cfg.get("method", "")
     n_splits = split_cfg.get("n_splits", 5)
-    gap = split_cfg.get("gap", 0)
-    max_train_size = split_cfg.get("max_train_size")
-    max_test_size = split_cfg.get("max_test_size")
+    gap, max_train_size, max_test_size = split_preview_options(split_cfg)
     n_rows = len(ws.dataframe)
     preview = compute_split_preview(
         n_rows,

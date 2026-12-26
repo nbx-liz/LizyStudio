@@ -29,6 +29,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
+
 from lizystudio.backends.exceptions import CheckpointIncompatibleError
 
 from .pickle_compat import MODEL_META, collect_pickle_versions, major_minor
@@ -65,34 +67,38 @@ def sidecar_path(storage: str) -> Path:
     return Path(storage[len(_SQLITE_PREFIX) :]).parent / MODEL_META
 
 
-def _read_sidecar(path: Path) -> dict[str, Any]:
+def _read_sidecar(path: Path, *, state: str = "paused") -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise _refusal(
-            f"The paused job has no checkpoint sidecar ({path.name}), so the "
+            f"The {state} job has no checkpoint sidecar ({path.name}), so the "
             "lizyml version that wrote its study is unknown.",
             kind="missing_meta",
-            suggested_fix="Start a new Tune; this paused study cannot be checked.",
+            suggested_fix=f"Start a new Tune; this {state} study cannot be checked.",
         ) from exc
     except (OSError, UnicodeDecodeError) as exc:
         # UnicodeDecodeError is a ValueError, not an OSError: bytes that are
         # not UTF-8 must refuse as corrupt, not escape as a 500.
-        raise _corrupt(path, exc) from exc
+        raise _corrupt(path, exc, state=state) from exc
     try:
         meta = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise _corrupt(path, exc) from exc
+        raise _corrupt(path, exc, state=state) from exc
     if not isinstance(meta, dict):
-        raise _corrupt(path, f"expected a JSON object, got {type(meta).__name__}")
+        raise _corrupt(
+            path, f"expected a JSON object, got {type(meta).__name__}", state=state
+        )
     return meta
 
 
-def _corrupt(path: Path, reason: object) -> CheckpointIncompatibleError:
+def _corrupt(
+    path: Path, reason: object, *, state: str = "paused"
+) -> CheckpointIncompatibleError:
     return _refusal(
-        f"The paused job's checkpoint sidecar ({path.name}) is unreadable: {reason}.",
+        f"The {state} job's checkpoint sidecar ({path.name}) is unreadable: {reason}.",
         kind="corrupt_meta",
-        suggested_fix="Start a new Tune; this paused study cannot be checked.",
+        suggested_fix=f"Start a new Tune; this {state} study cannot be checked.",
     )
 
 
@@ -106,16 +112,30 @@ def verify_same_lizyml_minor(storage: str) -> None:
             major.minor; ``missing_meta`` / ``corrupt_meta`` when the
             sidecar is absent or cannot be read.
     """
-    path = sidecar_path(storage)
-    meta = _read_sidecar(path)
+    verify_sidecar_minor(sidecar_path(storage), state="paused")
+
+
+def verify_sidecar_minor(path: Path, *, state: str) -> None:
+    """Apply the shared lizyml minor-version check to a sidecar."""
+    meta = _read_sidecar(path, state=state)
     saved = meta.get("lizyml_version")
     current = collect_pickle_versions()["lizyml_version"]
     saved_mm = major_minor(saved) if isinstance(saved, str) else None
     current_mm = major_minor(current)
+    if state == "failed" and isinstance(saved, str):
+        # Resume requires a parseable version, including legitimate build suffixes.
+        try:
+            parsed = Version(saved)
+        except InvalidVersion:
+            saved_mm = None
+        else:
+            saved_mm = (
+                (parsed.major, parsed.minor) if len(parsed.release) >= 2 else None
+            )
     if saved_mm is not None and current_mm is not None and saved_mm == current_mm:
         return
     raise _refusal(
-        f"The paused study was written by lizyml {saved!r} and the installed "
+        f"The {state} study was written by lizyml {saved!r} and the installed "
         f"lizyml is {current!r}; a study cannot be continued across lizyml "
         "minor versions.",
         kind="lizyml_version_mismatch",

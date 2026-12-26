@@ -307,78 +307,10 @@ def test_resume_rebind_race_deletes_child_and_returns_409(
         job_store, "get_locked_child", lambda _pid: "synthetic-resume-child"
     )
 
-    res = client.post(f"/api/jobs/{job.job_id}/resume", json={"n_trials": 2})
+    from tests.p0136_support import seed_study_files
+
+    seed_study_files(job_dir, job.job_id)
+    res = client.post(f"/api/jobs/{job.job_id}/resume", json={})
     assert res.status_code == 409
     body = res.json()
     assert body["error"]["code"] == "PARENT_LOCKED"
-
-
-# ---------------------------------------------------------------------------
-# retune.py : _auto_remaining_trials parse fallback (lines 310-311)
-# ---------------------------------------------------------------------------
-
-
-def test_auto_remaining_trials_handles_non_integer_n_rounds() -> None:
-    """Non-integer ``n_rounds`` (e.g. config was hand-edited) falls
-    back to n_rounds=1 instead of raising.
-    """
-    from lizystudio.api.retune import _auto_remaining_trials
-    from lizystudio.services.jobs import Job
-
-    data_ref = DataRef(
-        source_type="path",
-        path="/x.csv",
-        filename="x.csv",
-        fingerprint="a",
-        shape=(10, 2),
-    )
-    parent = Job(
-        job_id="job_xxx",
-        status="failed",
-        backend_name="lizyml",
-        config={
-            "tuning": {
-                "optuna": {"params": {"n_trials": 50}},
-                "re_tune": {"n_rounds": "not-a-number"},
-            }
-        },
-        data_ref=data_ref,
-        job_type="tune",
-        created_at="2026-04-17T00:00:00+00:00",
-        tune_result=None,
-    )
-    # Expected: n_rounds falls back to 1; expected_total = 50*1 = 50;
-    # completed = 0 (no tune_result), so remaining = 50.
-    assert _auto_remaining_trials(parent) == 50
-
-
-def test_auto_remaining_trials_handles_none_n_rounds() -> None:
-    """``n_rounds=None`` exercises the ``TypeError`` arm of the
-    ``except`` — the same fallback applies.
-    """
-    from lizystudio.api.retune import _auto_remaining_trials
-    from lizystudio.services.jobs import Job
-
-    data_ref = DataRef(
-        source_type="path",
-        path="/x.csv",
-        filename="x.csv",
-        fingerprint="a",
-        shape=(10, 2),
-    )
-    parent = Job(
-        job_id="job_yyy",
-        status="failed",
-        backend_name="lizyml",
-        config={
-            "tuning": {
-                "optuna": {"params": {"n_trials": 30}},
-                "re_tune": {"n_rounds": None},
-            }
-        },
-        data_ref=data_ref,
-        job_type="tune",
-        created_at="2026-04-17T00:00:00+00:00",
-        tune_result=None,
-    )
-    assert _auto_remaining_trials(parent) == 30

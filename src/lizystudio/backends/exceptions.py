@@ -100,6 +100,14 @@ class StudyNotResumableError(CheckpointIncompatibleError):
         self.state = state
 
 
+class ResumeSourceMissingError(FileNotFoundError):
+    """A Resume source disappeared before its capture completed."""
+
+    def __init__(self, artifact: Literal["optuna.db", "model_meta.json"]) -> None:
+        super().__init__(f"The original job was deleted or its {artifact} is missing.")
+        self.artifact = artifact
+
+
 class CheckpointPreflightError(Exception):
     """Raised when the target directory cannot host a checkpoint.
 
@@ -312,6 +320,7 @@ __all__ = [
     "PausedError",
     "PlotNotAvailableError",
     "RefitRequiredError",
+    "ResumeSourceMissingError",
     "SearchSpaceRefusedError",
     "StudyNotResumableError",
     "TrainingMemoryRefusedError",

@@ -139,7 +139,7 @@ def _with_round_one_open(env: Env, job: Job) -> None:
     ("route", "ending", "prepare", "calls"),
     [
         ("retune", "completed", _as_it_is, 1),
-        ("resume", "failed", _as_it_is, 1),
+        ("resume", "failed", _with_round_one_open, 1),
         ("unpause", "paused", _as_it_is, 1),
         ("unpause", "paused", _without_study, 2),
         ("unpause", "paused", _with_round_one_open, 2),
@@ -158,7 +158,7 @@ def test_every_tune_call_of_the_route_gets_the_limit(
         tune_config(n_trials=2, space=_LIGHT, re_tune=re_tune), ending=ending
     )
     prepare(env, parent)
-    body = None if route == "unpause" else {"n_trials": 1}
+    body = None if route == "unpause" else {} if route == "resume" else {"n_trials": 1}
 
     with env.app(mode, "0.5") as client:
         done = env.run(client, f"/api/jobs/{parent.job_id}/{route}", body)
@@ -191,7 +191,7 @@ def _light_trials_heavy_fit(re_tune: dict[str, Any] | None = None) -> dict[str, 
     ("route", "ending", "re_tune", "trials"),
     [
         ("retune", "completed", None, 2),
-        ("resume", "failed", None, 2),
+        ("resume", "failed", None, 0),
         ("unpause", "paused", _TWO_ROUNDS, 2),
         ("unpause", "paused", None, 0),  # every round closed: a restore
     ],
@@ -205,7 +205,7 @@ def test_the_auto_fit_after_the_route_is_refused_before_training(
     env: Env,
 ) -> None:
     parent = env.parent(_light_trials_heavy_fit(re_tune), ending=ending)
-    body = None if route == "unpause" else {"n_trials": 2}
+    body = None if route == "unpause" else {} if route == "resume" else {"n_trials": 2}
 
     with env.app(mode, "0.1") as client:
         done = env.run(client, f"/api/jobs/{parent.job_id}/{route}", body)

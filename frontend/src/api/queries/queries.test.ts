@@ -176,11 +176,12 @@ describe("useResumeJob", () => {
     await act(async () => {
       await result.current.mutateAsync({
         jobId: "j1",
-        body: { n_trials: 5 },
+        body: {},
       });
     });
 
-    expect(resumeJob).toHaveBeenCalledWith("j1", { n_trials: 5 });
+    expect(resumeJob).toHaveBeenCalledTimes(1);
+    expect(resumeJob).toHaveBeenCalledWith("j1", {});
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.jobs() });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.job("j1"),

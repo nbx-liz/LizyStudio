@@ -15,7 +15,6 @@ from tests.regression.p0132_harness import (
     ThreadGate,
     assert_gone,
     data_ref,
-    hold_flag_replace,
     hold_read,
 )
 
@@ -40,14 +39,12 @@ def assert_error(response: Any, status: int, code: str) -> None:
 
 
 def test_cancel_first_then_cascade(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Row 1: the cancel of a live child finishes before its removal."""
+    """Row 1: the cancel of a paused child finishes before its removal."""
     store = env.store
     parent = create_job(env)
     seed_status(store, parent, "completed")
     child = create_job(env, parent)
-    job = store.get(child)
-    assert job is not None
-    token = admit_running(store, job)
+    seed_status(store, child, "paused")
     parent_dir = store.job_dir(parent)
     directory = store.job_dir(child)
     files = set(directory.iterdir())
@@ -63,7 +60,10 @@ def test_cancel_first_then_cascade(env: Env, monkeypatch: pytest.MonkeyPatch) ->
         original_clear(path)
 
     monkeypatch.setattr(store.model_cache, "clear_for", clear_for)
-    flag = hold_flag_replace(monkeypatch, directory / "CANCEL")
+    flag = ThreadGate()
+    monkeypatch.setattr(
+        store._meta, "write_status_locked", flag.wrap(store._meta.write_status_locked)
+    )
     delete = Call(lambda: env.client.delete(f"/api/jobs/{parent}?cascade=true"))
     cancel = None
     try:
@@ -95,7 +95,6 @@ def test_cancel_first_then_cascade(env: Env, monkeypatch: pytest.MonkeyPatch) ->
         assert delete.finished_within(10)
         if cancel is not None:
             assert cancel.finished_within(10)
-        assert store.abandon(token)
 
 
 def test_cancel_during_cascade(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,7 +141,7 @@ def test_cancel_during_cascade(env: Env, monkeypatch: pytest.MonkeyPatch) -> Non
         for call in (delete, fresh):
             if call is not None:
                 assert call.finished_within(10)
-        assert store.abandon(token)
+        assert not store.is_live(token)
 
 
 @pytest.mark.parametrize("artifact", ["meta", "fit_result", "tune_result"])

@@ -73,6 +73,25 @@ class JobRunningError(StudioError):
         )
 
 
+class JobStoppingError(StudioError):
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            "JOB_STOPPING",
+            f"Job {job_id} is still stopping, so nothing was deleted. "
+            "Try again in a moment.",
+            409,
+        )
+
+
+class JobBeingDeletedError(StudioError):
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            "JOB_BEING_DELETED",
+            f"Job {job_id} is being deleted. Try again in a moment.",
+            409,
+        )
+
+
 class JobConflictError(StudioError):
     def __init__(self, job_id: str) -> None:
         super().__init__(

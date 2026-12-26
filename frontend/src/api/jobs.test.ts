@@ -392,10 +392,12 @@ describe("resumeJob", () => {
     expect(capturedBody).toEqual({});
   });
 
-  it("sends POST with n_trials when provided", async () => {
+  it("sends exactly one POST with an explicit empty body", async () => {
     let capturedBody: unknown = null;
+    let calls = 0;
     server.use(
       http.post("/api/jobs/:jobId/resume", async ({ request }) => {
+        calls += 1;
         capturedBody = await request.json();
         return HttpResponse.json({
           job_id: "child",
@@ -403,8 +405,9 @@ describe("resumeJob", () => {
         });
       }),
     );
-    await resumeJob("parent", { n_trials: 50 });
-    expect(capturedBody).toEqual({ n_trials: 50 });
+    await resumeJob("parent", {});
+    expect(capturedBody).toEqual({});
+    expect(calls).toBe(1);
   });
 });
 

@@ -149,11 +149,11 @@ jobs:
             -q
       - name: Cross-minor lizyml matrix
         # Provisions ephemeral venvs with the N-1, N-2, N-3 lizyml
-        # minors below the runtime (0.24; tests/test_lizyml_fixture_freshness.py
+        # minors below the runtime (0.27; tests/test_lizyml_fixture_freshness.py
         # keeps this list in step with the installed lizyml), saves a checkpoint with each, then verifies the
         # runtime rejects them with the structured envelope.
         env:
-          PAST_VERSIONS: "0.21.0 0.22.0 0.23.0"
+          PAST_VERSIONS: "0.24.0 0.25.0 0.26.0"
         run: bash scripts/pickle_compat_matrix.sh
 
   plotly-cdn:

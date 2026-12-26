@@ -15,15 +15,17 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from lizystudio.api._lifecycle_http import unpause_refusal
+from lizystudio.api._lifecycle_http import (
+    LIFECYCLE_WAIT_INTERVAL,
+    LIFECYCLE_WAIT_TIMEOUT,
+    unpause_refusal,
+)
 from lizystudio.api.deps import get_broadcaster
 from lizystudio.api.errors import (
     ExportError,
     JobConflictError,
     JobNotCompletedError,
     JobNotFoundError,
-    JobRunningError,
-    ParentHasActiveChildrenError,
     PlotNotAvailableError,
     StudioError,
     WorkspaceNoDataError,
@@ -54,7 +56,7 @@ from lizystudio.backends.exceptions import (
     RefitRequiredError as _BackendRefitRequired,
 )
 from lizystudio.services._job_control_flags import FlagNotPersistedError
-from lizystudio.services._job_lifecycle_types import AdmissionRefused
+from lizystudio.services._job_lifecycle_types import AdmissionRefused, LifecycleEffects
 from lizystudio.services._job_sinks import emit_effects
 from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import require_job_data
@@ -95,6 +97,9 @@ _RESIDUALS_KINDS: tuple[str, ...] = ("scatter", "histogram", "qq", "all")
 IMPORTANCE_PAYLOAD_LIMIT = 5 * 1024 * 1024
 
 router = APIRouter()
+
+_DELETE_WAIT_TIMEOUT = LIFECYCLE_WAIT_TIMEOUT
+_DELETE_WAIT_INTERVAL = LIFECYCLE_WAIT_INTERVAL
 
 
 # --- Helpers ---
@@ -213,41 +218,28 @@ def delete_job(
     job_id: str,
     cascade: bool = False,
     job_store: JobStore = Depends(get_job_store),
+    broadcaster: ProgressBroadcaster = Depends(get_broadcaster),
 ) -> dict[str, Any]:
-    """Delete a job. Running jobs cannot be deleted (v2-13 task 2).
+    """Delete a job once all its writers have ended (P-0137).
 
-    A job in setup (admitted, before its first callback) is ``running``
-    too, and is refused with 400 ``JOB_RUNNING``; so is a job admitted
-    while this request ran (checked again under the lifecycle lock).
-
-    Pass ``?cascade=true`` to remove the entire descendant subtree
-    created by Re-tune / Resume children (H-0062). When children are
-    currently pending or running, cascade is required; otherwise the
-    request is rejected with ``PARENT_HAS_ACTIVE_CHILDREN``. Before the
-    directories are removed, a child with a live run is asked to stop
-    and a job without one releases the slot it holds and its flags
-    (P-0119).
+    Running jobs are refused. Cascade stops active descendants and removes
+    the fixed subtree only after its writers finish. A timeout removes nothing.
     """
-    job = _get_job_or_404(job_id, job_store)
-    if job.status == "running":
-        raise JobRunningError(job_id)
-
-    # H-0062 / P-0099 v3-20c: guard against orphaning in-flight or paused
-    # children on a non-cascade delete. ``paused`` joins ``pending`` /
-    # ``running`` here because a paused tune still holds the workspace slot
-    # and owns the Optuna sqlite that feeds /unpause.
-    if not cascade and job_store.has_active_children(job_id):
-        active: list[str] = []
-        for cid in job_store.get_child_job_ids(job_id):
-            child = job_store.get(cid)
-            if child is not None and child.status in ("pending", "running", "paused"):
-                active.append(cid)
-        raise ParentHasActiveChildrenError(job_id, active)
-
-    targets = [job_id, *job_store.get_child_job_ids(job_id)] if cascade else [job_id]
-    if not job_store.release_for_delete(targets):
-        raise JobRunningError(job_id)
-    removed = job_store.delete(job_id, cascade=cascade)
+    _get_job_or_404(job_id, job_store)
+    effects: list[LifecycleEffects] = []
+    try:
+        removed = job_store.delete_when_stopped(
+            job_id,
+            cascade=cascade,
+            timeout=_DELETE_WAIT_TIMEOUT,
+            interval=_DELETE_WAIT_INTERVAL,
+            effects=effects,
+        )
+    except FlagNotPersistedError as exc:
+        raise StudioError("CANCEL_NOT_PERSISTED", str(exc), 500) from exc
+    finally:
+        for effect in effects:
+            emit_effects(job_store, broadcaster, effect)
     if not removed:
         raise JobNotFoundError(job_id)
     return {"status": "deleted", "removed_job_ids": removed}
@@ -371,6 +363,7 @@ def unpause_job(
     """
     reset_gen = job_store.capture_reset_gen()
     job = _get_job_or_404(job_id, job_store)
+    job_store.check_available(job_id)
     data = _require_unpausable(job, ws, job_store)
     try:
         start_tune_async(
@@ -430,7 +423,8 @@ def _require_unpausable(
     # P-0116 D4 / P-0117 D3: a study the adapter cannot continue is refused
     # here, with the job still paused, not by failing it.
     try:
-        verify_unpause_study(backend=ws.backend, job_store=job_store, job=job)
+        with job_store.request_writer(job.job_id):
+            verify_unpause_study(backend=ws.backend, job_store=job_store, job=job)
     except CheckpointIncompatibleError as exc:
         raise pickle_incompatible_from(job.job_id, exc) from exc
     require_job_data(view.dataframe, job.data_ref)

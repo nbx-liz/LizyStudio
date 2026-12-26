@@ -45,6 +45,7 @@ from lizystudio.services._training_core import (
 from lizystudio.services._tune_refusals import tune_section
 from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore
+from lizystudio.services.training_resume import run_resume
 
 if TYPE_CHECKING:
     from lizystudio.services.workspace import WorkspaceState
@@ -77,7 +78,7 @@ def run_retune(
     broadcaster: ProgressBroadcaster | None = None,
     sink: OutcomeSink,
 ) -> Job:
-    """Execute a Re-tune / Resume child job (H-0062); outcome to *sink*.
+    """Execute a Re-tune child job (H-0062); outcome to *sink*.
 
     Copies the parent's ``model.pkl`` into the child's job directory,
     loads it via the adapter's ``load_checkpoint``, then calls
@@ -234,9 +235,9 @@ def start_retune_async(
     broadcaster: ProgressBroadcaster,
     parent_job: Job,
     child_job: Job,
-    n_trials: int,
-    expand_boundary: bool | None,
-    boundary_threshold: float | None,
+    n_trials: int | None = None,
+    expand_boundary: bool | None = None,
+    boundary_threshold: float | None = None,
     mode: Literal["retune", "resume"],
     reset_gen: int,
     data: LaunchData | None = None,
@@ -257,6 +258,12 @@ def start_retune_async(
     """
     from lizystudio.services.openmp_detect import should_use_subprocess
 
+    params = None
+    if mode == "retune":
+        if n_trials is None:
+            raise TypeError("Re-tune requires n_trials")
+        params = (n_trials, expand_boundary, boundary_threshold)
+
     # P-0114: the workspace reset generation, captured before the join.
     epoch = ws.current_epoch()
     if data is None:
@@ -275,7 +282,7 @@ def start_retune_async(
         broadcaster=broadcaster,
         parent_job=parent_job,
         child_job=child_job,
-        params=(n_trials, expand_boundary, boundary_threshold),
+        params=params,
         mode=mode,
         epoch=epoch,
         token=token,
@@ -305,7 +312,7 @@ def _retune_worker(
     broadcaster: ProgressBroadcaster,
     parent_job: Job,
     child_job: Job,
-    params: tuple[int, bool | None, float | None],
+    params: tuple[int, bool | None, float | None] | None,
     mode: str,
     epoch: int,
     token: RunToken,
@@ -313,24 +320,35 @@ def _retune_worker(
     data: LaunchData,
 ) -> Callable[[], None]:
     """The retune worker thread body."""
-    n_trials, expand_boundary, boundary_threshold = params
     retune: dict[str, Any] = {
         "ws": ws,
         "job_store": job_store,
         "broadcaster": broadcaster,
         "parent_job": parent_job,
         "child_job": child_job,
-        "n_trials": n_trials,
-        "expand_boundary": expand_boundary,
-        "boundary_threshold": boundary_threshold,
     }
+    if params is not None:
+        n_trials, expand_boundary, boundary_threshold = params
+        retune.update(
+            n_trials=n_trials,
+            expand_boundary=expand_boundary,
+            boundary_threshold=boundary_threshold,
+        )
 
     def _run() -> None:
         # H-0062: always point the workspace at the child so a failed /
         # cancelled / crashed retune still surfaces in the Results Panel.
         ws.note_current_job(child_job.job_id, epoch=epoch)
         try:
-            if use_subprocess:
+            if mode == "resume":
+                _resume_worker(
+                    retune,
+                    epoch=epoch,
+                    token=token,
+                    data=data,
+                    use_subprocess=use_subprocess,
+                )
+            elif use_subprocess:
                 _run_retune_subprocess(**retune, epoch=epoch, token=token, data=data)
             else:
                 _retune_in_thread(retune, epoch=epoch, token=token, data=data)
@@ -347,6 +365,48 @@ def _retune_worker(
             )
 
     return _run
+
+
+def _resume_worker(
+    common: dict[str, Any],
+    *,
+    epoch: int,
+    token: RunToken,
+    data: LaunchData,
+    use_subprocess: bool,
+) -> None:
+    ws = common["ws"]
+    store = common["job_store"]
+    broadcaster = common["broadcaster"]
+    child = common["child_job"]
+    parent_id = common["parent_job"].job_id
+    if use_subprocess:
+        _run_subprocess_job(
+            ws,
+            child,
+            store,
+            broadcaster,
+            token=token,
+            mode="resume",
+            parent_job_id=parent_id,
+            epoch=epoch,
+            data=data,
+            missing_data_error=(
+                "subprocess retune requires a file-backed dataset "
+                "(ws.data_ref.path is empty)"
+            ),
+        )
+    else:
+        finished = run_resume(
+            parent_job_id=parent_id,
+            child_job=child,
+            job_store=store,
+            backend=ws.backend,
+            dataframe=data.dataframe,
+            broadcaster=broadcaster,
+            sink=ParentCommitSink(store, broadcaster, token),
+        )
+        record_outcome(ws, finished, epoch=epoch)
 
 
 def _retune_in_thread(

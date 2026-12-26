@@ -553,19 +553,10 @@ export interface paths {
         post?: never;
         /**
          * Delete Job
-         * @description Delete a job. Running jobs cannot be deleted (v2-13 task 2).
+         * @description Delete a job once all its writers have ended (P-0137).
          *
-         *     A job in setup (admitted, before its first callback) is ``running``
-         *     too, and is refused with 400 ``JOB_RUNNING``; so is a job admitted
-         *     while this request ran (checked again under the lifecycle lock).
-         *
-         *     Pass ``?cascade=true`` to remove the entire descendant subtree
-         *     created by Re-tune / Resume children (H-0062). When children are
-         *     currently pending or running, cascade is required; otherwise the
-         *     request is rejected with ``PARENT_HAS_ACTIVE_CHILDREN``. Before the
-         *     directories are removed, a child with a live run is asked to stop
-         *     and a job without one releases the slot it holds and its flags
-         *     (P-0119).
+         *     Running jobs are refused. Cascade stops active descendants and removes
+         *     the fixed subtree only after its writers finish. A timeout removes nothing.
          */
         delete: operations["delete_job_api_jobs__job_id__delete"];
         options?: never;
@@ -951,7 +942,10 @@ export interface paths {
         put?: never;
         /**
          * Resume Job
-         * @description Resume a failed Tune Job from its last saved checkpoint (H-0062).
+         * @description Continue a failed Tune's own study in a new child job (P-0136).
+         *
+         *     The child runs the remaining trials from the inherited plan, then the
+         *     final Fit. The original study stays with the failed job.
          *
          *     P-0119: admission and the 409 ``JOB_CONFLICT`` answers are the same
          *     as for ``POST /jobs/{job_id}/retune``.
@@ -1905,10 +1899,7 @@ export interface components {
          * ResumeRequest
          * @description Body of ``POST /api/jobs/{id}/resume``.
          */
-        ResumeRequest: {
-            /** N Trials */
-            n_trials?: number | null;
-        };
+        ResumeRequest: Record<string, never>;
         /**
          * RetuneJobResponse
          * @description POST /api/jobs/{job_id}/retune and /resume.

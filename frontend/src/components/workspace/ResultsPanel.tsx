@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useJobLifecycle } from "@/hooks/useJobLifecycle";
-import { getModelName, remainingRetuneTrials } from "@/lib/job-config";
+import { getModelName } from "@/lib/job-config";
 import { ResultsCompletedView } from "./ResultsCompletedView";
 import { ResultsRunningView } from "./ResultsRunningView";
 
@@ -156,7 +156,6 @@ export function ResultsPanel({
   }
 
   if (job.status === "failed") {
-    const remaining = remainingRetuneTrials(job);
     return (
       <div className="flex h-full flex-col p-6">
         <div className="mb-4 flex items-center justify-between">
@@ -173,16 +172,7 @@ export function ResultsPanel({
             View Full Log
           </Button>
           {job.job_type === "tune" && (
-            <ResumeActionButton
-              jobId={job.job_id}
-              remainingTrials={remaining}
-              disabledReason={
-                job.parent_job_id
-                  ? "Resume of a re-tune child is not supported. Start from the original parent job."
-                  : null
-              }
-              onStarted={onJobStarted}
-            />
+            <ResumeActionButton jobId={job.job_id} onStarted={onJobStarted} />
           )}
         </div>
         <LogDialog

@@ -12,7 +12,17 @@ from typing import Literal
 
 OutcomeStatus = Literal["completed", "failed", "cancelled", "paused"]
 TerminalStatus = Literal["completed", "failed", "cancelled"]
-AdmissionReason = Literal["reset_gen", "status", "cancel", "live", "slot", "revoked"]
+AdmissionReason = Literal[
+    "reset_gen",
+    "status",
+    "cancel",
+    "live",
+    "slot",
+    "revoked",
+    "missing",
+    "deleting",
+    "ancestor_deleting",
+]
 SlotRule = Literal["reserved", "own", "claim"]
 ExpectedStatus = Literal["pending", "paused"]
 FrameKind = Literal["completed", "error", "paused"]

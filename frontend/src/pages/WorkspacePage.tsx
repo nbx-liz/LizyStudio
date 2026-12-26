@@ -423,7 +423,14 @@ export function WorkspacePage() {
         }, run);
         setCurrentJobId(job_id);
       } catch (err) {
-        toast.error(`${label} failed: ${getErrorMessage(err)}`);
+        const validationErrors = getValidationErrors(err);
+        toast.error(
+          `${label} failed: ${
+            validationErrors !== null
+              ? summarizeValidationErrors(validationErrors)
+              : getErrorMessage(err)
+          }`,
+        );
       }
     },
     [isLocked, launch, setCurrentJobId, submitConfigOrUndefined],

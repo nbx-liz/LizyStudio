@@ -23,6 +23,7 @@ from tests.p0118_support import (
     Mode,
     assert_names_the_cause,
     binary_frame,
+    fail_after_trials,
     fit_bytes,
     new_job,
     pause_after_round_one,
@@ -110,18 +111,28 @@ def test_the_auto_fit_of_a_tune_is_refused_before_training(
 
 @pytest.mark.parametrize("mode", MODES)
 def test_the_auto_fit_of_a_child_of_a_failed_tune_is_refused(
-    mode: Mode, store: JobStore, data: Path, spy_file: Path
+    mode: Mode,
+    store: JobStore,
+    data: Path,
+    spy_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The child of ``/resume``: the parent's trials ran, its own auto-fit was
     refused. ``/retune``, whose parent completed, is in ``test_p0118_relaunch``.
     """
     config = _light_trials_heavy_fit()
+    config["tuning"]["optuna"]["params"]["n_trials"] = 4
     parent = new_job(store, config, data)
-    run_job(store, parent, data, mode="thread", budget=BUDGET)
+    with monkeypatch.context() as patch:
+        fail_after_trials(patch, 2)
+        failed = run_job(store, parent, data, mode="thread", budget=BUDGET)
+    assert failed.status == "failed"
     before = len(spy.trained_leaves(spy_file))
     child = new_job(store, config, data)
 
-    done = run_job(store, child, data, mode=mode, budget=BUDGET, parent=parent)
+    done = run_job(
+        store, child, data, mode=mode, budget=BUDGET, parent=parent, resume=True
+    )
 
     trained = spy.trained_leaves(spy_file)[before:]
     assert len(trained) == 8

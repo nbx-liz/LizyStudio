@@ -119,6 +119,20 @@ class JobStoreLifecycle:
         """The start gate. See :meth:`JobLifecycle.start`."""
         return self._lc.start(token)
 
+    def check_available(self, job_id: str) -> None:
+        self._lc.check_available(job_id)
+
+    def request_writer(self, job_id: str) -> AbstractContextManager[None]:
+        return self._lc.request_writer(job_id)
+
+    def finish_writer(self, token: RunToken) -> None:
+        self._lc.finish_writer(token)
+
+    def keep_child_writer(
+        self, token: RunToken, poll: Callable[[], int | None]
+    ) -> None:
+        self._lc.keep_child_writer(token, poll)
+
     def is_live(self, token: RunToken) -> bool:
         """See :meth:`JobLifecycle.is_live`."""
         return self._lc.is_live(token)
@@ -159,10 +173,6 @@ class JobStoreLifecycle:
         """See :meth:`LifecycleOps.settle_reservation`."""
         return self._lc.settle_reservation(job_id, error)
 
-    def release_for_delete(self, job_ids: builtins.list[str]) -> bool:
-        """See :meth:`LifecycleOps.release_for_delete`."""
-        return self._lc.release_for_delete(job_ids)
-
     def write_results(self, job: Job, token: RunToken | None) -> bool:
         """Persist results / warnings (status-free). With a *token*, the write
         is dropped (and logged) unless the token is live (INV-LC-5)."""
@@ -183,12 +193,11 @@ class JobStoreLifecycle:
         """Call *write*, which puts files in the job's directory, only while
         the run may still write there (INV-LC-5); else drop it and log.
 
-        It may not once its *token* is revoked, once it is asked to stop (a
-        cascade Delete flags a live child and then removes its directory), or
+        It may not once its *token* is revoked, once it is asked to stop, or
         once the job is gone. The check and *write* are one step under the
-        lifecycle lock, so a Delete comes before both or after both. The
-        subprocess child has no token and its own lock: it sees the CANCEL file
-        and the missing job, but a Delete can still fall between the two.
+        lifecycle lock. The subprocess child has no token and its own lock:
+        it observes the CANCEL file and the missing job. HTTP Delete waits for
+        the subprocess to exit before removing either directory.
         """
         with self._lc.lock:
             revoked = token is not None and not self._lc._is_live_locked(token)

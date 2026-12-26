@@ -13,7 +13,12 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from lizystudio.api.errors import JobConflictError, StudioError
+from lizystudio.api.errors import (
+    JobBeingDeletedError,
+    JobConflictError,
+    JobNotFoundError,
+    StudioError,
+)
 from lizystudio.services._job_lifecycle_types import AdmissionRefused
 from lizystudio.services._job_sinks import emit_effects
 from lizystudio.services._training_core import PreviousJobStillRunningError
@@ -24,10 +29,16 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
+LIFECYCLE_WAIT_TIMEOUT = 12.0
+LIFECYCLE_WAIT_INTERVAL = 0.05
+
 
 def unpause_refusal(job_id: str, exc: AdmissionRefused) -> StudioError:
-    """400 ``JOB_NOT_PAUSED`` when the job is no longer ``paused``; 409
-    ``JOB_CONFLICT`` for every other refusal (generation, start gate)."""
+    """Map an unpause refusal, including deletion and missing-row races."""
+    if exc.reason == "missing":
+        return JobNotFoundError(job_id)
+    if exc.reason == "deleting":
+        return JobBeingDeletedError(job_id)
     if exc.reason == "status":
         return StudioError(
             "JOB_NOT_PAUSED",

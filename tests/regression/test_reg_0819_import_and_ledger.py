@@ -1,5 +1,6 @@
 """P-0130 legacy import, guarded deletion, and ledger compatibility."""
 
+import errno
 import shutil
 
 import pytest
@@ -47,6 +48,40 @@ def _legacy_jobs(jobs_dir, monkeypatch, *, orphan=False):
     if ledger_dir.is_dir():
         shutil.rmtree(ledger_dir)
     return old, survivor
+
+
+@pytest.mark.parametrize("operation", ["claim", "job", "inference"])
+def test_symlink_ledger_is_refused(tmp_path, tmp_jobs_dir, monkeypatch, operation):
+    from lizystudio.services._id_ledger import IdLedger
+
+    store = JobStore(tmp_jobs_dir)
+    candidate_ids(monkeypatch, "job", FIRST)
+    parent = store.create(**job_args())
+    ledger_dir = tmp_jobs_dir / ".used_ids"
+    target = tmp_path / "outside-ledger"
+    target.mkdir()
+    shutil.rmtree(ledger_dir)
+    ledger_dir.symlink_to(target, target_is_directory=True)
+    candidate_ids(monkeypatch, "job", SECOND)
+    candidate_ids(monkeypatch, "inf", SECOND)
+    inferences = InferenceStore(tmp_jobs_dir)
+
+    with pytest.raises(OSError) as raised:
+        if operation == "claim":
+            IdLedger(tmp_jobs_dir).claim(f"job_{SECOND}")
+        elif operation == "job":
+            store.create(**job_args())
+        else:
+            new_inference(inferences, parent.job_id)
+    assert raised.value.errno == errno.ELOOP
+    assert list(target.iterdir()) == []
+    assert {path.name for path in tmp_jobs_dir.iterdir()} == {
+        ".used_ids",
+        parent.job_id,
+    }
+    assert [job.job_id for job in store.list()] == [parent.job_id]
+    assert not (store.job_dir(parent.job_id) / "inferences").exists()
+    assert inferences.list_all() == []
 
 
 @pytest.mark.parametrize("kind", ["job", "deleted-inference", "orphan-inference"])

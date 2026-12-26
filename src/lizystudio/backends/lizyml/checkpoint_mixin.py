@@ -73,6 +73,18 @@ class CheckpointMixin:
             if lineage.state != "absent" or exc.kind != "missing_meta":
                 raise
 
+    def verify_study_resumable(self, storage_path: Path, study_name: str) -> None:
+        from .study_resume import verify_study_resumable
+
+        verify_study_resumable(storage_path, study_name)
+
+    def copy_study_for_resume(
+        self, storage_path: Path, study_name: str, to_path: Path, to_name: str
+    ) -> None:
+        from .study_resume import copy_study_for_resume
+
+        copy_study_for_resume(storage_path, study_name, to_path, to_name)
+
     def verify_checkpoint_compatibility(self, job_dir: Path) -> None:
         """Validate ``job_dir/model_meta.json`` against the current runtime (H-0068).
 

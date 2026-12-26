@@ -77,6 +77,7 @@ const initial = () => ({
   status: "ok" as "ok" | "fails" | "never",
   /** Every write and launch, in order. */
   sent: [] as Array<{ call: string; body?: unknown }>,
+  resumeError: null as string | null,
   configReads: 0,
   /** Another tab starts a job right before the next write arrives. */
   rival: false,
@@ -137,6 +138,8 @@ const launch =
 
 const continueTune = (call: string) => async (jobId: string, body: unknown) => {
   await send(call, body);
+  if (call === "resume" && server.resumeError)
+    throw new Error(server.resumeError);
   return { ...start("job_child", "tune"), parent_job_id: jobId };
 };
 

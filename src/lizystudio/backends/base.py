@@ -9,6 +9,7 @@ runtime-checkable alias that inherits from all of them, so existing
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import pandas as pd
@@ -352,6 +353,16 @@ class BackendCore(Protocol):
         storage before the first trial can create an empty database.
         The storage file must exist; the caller skips this check otherwise.
         """
+        ...
+
+    def verify_study_resumable(self, storage_path: Path, study_name: str) -> None:
+        """Refuse a failed Tune whose captured study cannot be continued."""
+        ...
+
+    def copy_study_for_resume(
+        self, storage_path: Path, study_name: str, to_path: Path, to_name: str
+    ) -> None:
+        """Validate and copy one capture, including its version sidecar."""
         ...
 
     def preflight_checkpoint_dir(self, job_dir: Any) -> None:

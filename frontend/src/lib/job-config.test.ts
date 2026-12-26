@@ -9,7 +9,6 @@ import {
   getModelParams,
   getModelSection,
   getTargetColumn,
-  remainingRetuneTrials,
 } from "./job-config";
 
 function jobWith(
@@ -128,7 +127,7 @@ describe("getTargetColumn", () => {
   });
 });
 
-describe("defaultRetuneTrials / remainingRetuneTrials", () => {
+describe("defaultRetuneTrials", () => {
   it("reads n_trials from config.tuning.optuna.params", () => {
     const job = jobWith({
       tuning: { optuna: { params: { n_trials: 123 } } },
@@ -142,21 +141,5 @@ describe("defaultRetuneTrials / remainingRetuneTrials", () => {
     expect(defaultRetuneTrials(jobWith({ tuning: { optuna: "nope" } }))).toBe(
       50,
     );
-  });
-
-  it("remaining subtracts completed trial count with a floor of 1", () => {
-    const job = {
-      ...jobWith({ tuning: { optuna: { params: { n_trials: 10 } } } }),
-      tune_result: { trials: [{}, {}, {}] } as unknown,
-    } as JobDetail;
-    expect(remainingRetuneTrials(job)).toBe(7);
-  });
-
-  it("remaining stays at 1 even when all trials finished", () => {
-    const job = {
-      ...jobWith({ tuning: { optuna: { params: { n_trials: 3 } } } }),
-      tune_result: { trials: [{}, {}, {}, {}, {}] } as unknown,
-    } as JobDetail;
-    expect(remainingRetuneTrials(job)).toBe(1);
   });
 });

@@ -1,0 +1,2 @@
+event='training_memory.budget' process=child bytes=4294967296 guard=present
+event='training_memory.decision' point=worker_fit outcome=pass estimate=24277504 budget=4294967296

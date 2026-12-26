@@ -3145,6 +3145,7 @@ frontend で virtualization / top-N を入れても、転送する payload 自�
 
 #### Decision
 
+- 2026-12-26 追記（#629）: 同じ PR #385（v0.4.0）で `GET /api/diagnostic/export`（R-3.4）も入ったが、この記録と BLUEPRINT に書いていなかった。仕様は BLUEPRINT §5.10 に書いた。
 - 2026-05-04 **Proposed** — Phase B (v0.4.0) 起点として起票。Acceptance criteria を満たす実装は同 PR に含める。**ユーザ承認済** (auto mode で Phase B 実装着手)
 
 ### P-0098: load_dataframe チャンク化による fail-fast メモリガード（PR-B3 / R-5.2）
@@ -6863,17 +6864,17 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 
 #### Acceptance Criteria
 
-2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
+2 つの動作の順序を決める test は、片方を決めた場所で止めて、もう片方を始める。「待つ」は、もう片方が lifecycle lock を求めて得られないことを、test が置く記録つきの lock で確かめることを指し、時間の経過では判断しない。放したあと、両方が決めた時間の内に終わらなければ、test は落ちる。「削除の中で止める」場所は `shutil.rmtree` の呼び出しで、変更の前も後も通る。変更後はそこで lock を持っていて、`meta.json` はもうない。「ない」は、job の directory がなく、`jobs_dir` の下に CANCEL と PAUSE の file もないことを指す。
 
 | # | 保証 | 順序 | 期待する結果 | 変更前 |
 |---|---|---|---|---|
-| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の親を cascade で消し、親を消したところで止める。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
-| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は 404。1 つ目は待ち、あとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
-| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の delete を削除の中で止め、(a) `pause`、(b) `reset_cancel_active`、(c) `commit`、(d) `admit` を始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
-| 4 | flag を直接書く method も同じ | `request_cancel` と `request_pause` を file を動かす直前で止め、delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
-| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、削除の途中で放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
+| 1 | 先に来た cancel は、消す前に終わる（DC8、予防） | HTTP。受付済みの子の worker は止めておき、何も書かせない。親を cascade で消し、親を model cache から外すところで止める（親は消えていて、lock は空いている）。子の cancel を、lock の中で CANCEL file を動かす直前で止め、delete を放す | delete は子を待ち、子の file は全部残っている。放したあと、cancel も delete も 200、directory は両方ない | 落ちる: 待たず、cancel が 500 |
+| 2 | 消している間に来た cancel は何もしない | HTTP。1 つ目の cancel は行を読んだあとで止める。delete を子の削除の中で止め、1 つ目を放し、2 つ目を送る | 2 つ目は、delete がまだ止まっている間に 404。1 つ目は待ち、delete を放したあとで 400 `JOB_NOT_RUNNING`。delete は 200、directory は両方ない | 落ちる: 1 つ目が 200 |
+| 3 | ほかの lifecycle の操作も同じ順序になる | `JobStore` の直接の delete を削除の中で止め、(a) 受付済みの Tune の `pause`、(b) その job が slot にあるときの `reset_cancel_active`、(c) 有効な token での `commit`、(d) `pending` の子の `admit` を、それぞれ別の test で始める | どれも待つ。directory は消えたまま。(a)(b) は error なし、(c) は `FileNotFoundError` で何も書かない、(d) は `AdmissionRefused` | 落ちる: 待たない |
+| 4 | flag を直接書く method も同じ | `JobStore` の `request_cancel` と `request_pause` を file を動かす直前で止め、直接の delete を始める | delete は待ち、`meta.json` は残っている。放したあと error はなく、directory はない | 落ちる: `FlagNotPersistedError` |
+| 5 | 行を失った読み手は「ない」と答える | HTTP の GET を (a) `meta.json`、(b) `fit_result.json`、(c) `tune_result.json` の確認と読み込みの間で止め、delete を終えて放す。(d) cancel を (a) と同じ所で止め、delete が削除の中で止まっていて directory がまだある間に放す。(e) `get_log` を確認と読み込みの間で止める | (a)〜(d) は 404 `JOB_NOT_FOUND`。(d) は delete を放す前に返る。(e) は空の文字列 | 落ちる: (a)〜(c) は読み込みの error、(d) は 200、(e) は error |
 | 6 | 壊れた行を「消された」と答えない | `fit_result.json` を開くと `FileNotFoundError`。`meta.json` は (a) ある、(b) 権限がなく確かめられない | `get` はその error を上げる | 通る。通り続けること |
-| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
+| 7 | 同じ job の delete が 2 つ | (a) 両方が job を集めたあと、1 つ目を削除の中で止めて 2 つ目を放す。(b) 1 つ目は `meta.json` だけを消し、残りを拒まれる。その拒否が終わってから、2 つ目が進む | 2 つ目は待つ。どちらも error なしで id を返し、directory はない。(a) は 1 つ目だけが、(b) は 2 つ目も残りを消す | 落ちる: 待たない |
 | 8 | 拒まれた削除を知らせる | `meta.json` 以外の file と、`meta.json` 自体を、それぞれ消せなくする | 答えは変更前と同じ。前者は一覧に出ず、後者は出る。cascade は続き、warning が job を示す | 落ちる: warning がない |
 | 9 | 落ちていた test と、測った競合 | `test_concurrent_cancel_and_delete` を変えずに 300 回。上の 1500 組 | 失敗なし。500 も残る directory もない | ときどき落ちる |
 | 10 | ほかは変わらない | 今ある job、lifecycle、retune、reset、P-0130 の test を変えずに回す | 通る | 通る |
@@ -6885,6 +6886,7 @@ cascade delete と同じ job の cancel が重なると、cancel が 500 を返�
 - Codex critique: 3 round（`ls-p0132-critique-20261224T131446Z-c430905e`）、どれも CHANGES_REQUESTED（major 8、2、4 件）。Loop 判定は `DELIVERABLE-FOCUSED`、次に `CONVERGING`。2 と 3 round 目の major は、どれも acceptance の行についてで、設計についてではない。3 round 目の指摘への答えは本文に入れたが、その答えを確かめた reviewer はいない。owner はそれを知ったうえで承認した。
 - 2026-12-24 **Accepted**（owner、[#856 comment 8035169098](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8035169098)）。承認された英語の本文は [comment 8034521692](https://github.com/nbx-liz/LizyStudio/issues/856#issuecomment-8034521692)。
 - 5 の (d) の「変更前」は、承認された本文の「500」ではなく 200 だった。実測に合わせて上の表を直した。期待する結果は同じ。
+- 2026-12-26: 日本語の Acceptance Criteria から落ちていた条件（終わるまでの時間の上限、止める場所、1〜5 と 7 の順序の条件）を、承認された英語の本文のとおりに補った（#862）。設計と期待する結果は変えていない。表の行は承認したときの場面である。いまの HTTP の test は、行 1 の順序を、起動していない `paused` の子の cancel を status を書く直前で止めて確かめる。
 - **Implementation（2026-12-25）:** PR #864（`fccb53c`、2026-12-25 merge、0.12.0 で release）で実装した。
 
 ### P-0133: 起動した job は、要求が確かめたデータで学習する（Change Gate: 所有権・共有状態の不変条件、Issue #851）
@@ -7065,3 +7067,471 @@ lizyml adapter の `verify_study_continuable` は順序を変えない。保存�
 - Codex critique: 3 round、最後は APPROVE。
 - 2026-12-25 **Accepted**（owner、[#849 comment 8039815811](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039815811)）。承認された英語の本文は [comment 8039730755](https://github.com/nbx-liz/LizyStudio/issues/849#issuecomment-8039730755)。
 - **Implementation（2026-12-25）:** PR #867（`8c27ec6`、2026-12-25 merge、0.12.0 で release）で実装した。
+
+### P-0135: lizyml 0.27 に追従し、範囲外の seed を直し方つきで断る（Change Gate: 外部依存・API のエラー契約、Issue #876）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted（2026-12-25）
+- **Related**: Issue #876、P-0117（lizyml の error の分類、版をまたぐ job）、P-0118（メモリの予算）、P-0128（round の中の一時停止）、#829（0.24 への追従）
+
+Gate-category: none
+
+#### Purpose
+
+lizyml の範囲を `>=0.24.0,<0.25.0` から `>=0.27.0,<0.28.0` に上げる。得られる主な改善は 2 つ。
+
+1. **再開した Tune が、同じ試行を繰り返さない。** 0.24 では、最初の 10 試行（無作為の試行）の途中で一時停止して再開すると、sampler が同じ乱数列を最初から使う。
+2. **範囲外の seed を、学習の前に断る。** 0.24 では job が始まってから、項目名のない `ValueError` で失敗する。
+
+2 はそのまま上げると、案内が誤る。seed の誤りなのに「メモリの検査を切る」ように勧める。そのうえ画面は、起動が 422 で断られた理由を出さず、`Fit failed: Config validation failed` とだけ表示する（Tune も同じ）。本 Proposal は両方を直す。
+
+#### 測定（develop `5b50db6`、lizyml だけを替えた 2 つの環境）
+
+**再開:** 8 試行の Tune を 4 試行のあとで一時停止し、再開した。thread と subprocess の両方で同じ結果。設定は `tests/p0118_support.py` の `tune_config`（seed はその既定）、予算は `off`、search space は `learning_rate`（0.01〜0.2、log）、`max_depth`（3〜8）、`feature_fraction`（0.5〜1.0）。
+
+| | 0.24.0 | 0.27.0 |
+|---|---|---|
+| 8 試行のうち異なる条件の数 | 4 | 8 |
+
+**既存の backend test を 0.27.0 で実行:** 3,488 件が成功、6 件が失敗。6 件はすべて `test_lizyml_fixture_freshness.py` で、fixture の版と `PAST_VERSIONS` が古いことを知らせるもの。`tests/bench` は実行していない。
+
+**#876 の問い:**
+
+| 上流の変更 | 0.27.0 での LizyStudio の動き | 対応 |
+|---|---|---|
+| (a) 640 桁を超える整数 | `model.params.max_depth` に置いた Tune の job は、`Model.tune` の文（項目の path つき）で失敗する。予算が既定でも `off` でも同じ。0.24 では完了した。Fit は両方の版で、どちらの予算でも完了する。`max_depth` の search space の上限に置くと、両方の版で要求の処理が `OverflowError` で失敗する | なし。現実の設定では起きない |
+| (b) 読めない lineage | 状態の名前は増えていない（0.24.0 と 0.27.0 の `tuning/lineage.py` の差分で確認）。`unreadable` と `inconsistent` は、起動前の確認と worker が同じ関数 `require_continuable` で断る。読み取りの例外は、今と同じくそのまま上がる | なし |
+| (c) 範囲外の seed | 下の表 | 分類の行を足す |
+| (d) `estimate_tune_memory` | 製品の code は呼ばず、予算には `estimate_memory` を使う。呼ぶのは `test_p0118_tune_routes.py` だけで、0.27.0 で通る。変わった `MEMORY_NONE` は、この見積もりの範囲の計算用（上流の差分で確認） | なし |
+| (e) step 0 | `log` のない整数の範囲に `step: 0` を置いた新しい Tune は、両方の版で要求の時点で 422。`log: true` なら lizyml に渡す形から `step` を除くので（保存した config には残る）、両方の版で完了する。上流の変更は、study に保存された step 0 が対象。0.24 の checkpoint の記録がある study は、lineage の確認を通っても版の確認が断り、worker は読まない | なし |
+| (f) sampler の seed | 上の「再開」。古い乱数列を固定した test はない | 回帰 test を足す |
+
+**範囲外の seed（`-1`）:** `training.seed`、`split.random_state`、`training.early_stopping.inner_valid.random_state`、`calibration.params.seed` で同じ形になる。
+
+| | 0.24.0 | 0.27.0、修正なし | 0.27.0、この設計の試作 |
+|---|---|---|---|
+| 予算が既定の Fit | job が失敗。項目名なし | 422。「メモリを見積もれない」「検査を切る」と案内 | 422。`path` が項目、直し方は seed の範囲 |
+| 予算が既定の Tune | 項目によって、job が失敗または完了 | job が `TRAINING_MEMORY_REFUSED`。同じ誤った案内 | job が `BACKEND_INPUT_REJECTED`、直し方は seed の範囲 |
+| 予算 `off` の Fit と Tune | 上と同じ | job が分類なしの `LizyMLError` | job が `BACKEND_INPUT_REJECTED` |
+
+0.24 で `training.early_stopping.inner_valid.random_state = -1` の Tune は完了したが、0.27 では断られる。
+
+#### 設計
+
+1. **分類の行を 1 つ足す**（`backends/lizyml/error_mapping.py`）。code が `CONFIG_INVALID` で、`context["reason"]` が `seed_out_of_range` と等しいときだけ、`input` に分類する。直し方は `Set the seed to a whole number from 0 to 4294967295, then run again`。`context` は `field` だけを通す。ほかの `CONFIG_INVALID` は、今までどおり分類しない。
+2. **Fit の 422 が項目を示す**（`services/memory_guard.py`）。分類された拒否の `context` に `field` があれば `path` に入れ、なければ今と同じ空にする。
+3. **起動を断られた理由を画面に出す**（`frontend/src/pages/WorkspacePage.tsx` の `startJob`）。この処理は Fit と Tune で共通なので、両方を変える。応答が `VALIDATION_ERROR` なら、既にある `getValidationErrors` と `summarizeValidationErrors` で、`Fit failed: ` / `Tune failed: ` のあとに最初の理由を出す。設定の保存と Import が使っているものと同じ。それ以外の失敗の表示は変えない。これで、メモリの予算で断られた Fit（P-0118）と、search space を断られた Tune の理由も画面に出る。
+4. **依存と fixture:** 次を同じ PR で更新する。`pyproject.toml`、`uv.lock`、`tests/fixtures/lizyml/` の撮り直しと README の記録、画面側の写し、過去の版の 3 か所（`scripts/pickle_compat_matrix.sh` と `nightly.yml` の `PAST_VERSIONS`、`tests/bench/test_bench_pickle_compat.py` の `PAST_MINORS`）を `0.24.0 0.25.0 0.26.0` に。
+5. **文書:** BLUEPRINT の `POST /fit` の説明、error の分類表（`CONFIG_INVALID` の扱い）、保存形式の版の範囲、`docs/api.md`、CHANGELOG。
+6. **0.24 の job の見本:** 更新の前に 0.24.0 で作った Fit、完了した Tune、2 試行で一時停止した Tune を `tests/fixtures/lizyml024/` に置く。
+
+**変える既存 test:** `tests/test_p0117_error_mapping.py::test_a_code_the_table_does_not_know_stays_generic_with_its_code` の前提の 1 行（`CONFIG_INVALID` の行が表にない）だけを、「`CONFIG_INVALID` の行は seed の reason だけに合う」に替える。ほかの assert は変えない。
+
+#### Compatibility
+
+- **API:** 新しい code、endpoint、応答の項目はない。範囲外の seed の Fit は、予算があれば job を作らずに 422 `VALIDATION_ERROR` で断り、予算が `off` なら `BACKEND_INPUT_REJECTED` の job になる。Tune は予算によらず `BACKEND_INPUT_REJECTED` の job になる。要求に付いた config は、今と同じく 422 の前に workspace に保存される。
+- **保存済みの job:** 0.24 の Fit と完了した Tune は、指標、図、推論、書き出しが 0.27 で動く。再開（`/unpause`）、完了した Tune の Re-tune（`/retune`）、失敗した Tune の Resume（`/resume`）は、ほかの条件を満たし、0.24 と読める checkpoint の記録（`model_meta.json`）があれば、起動前に 400 `PICKLE_INCOMPATIBLE` で断る（P-0117 D3 のまま。記録のない job の扱いも変えない）。**0.24 で 1 試行でも終えてから一時停止した Tune は、更新後に再開できない。** release note に書く。最初の試行の前に一時停止し、study も checkpoint の記録もない Tune は再開できる（P-0134）。
+- **保存の形式:** 変わらない。0.27.0 で作った Fit でも、`model/metadata.json` の `format_version` は 5、LizyStudio の `meta.json` は 2。
+- **結果:** 一時停止して再開した Tune は、0.24 と違う試行を行う。
+
+#### Alternatives considered
+
+- **分類の行を足さずに版だけ上げる:** seed の誤りに、メモリの検査を切る案内が出る。採らない。
+- **画面か API で seed の範囲を検査する:** lizyml の規則の写しができ、上流の変更でずれる。採らない。
+- **`CONFIG_INVALID` をすべて `input` にする:** 利用者の設定が原因でない拒否まで含みうる。採らない。
+
+#### Acceptance criteria
+
+1. 本物の lizyml、thread と subprocess。「測定」の「再開」と同じ設定の 8 試行の Tune を、4 試行のあとで一時停止し、再開する。同じ job と study が 8 試行で完了し、最初の 4 試行はそのままで、8 つの条件がすべて違う。0.24.0 では、条件が 4 つしかなく失敗する。
+2. 範囲外の seed。入力の path は `training.seed`、`split.random_state`、`training.early_stopping.inner_valid.random_state`（`inner_valid_explicit` は true）、isotonic の `calibration.params.seed`。値は `-1`、`training.seed` は `4294967296` も。
+   - 予算が既定の Fit: 422 `VALIDATION_ERROR`、`validation_errors[].path` が上の path と同じ、文に seed の直し方がある。job はできない。
+   - 予算 `off` の Fit と、両方の予算の Tune: job が `failed`、error に `BACKEND_INPUT_REJECTED` と seed の直し方がある。Tune の試行は 1 つも記録されない。
+   - どの場合も、LightGBM の学習は 1 回も呼ばれない（422 で断る Fit も含む）。
+   - どの文にも `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` が出ない。
+3. `training.seed` と `split.random_state` の両方を `0`、または `4294967295` にした Fit と Tune の job が `completed` になる。
+4. 分類: seed の拒否と同じ形の `context` から `reason` を除いたものと、`reason` を別の語に替えたものは、分類しないまま。本物の reason だけが分類され、渡す `context` は `field` だけ。
+5. 画面: 起動を `VALIDATION_ERROR` で断られた 3 つの場合に、toast が `Fit failed: ` または `Tune failed: ` と最初の理由の文を 1 回だけ表示する。Fit の範囲外の seed、Fit のメモリの予算の超過、Tune の search space の拒否。ほかの code の失敗と、応答のない失敗の表示は、今と同じ。今の code で失敗する。
+6. 0.24 の見本。版の記録（モデルの metadata と checkpoint）が 0.24.0 であることを固定する。
+   - Fit と完了した Tune: 指標と推論（SHAP つき）が動く。図は、見本ごとに固定した一覧と一致し、すべて開ける。書き出した code の ZIP を展開し、中の `predict.py` で見本のデータを予測できる。書き出したモデルも、読み直して予測できる。
+   - 完了した Tune の Re-tune と、一時停止した Tune の再開: 同じデータを読み込んだ状態で 400 `PICKLE_INCOMPATIBLE`、`kind` は `lizyml_version_mismatch`。job は増えず、起動もせず、study は変わらない。元の job はそれぞれ `completed` と `paused` のまま。
+7. `tests/test_lizyml_fixture_freshness.py`、Nightly の pickle の検査の 2 つの step（`tests/bench/test_bench_pickle_compat.py` と `scripts/pickle_compat_matrix.sh`）、full CI が通る。
+
+#### Not covered
+
+- 640 桁を超える整数の分類と、search space に置いたときの `OverflowError`（0.24 から同じ）。
+- `/resume` を 0.24 の本物の失敗した Tune で確かめること。版の確認は `/retune` と同じ関数で行う。
+- `PUT /api/workspace/config` は、範囲外の seed を今と同じく受け付ける。断るのは Fit と Tune のとき。
+
+#### Decision
+
+- Codex critique: 3 round と差分の確認 1 回、最後は APPROVE。
+- 2026-12-25 **Accepted**（owner、[#876 comment 8064935721](https://github.com/nbx-liz/LizyStudio/issues/876#issuecomment-8064935721)）。
+- **Implementation（2026-12-25）:** PR #878（`5e396c0`、2026-12-25 merge、0.13.0 で release）で実装した。
+
+### P-0136: 失敗した Tune の Resume は、残りの試行だけを続ける（Change Gate: API・状態遷移・所有権、Issue #733）
+
+- **Date**: 2026-12-25
+- **Status**: Accepted（2026-12-25）
+- **Related**: Issue #733、H-0062（Re-tune と Resume）、P-0116 D3/D4（unpause の続け方と起動前の確認）、P-0117 D3（版の確認）、P-0119（受付と親の lock）、P-0125（データの照合）、P-0126（server と一緒に終わる子）、P-0132（削除）、P-0134
+
+Gate-category: state-machine, concurrency-ownership
+
+#### Purpose
+
+失敗した Tune を `/resume` すると、多くの場合に始められないか、頼んでいない試行を足す。原因は 2 つある。
+
+1. **続ける相手が違う。** `/resume` は checkpoint の中のモデルが持つ study を続ける。モデルが study を持つのは `Model.tune` が 1 回返ったあとなので、round 1 の途中で止まった Tune には続ける study がない。途中の試行は job の `optuna.db` に残っているが、使っていない。
+2. **残りの数が違う。** 残りを `job.tune_result` から数えるが、失敗した job に `tune_result` はない。round ごとの予算（`re_tune.n_trials`）も見ていない。
+
+同じことを unpause は正しく行っている（P-0116 D3）。Resume もその規則で続ける。続けるのは、親の study の写しである。
+
+#### 測定（`f73ec62`、lizyml 0.27.0、本物の worker）
+
+親は subprocess で動かし、試行の途中で process を終わらせるか、学習を失敗させた。round 1 は 4 試行。「設計」は、親の study を子の directory に写し、unpause の経路で続けた試作。
+
+| 失敗した親 | study | 今の `/resume` | 設計 |
+|---|---|---|---|
+| 1 round、3 試行目で停止 | round 1 が開いている（2/4） | 子が失敗。`this Model holds no study` | round 1 を終える。計 4 試行 |
+| 1 round、1 試行目で停止 | round 1 が開いている（0/4） | checkpoint がないので断る | 同じ |
+| 2 round（4 + 3）、round 1 で停止 | round 1 が開いている（2/4） | 子が失敗。同じ文 | round 1 を終え、round 2 を行う。計 7 試行 |
+| 2 round（4 + 3）、round 2 で停止 | round 2 が開いている（1/3） | 子が失敗。`round 2 was started with n_trials=3` | round 2 を終える。計 7 試行 |
+| 2 round（4 + 8）、round 2 で停止 | round 2 が開いている（1/8） | 予定どおり完了（送る数 8 が偶然一致） | 同じ。計 12 試行 |
+| 1 round が済み、最後の Fit で失敗 | 完了 | 完了。ただし 4 試行を余分に行う | 0 試行。保存された結果を戻し、最後の Fit だけ行う |
+| 2 round（4 + 3）が済み、最後の Fit で失敗 | 完了 | 完了。ただし 8 試行を余分に行う | 同上 |
+| 1 round、全試行が失敗 | round 1 が失敗 | 子が失敗。`this Model holds no study` | 起動前に断る |
+
+- どの場合も、設計では親の `optuna.db` は 1 byte も変わらなかった。完了した子は、親を消したあとも Re-tune できた。
+- 止まったときに動いていた試行（`RUNNING`）は、写しでも `RUNNING` のまま残り、続けるときに lizyml が失敗として記録して予算に数える。unpause と同じ。
+- 親の file を `mode=ro` で開き、SQLite の backup で 1 時点の写しを取り、そこから写しても、結果は同じだった。ない file を開くと error になり、file はできない。
+- 書き込みの確定中に process が消えた file（journal が残る）は、`mode=ro` では error になり、file も journal も変わらない。`mode=rw` では読むだけで親の file が書き直された。
+- 写す時間は 7 試行以下で 0.6 秒以内、100 試行で 2.5 秒、1000 試行で 19 秒。
+
+#### 設計
+
+1. **子は自分の study を持つ。** 写しは 2 段で作る。
+   - まず、親の `model_meta.json` と、`optuna.db` の 1 時点の写し（snapshot）を一時 directory に取る。親の file は `mode=ro` で開き、SQLite の backup を 1 回で行う。ない file は作らず、親の file には書かない。ここまでが取り込みで、途中で file がなければ「親が消えた」として扱う。あとの確認と写しは、この snapshot だけを読み、親の directory を見ない。
+   - 次に、snapshot から Optuna の公開関数 `copy_study` で子の study を作る。名前は子の job id から作る今の規則どおり。子の directory の仮の名前の file に写し終えてから `optuna.db` に置き換えるので、途中で止まっても半端な study は残らない。
+   - 版の記録 `model_meta.json` は、`optuna.db` より先に子に置く。`optuna.db` があれば版の記録もある。`model.pkl` は写さず、読まない。
+2. **続け方は unpause と同じ。** 子の worker は、`_run_job_core` の中で次の順に行う。どこで失敗しても、理由つきの `failed` が今の outcome の経路（subprocess でも）で子に残る。
+   1. データの照合（`require_job_data`）。合わなければ何も写さない。
+   2. 親の directory を job id から引き、snapshot を取る。親がなければ `The original job was deleted` で失敗する。
+   3. snapshot に対して 4 の 6 と 7 の確認をもう一度行い、同じ snapshot から子に写す。
+   4. `run_tune` の実行部分を、`resume=True` と子の保存先で動かす。checkpoint、図、モデルも子の directory に書く。
+
+   round の回数と予算は、子が受け継いだ config の `tuning.re_tune` と、study に記録された予算から決まる（`study_continuation.py` のまま）。
+3. **試行数を受け取らない。** `n_trials` を `ResumeRequest` の項目から除く。`n_trials` を含む要求は、値が `null` でも 422 `VALIDATION_ERROR` で断る。body の形は今の要求検査と同じ（`error.details.errors`、`error.message` は `Request validation failed`）で、その entry の `msg` を `Resume takes no n_trials: it runs the trials the Tune has left. Use Re-tune on the completed job to add trials.` とする。`PydanticCustomError` を使う（`ValueError` では entry に例外の object が入り、JSON にできない）。画面のボタンは `{}` を送る（今は `n_trials` を送っている）。`_auto_remaining_trials` は消す。
+4. **起動前の確認。** 次の順で確かめる。断るときは子を作らず、親の lock も実行の枠も取らない。
+
+   | 順 | 条件 | 応答 |
+   |---|---|---|
+   | 1 | 親が `failed` でない | 400 `JOB_NOT_FAILED`（今と同じ） |
+   | 2 | Tune でない | 400 `INVALID_PARAM`（今と同じ） |
+   | 3 | `optuna.db` がない | 400 `CHECKPOINT_MISSING`。Re-tune の子と、この変更の前に作られた Resume の子は自分の study を持たないので、ここで断り、元の job から始めるよう案内する。study を読むと file ができるため、読む前に確かめる |
+   | 4 | `model_meta.json` がない | 400 `CHECKPOINT_MISSING`。1 試行も終えていない Tune がここに当たる。新しい Tune を案内する |
+   | 5 | config が今の検査に通らない | 422 `VALIDATION_ERROR`（今と同じ） |
+   | 6 | `model_meta.json` を読めない、または lizyml の minor が違う | 400 `PICKLE_INCOMPATIBLE`、`details.kind` は今の値（`corrupt_meta`、`lizyml_version_mismatch`） |
+   | 7 | study を続けられない（下） | 400 `PICKLE_INCOMPATIBLE`、`details.kind` は `study_not_resumable`。文が理由と新しい Tune を言う |
+   | 8 | 読み込んだデータが違う | 409 `DATA_MISMATCH`（今と同じ） |
+
+   404、409 `PARENT_LOCKED`、409 `JOB_CONFLICT` と、データを読み込んでいないときに子が失敗する動きは、今と同じ。
+
+   7 は、1 の snapshot を一時 directory に取って読む。確認のあとで親が消えても、親の directory に file はできない。断る study:
+   - unpause が断るもの（記録がない、読めない、矛盾する、番号のない開いた round）
+   - 記録された round が 1 つもないもの
+   - **最後の round が、全試行の失敗で閉じたもの**（owner の決定）
+   - file を読み取り専用で開けないもの（書き込みの確定中に process が消えたものを含む）。例外の内容は log に書く
+
+   **以前の版が書いた study は 4 か 6 で断られる。** 以前の `/resume` と、その子の Re-tune は、元の job の study に round や試行を足していた。それを元の job の続きとして引き受けない。公開済みの版が使う lizyml は 0.24 以下（v0.12.0 で `>=0.24.0,<0.25.0`）で、本案は 0.27 への追従（P-0135）と同じ版で出す。`model_meta.json` は元の job 自身の worker が書いた版を持つので、6 が断る。版の記録がなければ 4 が断る。本案のあとは、失敗した job の study に別の job は書かない。そのため、足された round を見分ける条件は要らない。#878 のあとの未公開の `develop` で失敗し、Resume した job だけは見分けない。
+5. **確認は Resume 専用にする。** adapter に method を 2 つ足し、`BackendAdapter` Protocol に載せる。unpause の `verify_study_continuable` と `require_continuable` は変えない。
+   - `verify_study_resumable(storage_path, study_name)`: 6 と 7。
+   - `copy_study_for_resume(storage_path, study_name, to_path, to_name)`: snapshot、6 と 7 の確認、写し。確認と写しは同じ snapshot を使う。
+6. **起動の経路。** 子の受付（空いた枠を取る）、親の lock、join、起動直後の検査は、今の `start_retune_async` と共用する。`n_trials` などの Re-tune の引数は、Resume では渡さない。thread と subprocess のどちらも、同じ関数 `run_resume` を呼ぶ。subprocess には mode `resume` を足し、親の job id を渡す。`run_tune` と `run_resume` が使う実行部分は、独立した module に移す（`training_retune.py` は `training.py` を import しない、INV-TR-1。`training.py` の今の再 export は残す）。Re-tune の引数と検査は変えない。job id、結果、状態の書き込みは、どちらの方式でも子のもの。
+7. **失敗した子も Resume できる。** 子は自分の study を持つので、途中で失敗したら、その子を Resume すれば続きから始まる。元の job を Resume すると、元の job が止まった所から始まる。画面では、子に対する Resume の無効化をやめる。Re-tune の子なら 3 で断られ、server の文が画面に出る。
+8. **画面。** `ResumeActionButton` の表示は `Resume`、読み上げ用の名前は今のまま。dialog から入力欄を除き、残りの試行を続けること、試行が済んでいれば最後の学習だけを行うこと、新しい job ができることを書く。`remainingRetuneTrials` は消す。
+9. **文書。** BLUEPRINT、`docs/api.md`、OpenAPI と生成した型、CHANGELOG。
+
+**所有権:** 本案のあとは、失敗した job の study に書くのは、その job 自身の worker だけになる。Resume は読むだけなので、親を起動前に確かめたあとで、別の Resume や、その子の Re-tune が親の study を変えることはない。次の場合も、子は自分の写しだけに書く。
+
+- **server が落ち、前の subprocess がまだ終わっていない:** その process が書くのは親の study だけ。子は snapshot の時点から続ける。そのあとに前の process が書いた試行は、子には入らない。前の process も server と一緒に終わる（P-0126）ので、その間は短い。
+- **写す前に親が消えた:** 子が `The original job was deleted` という文で失敗する。親の directory にも子の directory にも、写しのための file は新しくできない。snapshot を取ったあとなら、子はそのまま続けられる。
+- **子の Delete と Reset:** 仮の file からの置き換えと `model_meta.json` の写しは、今の `write_files_if_live` の中で行う。写している間に子が消えたら、置き換えない。ただし subprocess の worker は server と lock を共有しないので、確認と置き換えの間に cascade の Delete が入ると、消した directory に file が残りうる。今の checkpoint の写しと同じ隙間で、#626 で扱う。
+
+**変える既存 test:**
+
+| test | 変える点 |
+|---|---|
+| `tests/integration/test_p0126_restart.py::test_a_tune_cut_off_in_its_automatic_fit_can_be_resumed` | 「3 試行になる」を「2 試行のまま」に。前の試行が同じこと、表示が study と一致することの assert は残す |
+| `tests/test_retune_api.py` の `test_resume_success_*` 2 件 | 数の指定なしで子ができる test と、数の指定が 422 で断られる test に |
+| `tests/test_retune_api.py` と `tests/regression/test_reg_0163_api_error_branches.py` の `_auto_remaining_trials` の test（5 件と 2 件） | 関数ごと消す。残りの数の規則は、下の受け入れ条件 1 が本物の study で確かめる |
+| `tests/test_p0116_relaunch_gate.py`、`test_reg_0163…` の rebind の競合、`tests/regression/test_reg_0625_relaunch_data_mismatch.py`、`tests/regression/test_reg_0819_late_writers.py`、`tests/test_p0133_launch_data.py`、`tests/integration/test_p0133_reset_and_no_data.py` の `/resume` の場合 | body から `n_trials` を除き、確かめる関門まで届くように、続けられる study と `model_meta.json` を用意する。config の検査の test は `split.method` の assert を残す。`test_reg_0625…` の「データの不一致より先に断る」例は、`n_trials` の代わりに 7 の拒否を使う。ほかの assert は変えない |
+| `tests/p0125_support.py` の `body_of`（P-0125、P-0126 の test が使う）、`tests/p0133_support.py` | `/resume` の body を `{}` に。待ち合わせの差し込み先を、Resume が実際に通る関数に。`tests/integration/test_p0125_refusals.py` と `test_p0125_saved_jobs.py` はこれを通して変わる。0.21 の job が、同じデータでも違うデータでも版で断られることは残す |
+| `tests/integration/test_p0118_relaunch.py` の 2 件 | 予定が済んだ親に試行を足すことを前提にしている。試行ごとの予算の test は、round が開いた親を使う。自動の Fit の test は、試行の学習が 0 回であることを確かめる |
+| `tests/integration/test_p0118_tune_other_stops.py`、`tests/integration/test_p0128_pause_app.py`、`tests/integration/test_p0125_same_data.py`、`tests/integration/test_p0125_deleted_child.py`、`tests/integration/test_p0125_worker_check.py` の Resume の場合 | round が開いた親を使い、Resume の経路を通す。`test_p0128_pause_app.py` は、一時停止を断ることを残し、最後の試行数は親の予定から求める。ほかも確かめる性質は変えない |
+| `ResumeActionButton.test.tsx`、`job-config.test.ts`（消した関数の assert だけ）、`src/api/jobs.test.ts`、`queries.test.ts`、`WorkspacePage.lockResults.test.tsx` と、子の Resume が無効であることを確かめる test | 試行数の表示、入力、送信の assert を、入力欄がなく body が `{}` であることの assert に。子でも Resume を押せることの assert に |
+
+ここにない既存 test が設計と矛盾したら、実装を止めて owner に確認する。
+
+#### Compatibility
+
+- **API:** `n_trials` を送る要求は 422 になる。`{}` は今と同じ。`BackendAdapter` に method が 2 つ増える。
+- **結果:** 予定が済んだ Tune の Resume は、試行を足さない。試行を足すには、完了した子を Re-tune する。
+- **進捗の表示:** Resume の間の試行の一覧は、unpause と同じく続きの試行から始まる。完了後の結果には、親で終わった試行も並ぶ。
+- **保存の形式:** job の directory の中身の種類は変わらない。Resume の子にも `optuna.db` ができる。
+- **今までに失敗した Tune:** 4 の確認をすべて通れば続けられる。公開済みの版（v0.12.0 以前）で失敗した Tune は断られ、新しい Tune を案内する。版の記録がなければ `CHECKPOINT_MISSING`、あれば lizyml の版の違いで `PICKLE_INCOMPATIBLE`。以前の `/resume` や Re-tune が作った、自分の study を持たない子は続けられない。
+- **Re-tune、unpause、pause:** 変わらない。
+
+#### Firing rate
+
+本案の拒否は、続けられない要求を fail-closed で断る検査である。試行を行わずに結果を戻す分岐は、unpause に既にある規則（P-0116 D3）を Resume にも使うもので、これが `skip` に当たる。
+
+母数は、起動前の確認を通って worker まで届いた Resume の実行。測定の表の 2 行は、この分岐に届くことを示すだけで、割合ではない。
+
+Firing rate: unmeasurable before implementation (Issue #733 found no failed Tune job on disk, so there is no recorded population of failed studies to replay; measurable when real failed Tunes that kept their optuna.db are available and their lineage is read)
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 予定した round がすべて閉じ、最後の round に完了した試行がある | no | not measured: 実際の失敗した Tune がない。測定の表のうち 2 行がこの分岐を通ることは確かめた | — | — |
+
+#### Alternatives considered
+
+- **親の study を写さず、子がそのまま続ける:** 写す手間はない。ただし、子を Re-tune した worker と、元の job の別の Resume が、同じ study に同時に書ける。親を消すと子の study も消える。子の Re-tune が途中で止まると、元の job の Resume がその round を引き受ける。これらを防ぐには、lock、削除、再起動の扱いを広く変える必要がある。採らない。
+- **`/resume` を unpause と同じく同じ job で続ける:** 失敗した job が履歴に残らなくなる。採らない。
+- **checkpoint を続ける形のまま、残りの数だけ直す:** round 1 の途中で止まった Tune は続けられないまま。採らない。
+- **全試行が失敗した round をやり直す、試行数の指定を残す:** owner が採らないと決めた（[#733 comment 8067137114](https://github.com/nbx-liz/LizyStudio/issues/733#issuecomment-8067137114)）。
+
+#### Acceptance criteria
+
+1〜3 は、本物の lizyml と HTTP の `/resume` で、thread と subprocess の両方。新しい test が今の code で失敗することを確かめる。今も通るものは、わざと壊した版で失敗することを確かめる。
+
+1. **続けられる親。** 測定の表の 6 つと、「round 1 が閉じ、round 2 が始まる前に止まった 2 round の Tune」の計 7 つ。
+   - 子が `completed` になり、round の番号、round ごとの予算、試行の総数が「設計」の列と一致する（7 つ目は計 7 試行）。
+   - 子の worker が学習した試行の番号を記録し、残りの番号と過不足なく一致する。
+   - 親で終わった試行は、番号、条件、値がそのまま子の study にある。親で動いていた試行は、同じ番号のまま失敗になり、予算に数えられる。
+   - 親の study の内容は変わらない。
+2. **試行が済んだ親。** 子で試行の学習は 0 回、最後の Fit だけが行われる。子の結果の best は、親の study の best と同じ。
+3. **失敗した子の Resume。** 子に少なくとも 1 試行を終えさせてから止める（thread では次の試行の開始で予期しない例外、subprocess では process の終了）。子が `failed` で、round が開いていることを確かめてから、その子を Resume する。孫の worker が学習した試行の番号は、残りの番号と一致する。
+4. **断る場合。** それぞれ、前の確認をすべて通る親から 1 つの条件だけを変え、status、code、`details.kind`、理由の文が 4 の表と一致する。子の作成、親の lock の取得、枠の受付は、それぞれ 0 回。親の directory の内容は変わらない。
+   - 1 round の全試行が失敗。2 round の round 2 で全試行が失敗。2 round の round 1 で全試行が失敗し、round 2 が残る。
+   - `optuna.db` がない（file はできない）。Re-tune の子。`model_meta.json` がない、読めない、lizyml の minor が違う。
+   - lizyml が `legacy`、`unreadable`、`inconsistent`、番号のない `open` と答える study。本物の file で作れない状態は、lineage を差し込む。
+   - 記録のない study。round の記録が 1 つもない study。開けない `optuna.db`。
+   - 以前の版の job: 元の job の study に、以前の `/resume` が予定の範囲内の round を足した形。版の記録は lizyml 0.24。6 の文で断られる。
+   - 書き込みの確定中に process が消えた `optuna.db`。file も journal も変わらない。
+   - `n_trials` が数、`null`。entry の `msg` も確かめる。
+5. **所有権。** 差し込んだ待ち合わせで順序を固定する。
+   - **確認と削除:** Delete を、動いている子を調べたあと、file を消す前で止める。その間に Resume を受け付け、子を snapshot の直前で止める。Delete を終えてから子を放す。子は `The original job was deleted` で失敗し、親の `optuna.db` はないまま。
+   - **file だけが消えた:** 存在の確認のあと、読む直前に `optuna.db` だけを消す（directory は残る）。起動前の確認でも worker でも、file はできない。
+   - **snapshot のあとの削除:** 子を、取り込みの直後（確認の前）で止め、親を directory ごと消す。`optuna.db` に置き換える直前で、子の `model_meta.json` が取り込んだ内容と 1 byte も違わないことを確かめる。放すと子は `completed` になる。
+   - **版の再確認:** 起動前の確認のあと、snapshot の前に、親の `model_meta.json` だけを違う minor に書き換える。子を取り込みの直後（確認の前）で止め、止まったことを確かめてから、親の `model_meta.json` を元に戻す。放すと子は 6 の文で失敗し、`optuna.db` はできない。取り込んだものではなく親の file を確かめる worker は、ここで通ってしまう。
+   - **1 時点の写し:** 子を、snapshot の確認のあと、写す前で止める。親の study に別の接続から round を閉じて試行を足す。放したあと、学習の前の子の study は snapshot と一致し、足した試行を含まない。
+   - **worker の再確認:** 起動前の確認のあと、snapshot の前に、親の study に試行を足す。子は 7 の文で失敗し、`optuna.db` はできない。
+   - **半端な写し:** 仮の file に一部の試行を写した所で子を止める。`optuna.db` はできず、その子の Resume は 3 で断られ、元の job は Resume できる。
+   - **2 つの worker:** 完了した子の Re-tune を試行の途中で止め、Reset し、同じデータを読み込み直して、元の job を Resume する。両方の worker が study に届いたことを確かめ、開いた file の path が違うことを assert する。両方を放すと、Re-tune は `cancelled`、Resume の子は `completed` になり、Resume の子の試行の総数は予定どおり。thread で行う（subprocess では Reset が前の process を終わらせる）。
+   - **データの違い:** thread では worker に渡る frame を差し替え、subprocess では受付のあとに file を書き換える（`test_p0125_worker_check.py` と同じ方法）。子は `DATA_MISMATCH` で失敗し、snapshot は 1 度も取られない。
+   - **元の job の削除:** 完了した子の元の job を消したあと、その子を Re-tune できる。
+6. unpause と Re-tune の既存 test が、変更なしで通る（上の表のものを除く）。
+7. 画面: dialog に入力欄がなく、開始すると body が `{}` の要求が 1 回だけ送られる。Jobs の画面と Workspace の両方。失敗した子でも押せる。断られたら server の文が出る。
+8. full CI が通る。
+
+#### Not covered
+
+- **途中で失敗した Re-tune のあと、違う試行数で Re-tune し直すと失敗する。** Re-tune は今も元の job の study に書き、round が開いたまま残るため（測定: 3 で止まり、5 でやり直すと `round 2 was started with n_trials=3`）。#879 で扱う。
+- **元の job を消したあと、Re-tune の子を Re-tune すると失敗する**（測定: `unable to open database file`）。新しい Resume の子では起きなくなる。#880 で扱う。
+- Re-tune と Resume の子の一時停止（#848）、削除のあとに書く worker（#626。計画で次に行う。今の subprocess の worker が書く file すべてにある隙間で、本案は広げない）。
+
+#### Decision
+
+- Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、Compatibility の軽微な 1 文だけ。
+- 2026-12-25 **Accepted**（owner、[#733 comment 8068175535](https://github.com/nbx-liz/LizyStudio/issues/733#issuecomment-8068175535)）。
+- **Implementation（2026-12-26）:** PR #881（`b8b66d3`、2026-12-26 merge、0.13.0 で release）で実装した。
+
+### P-0137: 削除は、書き手が終わるのを待ってから directory を消す（Change Gate: 状態遷移・所有権・共有状態の不変条件・API、Issue #626）
+
+- **Date**: 2026-12-26
+- **Status**: Accepted
+- **Related**: Issue #626、H-0062（cascade delete）、P-0119（受付、run token、Reset）、P-0126（server と一緒に終わる子）、P-0130（推論の id）、P-0132（1 区間での削除）、P-0136（study の写し）
+
+Gate-category: state-machine, concurrency-ownership, shared-state-invariant
+
+#### Purpose
+
+削除した job の directory が、あとから作り直される。job が一覧に戻ることもある。
+
+原因は、削除が書き手の終わりを待たないことにある。cascade delete は、動いている子に停止を頼み、すぐに directory を消す。子の worker は、止まるまでの間に log や結果を書き、そのたびに directory を作る。動いている孫には停止も頼まない。
+
+書く場所は、server の worker、subprocess、lizyml の中を合わせて 10 か所を超える。一覧に job を戻すのは、そのうち `write_results` だけである。本案は、書く場所を 1 つずつ止めるのではなく、書き手が残っている間は消さない。
+
+owner の決定（[#626 comment 8081988854](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8081988854)）: 書き手が終わるのを待って消す。12 秒待っても終わらなければ、何も消さずに断る。その場合も子は中止される。
+
+#### 測定（`b8b66d3`、lizyml 0.27.0、本物の worker）
+
+**復活（HTTP、Re-tune の途中で元の job を cascade delete）。** thread / subprocess、子 / 孫、300 行 / 60,000 行の 8 通り。どれも delete は 200 をすぐに返し、その時点で directory はなく、worker が終わったあとには残っていた。中身は `execution.log`、subprocess では `outcome.json` も。この 8 回では、一覧には戻らなかった。
+
+**中止してから worker が終わるまで**（各 1 回）:
+
+| 行数 | thread | subprocess |
+|---|---|---|
+| 300 | 0.05 秒 | 0.32 秒 |
+| 60,000 | 0.64 秒 | 0.68 秒 |
+| 400,000 | 3.78 秒 | 0.82 秒 |
+
+**実行の枠（slot）が空くのを待つだけでは足りない。** worker は、終端を書いて slot を空けたあとに `execution.log` を書く。中止して slot が空いた瞬間に見ると、12 回のうち 10 回は worker がまだ動いていた。log を書く直前で止めて削除すると、thread では 3 回とも directory が戻った。
+
+**全 job の行を 1 回読む時間:** 100 件で 1.4 ms、1,000 件で 13 ms（最大 16 ms）。
+
+#### 設計
+
+1. **書き手を数える。** `JobLifecycle` が、job ごとに「まだ書くかもしれない書き手」を memory に持つ。追加と除去は lifecycle lock の下で行う。書き手は 2 種類。
+   - **worker:** 起動の関門（`start`）が、token の確認、「関門を通った」という記録、書き手の追加を、lock の 1 区間で行う。worker には、そのとき `parent_job_id` をたどって得た祖先の id も記録する。Re-tune の worker は祖先の study に書く（#880）ので、祖先を消す delete も、この記録でその worker を見つける。除くのは次のとき。
+     - 走った worker は、thread が最後に行うこととして除く。Reset が slot を取り上げた worker も、終わるまで数に残る。
+     - thread を始められなかったときは、`abort`（失敗したら `abandon`）まで済ませてから除く。先に除くと、削除が行を消し、token と slot が残る。
+     - subprocess では、監督する thread が子の終了を確かめてから終わる（P-0126）。kill しても終了を確かめられなかったとき（`_end_child` のあとも `returncode` がない）は、thread の代わりにその process の `poll` を `JobLifecycle` が持ち、delete が見るたびに確かめて、終わっていれば除く。監督が例外で終わる場合も同じ。監督の後始末は終わっているので、delete は終了を確かめられるまで待つだけである。
+
+     どれも `start_worker` と `subprocess_runner` の中で行うので、Fit、Tune、Re-tune、Resume、unpause のすべてに効く。
+   - **要求の中の書き手:** 推論の保存と、unpause の前の study の検査。その区間だけ加える。job がないか、削除中なら、始めずに断る。
+
+   数えない書き込みは 2 つ。status と flag の書き込みは、lifecycle lock の下で行の有無を確かめるので、削除と重ならない。Resume が元の job の study を読む操作は、file を作らない（`mode=ro` で開き、LizyStudio、Optuna、lizyml のどれも study を WAL にしない。人が WAL に変えた file は「覆えない範囲」）。
+2. **削除は 3 段で行う。** route は `JobStore` の 1 つの method を呼ぶ。
+   1. **受付（lock の 1 区間）。** 対象の id を決める: cascade なら全子孫、そうでなければその job だけ。子孫は、`meta.json` の `parent_job_id` だけを 1 回読んで決める（結果の file が壊れた行も含む）。`meta.json` を読めない行は、JSON の形や版が違う場合も含めて飛ばし、delete を止めない。状態も `meta.json` の `status` で分け、終端の行の結果の file は読まない。`pending` の行に `cancelled` を書くときも、結果の file は読まない。
+      - **拒否。** その job の行が `running` か、live な run があれば 400 `JOB_RUNNING`。cascade なしで動いている子孫（`pending` / `running` / `paused`）があれば 409 `PARENT_HAS_ACTIVE_CHILDREN`。その job を祖先に持つ live な run がある場合も同じ。今は直接の子だけを見る。Re-tune の子孫は、間に終わった子が入っても、一番元の Tune の `optuna.db` に書き続ける（#880）ので、孫が動いている間に元の job だけを消すと、書き手のいる directory を消すことになる。どちらの拒否も何も変えない。Fit、最初の Tune、unpause は、前の worker を待つ間も live なので、ここで断られる。
+      - **印。** 通れば、対象のすべてに「削除中」の印を付ける。
+      - **子孫を止める。**
+
+        | 子孫の状態 | すること |
+        |---|---|
+        | 関門を通った live な run | CANCEL を file に書く（`POST /cancel` と同じ）。run が自分で `cancelled` を書く |
+        | 関門の前の live な run | `cancelled` を書いてから token を失効させ、slot を空け、flag を消す。関門が通さないので、worker は始まらない。前の worker の join（最大 30 秒）は待たない |
+        | run を持たない `pending` | `cancelled` にする（今の settle と同じ）。あとで届く受付は断られ、行を書き換えない |
+        | run を持たない `running`（終端を書けずに手放された行） | 触らない |
+        | `paused` | 触らない |
+   2. **待つ（lock の外）。** 対象の書き手と、対象を祖先に持つ worker が 0 になるまで、最大 12 秒待つ。cascade でない delete も、Reset のあとまだ動いている子孫の worker を待つ。間の job の行が読めず、子孫をたどれないときも、記録があるので待つ。cascade なら、受付のときに、記録で見つけた live な run にも CANCEL を書く。cascade でなければ停止は頼まない（対象に入っていないため）。長さと間隔は今の Reset と同じ。待つ相手がなければ待たない。
+   3. **消す。** 受付で決めた id を、今と同じ順と今と同じ 1 job 1 区間の手順（P-0132）で消す。その job の slot と flag の片付けも、同じ区間で行う。だから途中で止まっても、残った `paused` の job は slot を持っている。子孫を探し直さない。最後に印を外す。
+3. **印のある間は、新しい書き手を作らない。** 印のある job について、受付、起動の関門、要求の中の書き手、その job を親とする子の作成を断る。受付と関門は、祖先に印がある run も断る（祖先の study に書くため）。`create_child` は、`parent_job_id` を渡されたのに親の行がない場合も断る。だから 2 の 2 で 0 になれば、消し終えるまで 0 のままである。
+
+   断られた要求の応答。行がなく、印もあるときは、行がない方の応答にする。
+
+   | 要求 | 印がある | 行がない |
+   |---|---|---|
+   | Re-tune、Resume | 409 `JOB_BEING_DELETED`。行を読んだ直後（今の checkpoint や study の検査と、親の lock より前）に確かめ、親の lock が取れなかったときと、子の作成の区間でも確かめる。どちらも `PARENT_LOCKED` より先に答える。検査の途中で消された場合は、今と同じ検査の error（`CHECKPOINT_MISSING` など）。子の行と親の lock は残さない | 404 `JOB_NOT_FOUND` |
+   | unpause | 409 `JOB_BEING_DELETED`（検査の前と受付の両方） | 404 `JOB_NOT_FOUND` |
+   | 推論の保存 | 409 `JOB_BEING_DELETED` | 404 `JOB_NOT_FOUND` |
+   | 子を作ったあと、削除に止められた Re-tune、Resume | 409 `JOB_CONFLICT`（今の、起動の途中で Reset された要求と同じ）。join のあとの検査も通らなかったときは、今の Reset と同じく 200 で、`cancelled` か、もうない子の id を返す | 同じ |
+
+   親の lock の扱いは変えない。worker が始まれば worker が、始まらなければ要求が、終わるときに放す。join を待っている要求が持つ親の lock は、delete が返ったあとも最大 30 秒残る。その間に時間切れのあとの Re-tune を送ると、今と同じ 409 `PARENT_LOCKED` になる。
+
+   印は数で持つ。delete が重なったら、それぞれが自分の 12 秒を待つ。片方が印を外しても、もう片方の印は残る。
+4. **消せないとき。**
+
+   | 起きたこと | 応答 | 残るもの |
+   |---|---|---|
+   | 12 秒で終わらない | 409 `JOB_STOPPING`。文は `Job {id} is still stopping, so nothing was deleted. Try again in a moment.` | 何も消し始めない。止めた子孫は止まったままで、終端が書ければ `cancelled` になる。`paused` の job は `paused` のまま slot を持つ |
+   | CANCEL を書けない | 500 `CANCEL_NOT_PERSISTED` | 何も消し始めない。この delete は、その run に新しい中止を届けない。先に止めた子孫は止まったまま |
+   | 消し始める前のほかの例外 | 今と同じ 500 | 何も消し始めない |
+   | 消している途中の例外 | 今と同じ 500 | まだ消していない job。行、flag、slot は受付のあとのまま |
+
+   どの場合も、付けた印を外し、受付で書いた終端の通知を 1 度だけ出す。消し始める前の失敗は、同じ job への delete でやり直せる。消している途中の失敗は、元の job が先に消えているので、残った job を消す。残った行が `running` なら、今と同じく 400 `JOB_RUNNING` で、再起動のあとで消せる。
+5. **推論。** 計算が終わったあとに job がなければ、保存せずに断る（3 の表）。今は、消した job の directory を作り直して保存する。計算そのものは待たない。計算の途中でモデルの file が消えた場合は、今と同じ 500 `BACKEND_ERROR`。
+6. **画面。** 削除に失敗したら、`DeleteDialog` は server の応答に文（`error.message`）があればそれを、なければ今の固定の文を出す。dialog は開いたままで、一覧を読み直す（子が中止されているため）。成功のときの callback は呼ばない。
+7. **`release_for_delete` は消す。** 役目は 2 と 3 に移る。`JobStore.delete` は、待たずに消す部品として残し、振る舞いを変えない（起動に失敗した子の片付けと test が使う）。HTTP の削除と `JobStore.delete` は、job ごとに消す手順を共有する。
+8. **文書。** BLUEPRINT の INV-LC-5 と INV-LC-7 と cascade の表、`docs/api.md`、OpenAPI と生成した型、CHANGELOG、PLAN、ROADMAP。
+
+**不変条件（INV-LC-8、新）:** `DELETE /api/jobs/{id}` が 200 を返したあと、`removed_job_ids` の job の directory に、server とその子 process は書かず、directory は作り直されない。例外は 4 つ: file system が削除を拒んだ場合（P-0132）、利用者が書き出し先に job の directory を選んだ export、「覆えない範囲」の最初の 2 項目。違反: 200 のあと、例外に当たらないのに directory がある。
+
+**lock の順序は変えない。** 書き手の数と印は lifecycle lock だけが守る。lock は待つ間、join、process の終了待ち、通知の間は持たない。
+
+#### 中止と Reset のときの隙間は、このまま残す
+
+subprocess の worker は server と lock を共有しない。そのため、study や checkpoint を写す前の「まだ生きているか」の確認と、file を置く操作の間に、中止、Reset、削除が入りうる。
+
+- **削除:** 本案で閉じる。子 process が終わるまで消さない。
+- **中止と Reset:** `cancelled` になった子の directory に、写した file がそろって残ることがある。その worker 自身は、次に中止を確かめるまで、その file を読んで動き続けることもある。結果は採用されない（INV-LC-5）。そのまま残す。job は一覧にあり、directory も正しい場所にある。利用者が `cancelled` の job から新しい run を始める操作（Resume、Re-tune、unpause）はないので、残った file が使われることはなく、job を消せば一緒に消える。閉じるには process をまたぐ lock が要る。
+
+#### 変える既存 test
+
+| test | 変える点 |
+|---|---|
+| `tests/integration/test_p0136_ownership.py::test_cascade_delete_after_install_does_not_recreate_study` | worker を止めたまま 200 を待つ形を、delete が待ち、worker を放すと 200 になる形に。`execution.log` が残ってもよいという条件を、directory がないことに強める |
+| 同 `test_revoked_child_during_copy_publishes_nothing[reset_delete]` | 同じ |
+| 同 `test_parent_delete_between_admission_and_capture` | 親の削除を HTTP でなく `JobStore.delete` で行う。印があると Resume が先に断られ、確かめたい場面に届かないため。assert は変えない |
+| `tests/integration/test_p0125_deleted_child.py::test_a_deleted_child_gets_no_checkpoint_and_the_parent_relaunches` | delete が待つ形に。ほかの assert は変えない |
+| 同 `test_a_child_marked_for_a_cascade_delete_copies_nothing` | 子の run に関門を通させてから、`release_for_delete` の代わりに新しい受付を呼ぶ |
+| `tests/regression/test_reg_0613_restart_and_fence.py::test_delete_release_refuses_a_root_with_a_live_run` | 新しい受付を呼ぶ。何も変えないことの assert は残す |
+| `tests/regression/test_reg_0819_late_writers.py::test_inference_writer_after_parent_delete` | 保存が書き手に加わる前で止め、遅れた推論が断られて directory が戻らないことに。id を 2 度使わないことは、残っている job の推論で確かめる |
+| 同 `test_deleted_child_writer_cannot_reach_new_job[write_results]` と `[commit]` | delete が待ち、書き手を放すと 200 になる形に。消した子が slot を持ったままという assert は外す。新しい job は、delete が待っている間に作って中身を記録し、書き手を放したあとに変わっていないことを確かめる。古い id を引いても使われないことは、directory が消えたあとに別の job を作って確かめる |
+| `tests/regression/test_reg_0856_delete_order_http.py::test_cancel_first_then_cascade` | 子を、run を持たない `paused` の job に替え、中止の途中で止める位置を status の書き込みにする。最後の `abandon(token)` は、token がないので外す。中止と削除が重ならないことの assert は残す |
+| 同 `test_cancel_during_cascade` | 最後の `abandon(token)` が真という assert を、token が失効しているという assert に |
+| `tests/test_jobs_edge_cases.py::test_delete_job_store_returns_false` | 差し込み先を、HTTP の削除が通る method に。404 の assert は残す |
+| `DeleteDialog.test.tsx` の失敗の test | server の応答の形を持つ error を使い、固定の文を server の文に |
+
+`tests/test_jobs_api.py` の「`running` の行は 400」は変えない。`create_child` を親なしで呼ぶ test も変えない。ここにない既存 test が設計と矛盾したら、実装を止めて owner に確認する。
+
+#### Compatibility
+
+- **読めない `meta.json` があるとき:** どれか 1 つの job の `meta.json` が、JSON の object でないか未対応の版だと、今は、ほかの job の delete も 500 になる（job がない 404 と、実行中の 400 は先に返る）。本案では、その行を飛ばして消せる。
+- **待ち時間:** 対象に書き手がある delete は、終わるまで返らない（受付のあと最大 12 秒）。書き手は、動いている子孫のほか、終端を書いたあとに log を書いている worker、Reset のあとも動いている worker、保存中の推論、unpause の前の検査。書き手がなければ、待ち時間は変わらない。
+- **delete の応答:** 409 `JOB_STOPPING` と 500 `CANCEL_NOT_PERSISTED` が増える。cascade なしの 409 `PARENT_HAS_ACTIVE_CHILDREN` は、動いている孫にも出る。
+- **ほかの応答:** 3 の表の 409 と 404。推論は、計算の間に job が消えたら、200 ではなく 404 になる。error の body の形は、それぞれの route の今の形のまま。
+- **通知:** 削除が止めた子孫は、`cancelled` の通知と metric を 1 度出す。今は、行が消える前に worker が終端を書けたときだけ出る。
+- **保存の形式、`BackendAdapter`、job の状態の種類、Reset:** 変わらない。
+- **もう残っている directory:** 以前の版が残したものは片付けない。`meta.json` がなければ一覧に出ない。
+
+#### 覆えない範囲
+
+- **間の job を消したか、その `meta.json` が壊れたあとの Re-tune:** A → B → C で B だけを消すか、B の `meta.json` が読めなくなると、C から A をたどれない。C をさらに Re-tune した job は A の `optuna.db` に書くが、A の delete はそれを見つけられない。A の file を消す途中に書き込みが重なると、A の directory に `optuna.db` が残りうる（一覧には出ない）。消し終えたあとの書き込みは directory を作れず、その Re-tune が失敗する。Re-tune の子が自分の study を持てば（#880）なくなる。今と違う点が 1 つある: B の `meta.json` が JSON として読めても、object でないか版が未対応のとき、今の delete は何も消さずに 500 で止まる。本案では、その行を飛ばして A を消す。A は study を持つ job で、最初の Tune か、Resume の子。
+- **WAL の study:** 人が WAL に変えた `optuna.db` を Resume が読むと、元の job に SQLite の補助 file ができうる。
+- **study を持つ job を消したあとの Re-tune:** 完了した Re-tune の子を残して元の job を消すと、その子の次の Re-tune は、始まってから `unable to open database file` で失敗する。今と同じ（#880）。
+- **止まらない worker:** 12 秒を超えて止まらない thread の worker がある間は、消せない。1 回の学習が長い大きなデータで起こりうる。終わればもう一度消せる。
+- **server の外:** 人や別の process が `jobs_dir` に書く場合。
+- **server が落ちた場合:** 印と数は memory だけにある。子 process は server と一緒に終わる（P-0126）。消し残した job は、再起動のあとで一覧に出るか、`meta.json` がなければ出ない。今と同じ。
+
+#### Firing rate
+
+本案が足す拒否は、書き手が残る job を消さず、消している job に書き手を加えないための検査である。作業を省く、縮める、選ぶための条件ではない。待つことは、書き手があるときの通常の動きに当たる。
+
+#### Alternatives considered
+
+- **すぐ一覧から隠し、あとで消す:** 待ち時間はない。ただし「削除済み」の記録と、再起動のあとの掃除が要り、job を読む処理のすべてがその記録を見る必要がある。owner が採らないと決めた。
+- **子が動いていれば断る:** 最も単純。ただし、今は 1 回でできる操作が、中止と削除の 2 回になる。owner が採らないと決めた。
+- **書く場所ごとに、job があるかを確かめる:** 10 か所を超え、lizyml の中の書き込みには確認を入れられない。subprocess では、確認と書き込みの間に削除が入る。採らない。
+- **slot が空くのを待つ（今の Reset の待ち方）:** 測定のとおり、そのあとに log が書かれる。採らない。
+- **`WorkspaceState` が持つ thread を待つ:** 最後に登録した 1 つしか持たず、Reset で消える。採らない。
+
+#### Acceptance criteria
+
+HTTP から確かめ、断りがなければ thread と subprocess の両方で行う。止める位置の作り方と、既存 test の直し方の細部は、実装とそのレビューで決める。下の振る舞いは変えない。共通の約束:
+
+- **「delete が待つ」** は、delete が受付を終えて待つ段に入ったあと、書き手を止めたままの間に、どの対象の `meta.json` も directory も消えていないことで確かめる。応答がまだ来ないことだけでは足りない。
+- subprocess の子は、server が送る停止の合図で barrier が外れない形で止める。
+- **「後始末」** は、対象の印の数と書き手の数が 0 で、消した job や中止した job の token、flag、slot が残らないこと。1〜19 のすべての終わりに確かめる。
+
+1. **動いている子（#626 の (b)）:** 元の job の cascade delete が待つ。放すと 200 で、worker が終わったあと、子の directory がなく、一覧にも出ない。止める位置:
+   - 学習中（両方）
+   - 結果を書く直前: thread は `write_results`。subprocess は、子が outcome を書く直前と、server が結果を書く直前
+   - log を書く直前: thread は終端を書いたあと。subprocess は、子が outcome を書いたあとと、server が log を切り詰める直前
+2. **動いている孫:** 学習中の孫で 1 と同じことが成り立つ。待つ間に、孫の directory に CANCEL がある。
+3. **孫が元の study に書いている:** A → B → C で、B は `completed`、C は Re-tune 中で A の `optuna.db` に書く直前で止める。A の cascade なしの delete は 409 `PARENT_HAS_ACTIVE_CHILDREN` で、何も変わらない。C が終わったあとは 200。cascade の delete は待ち、放すと 3 つとも消える。A の delete が待つ間、B への Re-tune は始まらない。C を止めたまま Reset すると C の行は `cancelled` になるが、A の cascade なしの delete は待ち、放すと 200 で、A の directory は戻らない（thread）。C の起動のあとで B の `meta.json` を読めなくしても（JSON でない場合、object でない場合、版が違う場合）、A の cascade delete は C に CANCEL を届けて待つ。
+4. **起動の途中の子（#626 の (a)）:** 子の作成と受付の間、受付と関門の間（join の中）で子を止め、cascade delete する。止めたままの間に 200 が返る。放した要求は 409 `JOB_CONFLICT` で、worker は始まらず、directory も一覧の行もなく、親の lock も空く。
+5. **関門と thread の開始の間:** 関門を通った直後で子を止めると、cascade delete が待つ。放すと 200 で、directory は戻らない。
+6. **時間切れ:** 待ち時間を短くし、学習中の子を止めたまま cascade delete する。409 `JOB_STOPPING` で、消す手順は 1 度も呼ばれず、どの job の file も減っていない。子を放すと `cancelled` になり、もう一度の delete は 200 で全部消える。
+7. **時間切れと起動前の子:** 元の job の推論の保存も止めて、cascade delete を時間切れにする。子を止める位置は 4 の 2 か所。409 のあと、まだ止めたままの間に、子は `cancelled` で、token、slot、flag がない。join の中なら、親の lock は要求が持ったまま。放すと、worker は始まらず、行は `cancelled` のまま、親の lock が空く。
+8. **`paused` の job（thread）:** Tune の worker を、`paused` を書いたあと、log を書く前で止め、その job の delete を時間切れにする。`paused` のまま slot を持つ。worker を放すと、unpause できる。
+9. **印のある間の要求:** delete が待っている間、対象の `completed` の job への Re-tune、`failed` の job への Resume、`paused` の job への unpause、`completed` の job の推論の保存は、どれも 409 `JOB_BEING_DELETED`。親の lock を別の子が持っていても同じで、最初の確認のあとに印が付いた場合も `PARENT_LOCKED` にならない。子の行も、新しい親の lock も残らない。時間切れになり、書き手と親の lock の持ち主が終わったあとは、同じ要求が受け付けられる。
+10. **確かめたあとに消された要求:** Re-tune は子の作成の直前、unpause は検査のあと受付の直前で止めて、job を消す。放した要求は 404 `JOB_NOT_FOUND` で、worker は始まらない。Re-tune と Resume が検査を終えたあと、別の要求が親の lock を持っている間に親を消した場合も 404。Resume の検査の途中で消した場合の `CHECKPOINT_MISSING` は、今の test のまま。
+11. **Reset のあとの削除（thread）:** Reset が slot を取り上げた worker が動いている間、その job の delete が待つ。放すと 200 で、directory は戻らない。
+12. **終了を確かめられない子 process:** 停止の合図、kill、標準入力の EOF のどれでも終わらない process を子に見立て、監督が確かめられずに終わる場合と、例外で終わる場合を作る。元の job の cascade delete は、監督の thread が終わったあとも待ち、409 `JOB_STOPPING` になる。その process が終わったあとの delete は 200。
+13. **推論:** 計算のあと、保存の前で止めて job を消す。放した推論は 404 `JOB_NOT_FOUND` で、directory は戻らない。保存の途中で止めると delete が待ち、放すと推論は 200、delete も 200 で、directory はない。
+14. **unpause の前の検査:** 本物の study を持つ `paused` の job で、検査が study を開く直前で止めると、その job の delete が待つ。放すと、directory はなく、unpause は 404 か 409 で、worker は始まらない。
+15. **拒否は今のまま:** その job の行が `running` なら（live な run がなくても）400 `JOB_RUNNING`。Fit、最初の Tune、unpause が join を待つ間も同じ。route が行を読んだあと、delete の受付の前に、その job の run が受付を通った場合も同じ。cascade なしで動いている子があれば 409 `PARENT_HAS_ACTIVE_CHILDREN`。どれも、行、flag、slot、token、印を変えない。
+16. **CANCEL を書けない:** `pending` の子孫を中止したあと、別の動いている子孫の flag の書き込みを失敗させる。500 `CANCEL_NOT_PERSISTED` で、消す手順は呼ばれず、その run に中止は届かず、この delete の印は残らない。先に中止した子孫の通知と metric は 1 度だけ出る。書けるようになれば、もう一度の delete は 200。
+17. **ほかの例外:** 待つ間の例外では何も消えず、同じ job への delete をやり直せる。2 つ目の job を消す途中の例外では、残った job に印がなく、残った `paused` の job は slot を持ち、残った job の id への delete が 200 になる。受付で書いた終端の通知は 1 度だけ出る。
+18. **始められなかった thread:** 子の thread の開始を失敗させ、`abort` の前で止めると、元の job の cascade delete が待つ。`abort` の書き込みも失敗させ、`abandon` の前で止めた場合も同じ。放すと 200 で、slot は空く。止めず、`abort` が終端を書けたときは、起動が失敗した job の delete は待たずに 200。unpause で開始が失敗すると、今と同じく `paused` に戻り、slot を持つ。
+19. **重なった delete:** 推論の保存を止めた `completed` の job に、1 つ目の delete と、待ち時間の短い 2 つ目の delete を送る。印の数は 2 で、2 つ目が時間切れになると 1 になる。このとき別の推論の保存は、まだ 409 `JOB_BEING_DELETED`。最初の保存を放すと、1 つ目が 200 になり、印は 0 になる。
+20. **祖先と子孫の delete、壊れた行:** A → B → C で、A の cascade delete が待つ間に、終端になった C を持つ B を cascade なしで消す。放したあと、A の delete は C も消す。結果の file が壊れた子孫（終端の行と、`pending` の行）がいる cascade delete も 200 で、その id が `removed_job_ids` にあり、directory はない。`pending` の子孫の `cancelled` の通知は 1 度だけ出る。
+21. **画面:** 409 `JOB_STOPPING` の文が出て、dialog は開いたまま、一覧の読み直しは 1 回、成功の callback は 0 回。応答に文がない失敗では、今の固定の文が出る。
+22. 既存の test（上の表の変更を除く）が通る。
+
+#### Decision
+
+- Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、軽微な 2 点（Compatibility の 1 文と、受け入れ条件 20 の確認 1 つ）だけ。
+- 2026-12-26 **Accepted**（owner、[#626 comment 8082864265](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8082864265)）。方針の「止まるのを待って消す」は [comment 8081988854](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8081988854)。
+- **Implementation（2026-12-26）:** PR #883（`7aa5eeb`、2026-12-26 merge、0.13.0 で release）で実装した。test は PR #887（`659a412`、#886 の不足 3 件）と PR #889（`26c1ccd`、#862 の 9〜12）で足した。

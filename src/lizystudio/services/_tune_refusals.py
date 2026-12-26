@@ -30,11 +30,11 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-#: lizyml v0.24.0 ``core/_tune_budget.py``: a trial stopped for its memory,
+#: lizyml v0.27.0 ``core/_tune_budget.py``: a trial stopped for its memory,
 #: logged at INFO with the arguments ``(reason, budget, fields)``.
 REFUSAL_LOGGER = "lizyml.core.tune_budget"
 REFUSAL_TEMPLATE = "event='tune.trial.memory_refused' reason=%s budget=%s %s"
-#: lizyml v0.24.0 ``tuning/tuner.py``: any failed trial, logged at WARNING.
+#: lizyml v0.27.0 ``tuning/tuner.py``: any failed trial, logged at WARNING.
 _FAILED_LOGGER = "lizyml.tuner"
 _FAILED_TEMPLATE = "event='trial.failed' trial=%d state=%s reason=%s"
 

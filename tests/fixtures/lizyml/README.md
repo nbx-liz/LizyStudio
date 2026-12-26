@@ -39,12 +39,12 @@ Each directory contains:
 
 ## Capture metadata
 
-- **Captured**: 2026-12-22
-- **lizyml version**: 0.24.0
+- **Captured**: 2026-12-25
+- **lizyml version**: 0.27.0
 - **Python version**: 3.12.3
 - **Platform**: linux (aarch64)
-- **Jobs**: binary_no_cal `job_0be0f0bf`, binary_isotonic `job_877e7fc2`,
-  regression `job_46e1d8bf`, tune `job_f4183c9f` (#829)
+- **Jobs**: binary_no_cal `job_36967c76`, binary_isotonic `job_3a0ddd31`,
+  regression `job_70f0137b`, tune `job_136d5c3f` (#876)
 
 ## Re-capture procedure
 

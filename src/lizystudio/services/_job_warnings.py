@@ -129,7 +129,7 @@ MAX_WARNING_CHARS = 2000
 
 LIZYML_LOGGER = "lizyml"
 RESOURCE_LOGGER = "lizyml.core.resource_warning"
-#: lizyml v0.24.0 ``core/_resource_warning.py``: the later qualifying
+#: lizyml v0.27.0 ``core/_resource_warning.py``: the later qualifying
 #: trials' record, logged as ``_log.info(MEMORY_WARNING_TEMPLATE, text)``.
 MEMORY_WARNING_TEMPLATE = "event='tune.trial.memory_warning' %s"
 

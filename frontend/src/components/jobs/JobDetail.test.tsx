@@ -1464,6 +1464,68 @@ describe("JobDetailPanel - ExecutionLogContent accordion", () => {
     ).toBeInTheDocument();
   });
 
+  it("resumes a failed child with one empty request", async () => {
+    const { resumeJob } = await import("@/api/jobs");
+    mockFetchJob.mockResolvedValue(
+      makeJob({
+        status: "failed",
+        job_type: "tune",
+        parent_job_id: "original",
+        completed_at: null,
+      }),
+    );
+    renderWithProviders(
+      <JobDetailPanel
+        jobId="test-job-1"
+        jobNumber={1}
+        onJobDeleted={vi.fn()}
+        onJobChanged={vi.fn()}
+      />,
+    );
+    const trigger = await screen.findByRole("button", {
+      name: /Resume tuning from checkpoint/i,
+    });
+    expect(trigger).toBeEnabled();
+    await userEvent.click(trigger);
+    expect(screen.getByRole("dialog").querySelector("input")).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Start Resume/i }),
+    );
+    await waitFor(() => expect(resumeJob).toHaveBeenCalledTimes(1));
+    expect(resumeJob).toHaveBeenCalledWith("test-job-1", {});
+  });
+
+  it("shows the Resume refusal from the server", async () => {
+    const { resumeJob } = await import("@/api/jobs");
+    const { toast } = await import("sonner");
+    const message =
+      "The job keeps no study of its own. Start from the original job.";
+    vi.mocked(resumeJob).mockRejectedValueOnce(new Error(message));
+    mockFetchJob.mockResolvedValue(
+      makeJob({ status: "failed", job_type: "tune" }),
+    );
+    renderWithProviders(
+      <JobDetailPanel
+        jobId="test-job-1"
+        jobNumber={1}
+        onJobDeleted={vi.fn()}
+        onJobChanged={vi.fn()}
+      />,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /Resume tuning from checkpoint/i,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /Start Resume/i }),
+    );
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.error).toHaveBeenCalledWith(`Resume failed: ${message}`);
+    expect(resumeJob).toHaveBeenCalledTimes(1);
+    expect(resumeJob).toHaveBeenCalledWith("test-job-1", {});
+  });
+
   it("does NOT show Resume on a failed fit job", async () => {
     mockFetchJob.mockResolvedValue(
       makeJob({ status: "failed", job_type: "fit", completed_at: null }),

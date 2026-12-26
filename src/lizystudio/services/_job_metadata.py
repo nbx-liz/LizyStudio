@@ -145,6 +145,12 @@ def _read_warnings(meta: dict[str, Any], job_id: str) -> list[str]:
 JobStatus = Literal["pending", "running", "completed", "failed", "cancelled", "paused"]
 
 
+@dataclass(frozen=True)
+class JobHeader:
+    parent: str | None
+    status: str
+
+
 # The type of every value in ``meta.json`` except ``data_ref`` and ``warnings``,
 # which have their own readers.
 _TEXT_FIELDS = ("status", "backend_name", "job_type", "created_at")
@@ -285,6 +291,19 @@ class JobMetadataStore:
         self.save_meta(job)
         return job
 
+    def read_header(self, job_id: str) -> JobHeader:
+        """Read the fields used by lifecycle ancestry and Delete admission."""
+        row = read_job_json(self.path_for(job_id, "meta"))
+        parent = row.get("parent_job_id")
+        status = row["status"]
+        if (
+            row["job_id"] != job_id
+            or not isinstance(parent, str | None)
+            or not isinstance(status, str)
+        ):
+            raise ValueError(f"Damaged header of job {job_id}")
+        return JobHeader(parent, status)
+
     def get(self, job_id: str) -> Job | None:
         """Load a job by ID, returning ``None`` if its row disappears."""
         meta_path = self.path_for(job_id, "meta")
@@ -364,13 +383,14 @@ class JobMetadataStore:
         *,
         error: str | None,
         completed_at: str | None,
+        metadata_only: bool = False,
     ) -> None:
         """Write the lifecycle fields of *job_id* (the primitive only).
 
         Caller must hold the lifecycle lock (P-0119); every other field is
         re-read from disk so the write changes nothing but the status.
         """
-        job = self.load_job(job_id)
+        job = self.load_meta_job(job_id) if metadata_only else self.load_job(job_id)
         job.status = status  # type: ignore[assignment]
         job.error = error
         job.completed_at = completed_at
@@ -427,21 +447,22 @@ class JobMetadataStore:
         corrupt — callers that want a ``None`` fallback for a missing one
         should go through :meth:`get`.
         """
-        meta = read_job_json(self.path_for(job_id, "meta"))
-        _check_row(meta, job_id)
-
-        fit_result = None
+        job = self.load_meta_job(job_id)
         fit_path = self.path_for(job_id, "fit_result")
         if fit_path.exists():
             d = read_job_json(fit_path)
-            fit_result = FitSummary(**d)
+            job.fit_result = FitSummary(**d)
 
-        tune_result = None
         tune_path = self.path_for(job_id, "tune_result")
         if tune_path.exists():
             d = read_job_json(tune_path)
-            tune_result = TuningSummary(**d)
+            job.tune_result = TuningSummary(**d)
+        return job
 
+    def load_meta_job(self, job_id: str) -> Job:
+        """Read the row without opening result files."""
+        meta = read_job_json(self.path_for(job_id, "meta"))
+        _check_row(meta, job_id)
         data_ref_dict = meta["data_ref"]
         data_ref_dict["shape"] = tuple(data_ref_dict["shape"])
         return Job(
@@ -453,8 +474,6 @@ class JobMetadataStore:
             job_type=meta["job_type"],
             created_at=meta["created_at"],
             completed_at=meta.get("completed_at"),
-            fit_result=fit_result,
-            tune_result=tune_result,
             model_path=meta.get("model_path"),
             error=meta.get("error"),
             parent_job_id=meta.get("parent_job_id"),

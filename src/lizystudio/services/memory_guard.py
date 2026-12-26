@@ -63,7 +63,9 @@ def fit_memory_errors(
     except Exception as exc:  # noqa: BLE001 - whatever it is, no estimate, no Fit
         mb.log_decision(mb.POINT_FIT_REQUEST, outcome=mb.UNASSESSABLE, budget=budget)
         if isinstance(exc, BackendRefusalError):
-            return [_entry("", f"{exc.message} {exc.remedy}.")]
+            return [
+                _entry(exc.context.get("field", ""), f"{exc.message} {exc.remedy}.")
+            ]
         _logger.warning("The memory of a Fit could not be estimated", exc_info=True)
         message = mb.not_estimated_message(reason_of(exc))
         return [_entry("", f"{message} {mb.OFF_HINT}.")]

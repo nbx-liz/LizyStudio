@@ -45,7 +45,7 @@ def test_a_copy_of_the_original_file_completes_the_relaunch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = RelaunchEnv(tmp_path, monkeypatch, suffix)
-    parent = env.parent(route)
+    parent = env.parent(route, open_resume=True)
     copy = tmp_path / f"another name{suffix}"
     shutil.copyfile(env.data, copy)
 

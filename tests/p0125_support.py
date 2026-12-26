@@ -27,6 +27,7 @@ from tests import p0118_spy as spy
 from tests.p0118_support import (
     Mode,
     binary_frame,
+    fail_after_trials,
     new_job,
     pause_after_round_one,
     run_job,
@@ -75,7 +76,9 @@ def old_fingerprint(frame: pd.DataFrame) -> str:
 
 
 def body_of(route: str) -> dict[str, Any] | None:
-    return None if route == "unpause" else {"n_trials": 1}
+    if route == "unpause":
+        return None
+    return {} if route == "resume" else {"n_trials": 1}
 
 
 def files_of(job_dir: Path) -> dict[str, bytes]:
@@ -127,12 +130,12 @@ class RelaunchEnv:
         spy.install(patch.setattr)
         install_job_warning_hooks()
 
-    def parent(self, route: str) -> Job:
+    def parent(self, route: str, *, open_resume: bool = False) -> Job:
         """A real Tune of :attr:`data` that ended as *route* needs."""
         store = JobStore(self.jobs_dir)
         ending = ROUTES[route]
         config = tune_config(
-            n_trials=2,
+            n_trials=3 if open_resume and ending == "failed" else 2,
             space=LIGHT_SPACE,
             re_tune=TWO_ROUNDS if ending == "paused" else None,
         )
@@ -140,12 +143,15 @@ class RelaunchEnv:
             return pause_after_round_one(
                 store, self.data, config, self.patch, mode="thread", budget=None
             )
-        if ending == "failed":
-            # Two trials of 4 folds train; the auto-fit's first call fails.
-            self.patch.setenv(spy.FAIL_FROM_CALL, "9")
         job = new_job(store, config, self.data)
-        done = run_job(store, job, self.data, mode="thread", budget=None)
-        self.patch.delenv(spy.FAIL_FROM_CALL, raising=False)
+        with self.patch.context() as patch:
+            if ending == "failed":
+                if open_resume:
+                    fail_after_trials(patch, 2)
+                else:
+                    # Two trials of 4 folds train; the auto-fit's first call fails.
+                    patch.setenv(spy.FAIL_FROM_CALL, "9")
+            done = run_job(store, job, self.data, mode="thread", budget=None)
         assert done.status == ending, done.error
         assert (store.job_dir(job.job_id) / "model.pkl").is_file()
         return done
