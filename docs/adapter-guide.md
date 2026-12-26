@@ -156,6 +156,23 @@ def verify_study_continuable(self, storage: str, study_name: str) -> None:
     PICKLE_INCOMPATIBLE while the job stays paused.
     """
 
+def verify_study_resumable(self, storage_path: Path, study_name: str) -> None:
+    """Raise CheckpointIncompatibleError for a failed Tune's study that a
+    Resume cannot continue.
+
+    Issued by POST /jobs/{id}/resume before a child exists (P-0136). It
+    reads one snapshot and never writes beside the stored study.
+    """
+
+def copy_study_for_resume(
+    self, storage_path: Path, study_name: str, to_path: Path, to_name: str
+) -> None:
+    """Copy the study, and its version record, for a Resume child (P-0136).
+
+    The checks of verify_study_resumable run again on the snapshot that is
+    copied. The child then continues the copy with tune(resume=True).
+    """
+
 def preflight_checkpoint_dir(self, job_dir: Any) -> None:
     """Verify writability + picklable model state before tune starts.
 

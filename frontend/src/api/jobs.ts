@@ -1,4 +1,5 @@
 import { apiClient } from "./client";
+import type { components } from "./generated/schema";
 import type {
   ImportanceResponse,
   JobDetail,
@@ -205,10 +206,6 @@ export interface RetuneRequestBody {
   boundary_threshold?: number;
 }
 
-export interface ResumeRequestBody {
-  n_trials?: number;
-}
-
 export interface RetuneResponse {
   job_id: string;
   parent_job_id: string;
@@ -242,7 +239,7 @@ export async function retuneJob(
 
 export async function resumeJob(
   jobId: string,
-  body: ResumeRequestBody = {},
+  body: components["schemas"]["ResumeRequest"] = {},
 ): Promise<RetuneResponse> {
   const { data } = await apiClient.POST("/api/jobs/{job_id}/resume", {
     params: { path: { job_id: jobId } },

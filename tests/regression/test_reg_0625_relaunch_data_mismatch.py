@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from lizystudio.api import jobs as jobs_api
+from lizystudio.backends.exceptions import StudyNotResumableError
 from lizystudio.services import training
 from tests.lifecycle_seed import seed_status
 from tests.p0125_support import (
@@ -58,6 +59,8 @@ def _parent(env: Env, route: str) -> str:
     # The fake trainer writes none; the integration test has real ones.
     for name in ("model.pkl", "optuna.db", "outcome.json"):
         (env.store.job_dir(job_id) / name).write_bytes(name.encode())
+    if route == "resume":
+        (env.store.job_dir(job_id) / "model_meta.json").write_text("{}")
     return job_id
 
 
@@ -138,15 +141,28 @@ def test_a_relaunch_on_different_data_is_refused_then_completes_on_the_original(
     [
         ("retune", {"n_trials": 0}, "INVALID_PARAM"),
         ("retune", {"n_trials": 1, "boundary_threshold": 0.9}, "INVALID_PARAM"),
-        ("resume", {"n_trials": 0}, "INVALID_PARAM"),
+        ("resume", {}, "PICKLE_INCOMPATIBLE"),
         ("unpause", None, "JOB_NOT_PAUSED"),
     ],
 )
 def test_the_checks_before_p0125_still_answer_first(
-    route: str, body: dict[str, Any] | None, code: str, env: Env
+    route: str,
+    body: dict[str, Any] | None,
+    code: str,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_id = _parent(env, "retune" if route == "unpause" else route)
     _load_different(env, "values")
+    if route == "resume":
+
+        def refuse(*args: Any) -> None:
+            raise StudyNotResumableError(
+                "The stored study is inconsistent. Start a new Tune.",
+                state="inconsistent",
+            )
+
+        monkeypatch.setattr(env.ws.backend, "verify_study_resumable", refuse)
 
     refused = env.post(f"/api/jobs/{job_id}/{route}", json=body)
 

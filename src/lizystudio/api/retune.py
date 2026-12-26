@@ -9,10 +9,11 @@ same ``router`` instance imported from ``api.jobs`` so URL paths and
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic_core import PydanticCustomError
 
 from lizystudio.api._lifecycle_http import launch_reserved
 from lizystudio.api.deps import get_broadcaster
@@ -26,14 +27,18 @@ from lizystudio.api.errors import (
 from lizystudio.api.jobs import _get_job_or_404, router
 from lizystudio.api.models import LineageResponse, RetuneJobResponse
 from lizystudio.backends.base import BackendAdapter
-from lizystudio.backends.exceptions import CheckpointIncompatibleError
+from lizystudio.backends.exceptions import (
+    CheckpointIncompatibleError,
+    ResumeSourceMissingError,
+)
 from lizystudio.services._training_core import LaunchData
+from lizystudio.services._tune_body import _build_optuna_study_name
 from lizystudio.services.data import require_job_data
 from lizystudio.services.jobs import Job, JobStore, get_job_store
 from lizystudio.services.workspace import WorkspaceState, get_workspace
 from lizystudio.ws.progress import ProgressBroadcaster
 
-# Hard upper bound on Re-tune / Resume n_trials. Mirrors lizyml's
+# Hard upper bound on Re-tune n_trials. Mirrors lizyml's
 # _MAX_RE_TUNE_TRIALS_PER_ROUND so a Re-tune child cannot smuggle
 # a larger workload than a Phase A re_tune round could.
 _MAX_RETUNE_TRIALS = 10_000
@@ -58,7 +63,16 @@ class ResumeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    n_trials: int | None = None
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_n_trials(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "n_trials" in value:
+            raise PydanticCustomError(
+                "resume_trial_count",
+                "Resume takes no n_trials: it runs the trials the Tune has left. "
+                "Use Re-tune on the completed job to add trials.",
+            )
+        return value
 
 
 def _validate_n_trials(n_trials: int) -> int:
@@ -91,7 +105,7 @@ def _validate_boundary_threshold(threshold: float | None) -> None:
 def _require_tune_job_with_checkpoint(
     parent: Job, job_store: JobStore, backend: BackendAdapter
 ) -> None:
-    """Validate that *parent* can host a Re-tune / Resume child (H-0062).
+    """Validate that *parent* can host a Re-tune child (H-0062).
 
     H-0062 Decision 2026-04-14: Grandchild retune (re-tuning a retune
     child) is now allowed. Each child carries its own model.pkl that
@@ -129,6 +143,46 @@ def _require_tune_job_with_checkpoint(
     # Studio-domain ``PickleIncompatibleError`` for the JSON envelope.
     try:
         backend.verify_checkpoint_compatibility(parent_dir)
+    except CheckpointIncompatibleError as exc:
+        raise pickle_incompatible_from(parent.job_id, exc) from exc
+
+
+def _missing_resume_source(
+    job_id: str, artifact: Literal["optuna.db", "model_meta.json"]
+) -> StudioError:
+    if artifact == "optuna.db":
+        message = (
+            f"Job {job_id} keeps no study of its own (optuna.db is missing), "
+            "as happens with a Re-tune child. Start from the original job."
+        )
+    else:
+        message = (
+            f"Job {job_id} has no model_meta.json, which means no trial finished. "
+            "Start a new Tune."
+        )
+    return StudioError("CHECKPOINT_MISSING", message)
+
+
+def _require_resume_source(
+    ws: WorkspaceState, parent: Job, job_store: JobStore
+) -> None:
+    if parent.job_type != "tune":
+        raise StudioError(
+            "INVALID_PARAM",
+            f"Job {parent.job_id} is not a tune job (type={parent.job_type})",
+        )
+    directory = job_store.job_dir(parent.job_id)
+    if not (directory / "optuna.db").exists():
+        raise _missing_resume_source(parent.job_id, "optuna.db")
+    if not (directory / "model_meta.json").exists():
+        raise _missing_resume_source(parent.job_id, "model_meta.json")
+    _require_valid_parent_config(ws, parent)
+    try:
+        ws.backend.verify_study_resumable(
+            directory / "optuna.db", _build_optuna_study_name(parent.job_id)
+        )
+    except ResumeSourceMissingError as exc:
+        raise _missing_resume_source(parent.job_id, exc.artifact) from exc
     except CheckpointIncompatibleError as exc:
         raise pickle_incompatible_from(parent.job_id, exc) from exc
 
@@ -280,7 +334,10 @@ def resume_job(
     ws: WorkspaceState = Depends(get_workspace),
     broadcaster: ProgressBroadcaster = Depends(get_broadcaster),
 ) -> dict[str, str]:
-    """Resume a failed Tune Job from its last saved checkpoint (H-0062).
+    """Continue a failed Tune's own study in a new child job (P-0136).
+
+    The child runs the remaining trials from the inherited plan, then the
+    final Fit. The original study stays with the failed job.
 
     P-0119: admission and the 409 ``JOB_CONFLICT`` answers are the same
     as for ``POST /jobs/{job_id}/retune``.
@@ -291,14 +348,7 @@ def resume_job(
             "JOB_NOT_FAILED",
             f"Resume is only available on failed tune jobs (status={parent.status})",
         )
-    _require_tune_job_with_checkpoint(parent, job_store, ws.backend)
-    _require_valid_parent_config(ws, parent)
-
-    # Auto-compute remaining trials from original config when not provided.
-    n_trials = body.n_trials
-    if n_trials is None:
-        n_trials = _auto_remaining_trials(parent)
-    _validate_n_trials(n_trials)
+    _require_resume_source(ws, parent, job_store)
     data = _require_parent_data(ws, parent)
 
     placeholder = _claim_retune_slot(job_id, job_store)
@@ -325,9 +375,6 @@ def resume_job(
             reset_gen,
             ws=ws,
             parent_job=parent,
-            n_trials=n_trials,
-            expand_boundary=None,
-            boundary_threshold=None,
             mode="resume",
             data=data,
         )
@@ -336,35 +383,6 @@ def resume_job(
         if not started:
             job_store.release_parent_lock(parent.job_id)
     return {"job_id": child.job_id, "parent_job_id": parent.job_id}
-
-
-def _auto_remaining_trials(parent: Job) -> int:
-    """Compute remaining trials for a failed Tune Job (H-0062).
-
-    For Phase A multi-round parents, the "original" trial count is
-    ``n_rounds * n_trials_per_round``. ``tune_result.trials`` contains
-    the cumulative count across every round that actually ran, so the
-    remainder is ``(expected_total - completed)`` clamped at >= 1.
-
-    For legacy single-round parents ``n_rounds`` defaults to 1 and
-    the math reduces to ``n_trials - completed``.
-    """
-    config = parent.config or {}
-    tuning = config.get("tuning") or {}
-    optuna = tuning.get("optuna") or {}
-    params = optuna.get("params") or {}
-    per_round = int(params.get("n_trials", 50))
-    re_tune = tuning.get("re_tune") or {}
-    n_rounds_raw = re_tune.get("n_rounds", 1) if isinstance(re_tune, dict) else 1
-    try:
-        n_rounds = max(1, int(n_rounds_raw))
-    except (TypeError, ValueError):
-        n_rounds = 1
-    expected_total = per_round * n_rounds
-    completed = 0
-    if parent.tune_result is not None and parent.tune_result.trials:
-        completed = len(parent.tune_result.trials)
-    return max(1, expected_total - completed)
 
 
 @router.get("/{job_id}/lineage", response_model=LineageResponse)

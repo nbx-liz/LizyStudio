@@ -148,7 +148,7 @@ def test_a_tune_cut_off_in_its_automatic_fit_can_be_resumed(
     checkpoint = LizyMLAdapter().load_checkpoint(store.job_dir(resumed_id))
     after = _records(checkpoint._study.trials)
     assert len(before) == 2
-    assert len(after) == 3
+    assert len(after) == 2
     assert after[:2] == before
     shown = [(t["number"], t["params"]) for t in resumed.tune_result.trials]
     assert shown == [(number, params) for number, _, params, *_ in after]

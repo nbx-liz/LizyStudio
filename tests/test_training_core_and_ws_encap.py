@@ -144,6 +144,11 @@ def test_training_modules_share_core_without_cycle() -> None:
         "training_retune.py must source shared helpers from the core "
         f"module. Imports seen: {retune_imports}"
     )
+    for name in ("_tune_body.py", "training_resume.py"):
+        imports = _module_imports(_SERVICES_DIR / name)
+        assert "lizystudio.services.training" not in imports
+        assert "lizystudio.services.training_retune" not in imports
+        assert imports & expected_core
 
 
 # --- WorkspaceState method surface ----------------------------------------

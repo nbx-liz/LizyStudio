@@ -23,7 +23,7 @@ function renderButton(
   });
   return render(
     <QueryClientProvider client={qc}>
-      <ResumeActionButton jobId="job_parent" remainingTrials={30} {...props} />
+      <ResumeActionButton jobId="job_parent" {...props} />
     </QueryClientProvider>,
   );
 }
@@ -33,7 +33,7 @@ beforeEach(() => {
 });
 
 describe("ResumeActionButton", () => {
-  it("prefills the remaining trials value and submits it", async () => {
+  it("continues the planned study with an empty request", async () => {
     mockResumeJob.mockResolvedValue({
       job_id: "job_child",
       parent_job_id: "job_parent",
@@ -44,20 +44,22 @@ describe("ResumeActionButton", () => {
     const trigger = screen.getByRole("button", {
       name: /Resume tuning from checkpoint/i,
     });
-    expect(trigger.textContent ?? "").toContain("30 trials remaining");
+    expect(trigger).toHaveTextContent(/^Resume$/);
 
     await userEvent.click(trigger);
-    const input = await screen.findByLabelText(/Remaining trials/i);
-    expect(input).toHaveValue(30);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("input")).toBeNull();
+    expect(dialog).toHaveTextContent(
+      "Continues the study of this Tune and runs the trials that are left. If every trial has already run, only the final training runs. A new job is created, so this failed job stays in the history.",
+    );
 
     await userEvent.click(
       screen.getByRole("button", { name: /Start Resume/i }),
     );
 
     await waitFor(() => {
-      expect(mockResumeJob).toHaveBeenCalledWith("job_parent", {
-        n_trials: 30,
-      });
+      expect(mockResumeJob).toHaveBeenCalledTimes(1);
+      expect(mockResumeJob).toHaveBeenCalledWith("job_parent", {});
     });
   });
 
@@ -88,13 +90,14 @@ describe("ResumeActionButton", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /Resume tuning from checkpoint/i }),
     );
-    await screen.findByRole("spinbutton");
+    await screen.findByRole("dialog");
     await userEvent.click(
       screen.getByRole("button", { name: /Start Resume/i }),
     );
 
     await waitFor(() => {
       expect(onStarted).toHaveBeenCalledWith("job_child_resume");
+      expect(mockResumeJob).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -106,7 +109,7 @@ describe("ResumeActionButton", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /Resume tuning from checkpoint/i }),
     );
-    await screen.findByRole("spinbutton");
+    await screen.findByRole("dialog");
     await userEvent.click(
       screen.getByRole("button", { name: /Start Resume/i }),
     );
@@ -115,20 +118,19 @@ describe("ResumeActionButton", () => {
       expect(toast.error).toHaveBeenCalledWith(
         expect.stringContaining("server exploded"),
       );
+      expect(mockResumeJob).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("blocks submission when n_trials is 0", async () => {
+  it("has no trial-count field and allows submission", async () => {
     renderButton();
     await userEvent.click(
       screen.getByRole("button", { name: /Resume tuning from checkpoint/i }),
     );
-    const input = await screen.findByRole("spinbutton");
-    await userEvent.clear(input);
-    await userEvent.type(input, "0");
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
 
     const submit = screen.getByRole("button", { name: /Start Resume/i });
-    expect(submit).toBeDisabled();
+    expect(submit).toBeEnabled();
   });
 
   it("shows the server's message when the loaded data is not the job's", async () => {
@@ -144,7 +146,7 @@ describe("ResumeActionButton", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /Resume tuning from checkpoint/i }),
     );
-    await screen.findByRole("spinbutton");
+    await screen.findByRole("dialog");
     await userEvent.click(
       screen.getByRole("button", { name: /Start Resume/i }),
     );
@@ -153,5 +155,6 @@ describe("ResumeActionButton", () => {
       expect(toast.error).toHaveBeenCalledTimes(1);
     });
     expect(toast.error).toHaveBeenCalledWith(`Resume failed: ${message}`);
+    expect(mockResumeJob).toHaveBeenCalledTimes(1);
   });
 });

@@ -31,11 +31,7 @@ import {
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import { useJobLifecycle } from "@/hooks/useJobLifecycle";
-import {
-  defaultRetuneTrials,
-  getModelName,
-  remainingRetuneTrials,
-} from "@/lib/job-config";
+import { defaultRetuneTrials, getModelName } from "@/lib/job-config";
 import { CompletedContent } from "./CompletedContent";
 import { ConfigTreeView } from "./ConfigTreeView";
 import { DeleteDialog } from "./DeleteDialog";
@@ -315,24 +311,17 @@ export function JobDetailPanel({
             onStarted={handleRetuneStarted}
           />
         )}
-        {/* H-0067: Resume for failed tune jobs. The "re-tune child
-         cannot be resumed" constraint from H-0062 is preserved. */}
+        {/* Resume the failed Tune's remaining trials. */}
         {isFailed && job.job_type === "tune" && (
           <ResumeActionButton
             jobId={job.job_id}
-            remainingTrials={remainingRetuneTrials(job)}
-            disabledReason={
-              job.parent_job_id
-                ? "Resume of a re-tune child is not supported. Start from the original parent job."
-                : null
-            }
             onStarted={handleRetuneStarted}
           />
         )}
         {/* P-0099 v3-20f: Pause for running tune jobs. Pause is a
          tune-only action — fit jobs are short-running by design and
-         have no useful resume target. A Re-tune / Resume child has no
-         study to continue, so the API refuses its pause (P-0128). */}
+         have no useful resume target. The API refuses a child job's
+         pause (P-0128). */}
         {isRunning && job.job_type === "tune" && !isChildJob && (
           <PauseActionButton jobId={job.job_id} />
         )}

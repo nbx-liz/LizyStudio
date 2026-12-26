@@ -204,7 +204,7 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/jobs/{job_id}/log` | Execution log |
 | POST | `/api/jobs/{job_id}/cancel` | Cancel running job |
 | POST | `/api/jobs/{job_id}/retune` | Re-tune from a completed tune job (H-0062) |
-| POST | `/api/jobs/{job_id}/resume` | Resume a failed tune job, continue remaining trials (H-0062) |
+| POST | `/api/jobs/{job_id}/resume` | Resume a failed tune job: a child job copies its study and runs only the trials that are left. The body is `{}`; naming `n_trials` answers 422 (H-0062, P-0136) |
 | GET | `/api/jobs/{job_id}/lineage` | Parent / child tree for re-tune chains (H-0062) |
 | DELETE | `/api/jobs/{job_id}` | Delete job (query: `cascade=true` to remove descendants) |
 
@@ -260,7 +260,8 @@ still answers `422` with the legacy envelope below, on every path.
 | `DATA_MISMATCH` | The loaded data is not the data the job recorded (P-0125). `POST /unpause`, `/retune` and `/resume` answer it after their other checks and change nothing: a paused job stays paused, and no child is created. The message names the original file, its rows and its columns; load that data again. A job whose worker finds other data just before training fails with this code in its error, and in the WebSocket `error.code` | 409 |
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |
 | `PARENT_LOCKED` | A re-tune / resume child is already running for this parent (H-0062) | 409 |
-| `PICKLE_INCOMPATIBLE` | Re-tune / resume rejected because pickle schema or library major version differs (H-0062); unpause rejected before the relaunch because the stored study cannot be continued, e.g. one lizyml 0.15 wrote (`details.kind` `study_not_resumable`, P-0116 D4) | 400 |
+| `PICKLE_INCOMPATIBLE` | Re-tune rejected because the pickle schema or the library's major.minor version differs (H-0062); unpause rejected before the relaunch because the stored study cannot be continued, e.g. one lizyml 0.15 wrote (`details.kind` `study_not_resumable`, P-0116 D4). `/resume` reads no pickle: before a child exists it is rejected when `model_meta.json` cannot be read (`corrupt_meta`), names another lizyml major.minor or no readable one (`lizyml_version_mismatch`), or the study cannot be continued (`study_not_resumable`), which includes a study without a recorded round and one whose last round ended with every trial failed (P-0136) | 400 |
+| `CHECKPOINT_MISSING` | Re-tune: the job has no `model.pkl`. Resume: the job keeps no study of its own, as a Re-tune child does not, or it finished no trial (P-0136) | 400 |
 | `REFIT_REQUIRED` | The stored model was written by an older backend version and lacks what the operation needs; fit again (P-0116 D4). `details.kind` is `shap_per_fold_state_missing` (SHAP importance and plots) or `export_param_names` (export-code of a Tuned job; `details.names` lists the names) | 400 |
 | `VALIDATION_ERROR` | Config validation failed | 422 |
 | `FILE_INVALID` | File read error | 400 |

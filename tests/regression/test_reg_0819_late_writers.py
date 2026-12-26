@@ -38,6 +38,9 @@ def _tune_parent(env, status="completed"):
         data_ref=env.ws.data_ref,
     )
     (env.store.job_dir(parent.job_id) / "model.pkl").write_bytes(b"checkpoint")
+    if status == "failed":
+        (env.store.job_dir(parent.job_id) / "optuna.db").write_bytes(b"study")
+        (env.store.job_dir(parent.job_id) / "model_meta.json").write_text("{}")
     return parent.job_id
 
 
@@ -101,7 +104,10 @@ class TestLateWritersHttp:
         monkeypatch.setattr(env.store, "rebind_parent_lock", fail_rebind)
         monkeypatch.setattr(env.store, "delete", record_rollback)
         candidate_ids(monkeypatch, "job", FIRST)
-        response = env.post(f"/api/jobs/{parent_id}/{mode}", json={"n_trials": 1})
+        response = env.post(
+            f"/api/jobs/{parent_id}/{mode}",
+            json={} if mode == "resume" else {"n_trials": 1},
+        )
         assert response.status_code == 409, response.text
         assert rolled_back == [old_id]
         assert not env.store.job_dir(old_id).exists()
