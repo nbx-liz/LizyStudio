@@ -1,5 +1,13 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  render as renderComponent,
+  screen,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { queryKeys } from "@/api/queryKeys";
 import { DeleteDialog } from "./DeleteDialog";
 
 vi.mock("@/api/jobs", () => ({ deleteJob: vi.fn() }));
@@ -13,9 +21,21 @@ const defaultProps = {
   onDeleted: vi.fn(),
 };
 
+let queryClient: QueryClient;
+
+function render(component: ReactElement) {
+  return renderComponent(
+    <QueryClientProvider client={queryClient}>{component}</QueryClientProvider>,
+  );
+}
+
 describe("DeleteDialog", () => {
+  beforeEach(() => {
+    queryClient = new QueryClient();
+  });
   afterEach(() => {
     cleanup();
+    queryClient.clear();
     vi.clearAllMocks();
   });
 
@@ -59,12 +79,22 @@ describe("DeleteDialog", () => {
     });
   });
 
-  it("shows error toast on delete failure", async () => {
+  const stoppingMessage =
+    "Job job-abc is still stopping, so nothing was deleted. Try again in a moment.";
+
+  it.each([
+    [
+      new ApiError(409, {
+        error: { code: "JOB_STOPPING", message: stoppingMessage },
+      }),
+      stoppingMessage,
+    ],
+    [new ApiError(500, null), "Failed to delete job"],
+  ])("shows error toast on delete failure (%s)", async (error, message) => {
     const { deleteJob } = await import("@/api/jobs");
-    (deleteJob as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new Error("Server error"),
-    );
+    (deleteJob as ReturnType<typeof vi.fn>).mockRejectedValue(error);
     const { toast } = await import("sonner");
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
     render(<DeleteDialog {...defaultProps} />);
     const deleteButton = screen.getByRole("button", { name: "Delete" });
@@ -73,10 +103,14 @@ describe("DeleteDialog", () => {
     fireEvent.click(deleteButton);
 
     await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith("Failed to delete job");
+      expect(toast.error).toHaveBeenCalledWith(message);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.jobs() });
+      expect(invalidate).toHaveBeenCalledTimes(1);
     });
-    // onDeleted should NOT be called on failure
-    expect(defaultProps.onDeleted).not.toHaveBeenCalled();
+    expect(defaultProps.onDeleted).toHaveBeenCalledTimes(0);
+    expect(defaultProps.onOpenChange).toHaveBeenCalledTimes(0);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("calls onOpenChange(false) when Cancel is clicked", async () => {

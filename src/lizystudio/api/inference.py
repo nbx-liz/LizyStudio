@@ -20,6 +20,7 @@ import lizystudio.security as security
 from lizystudio.api.errors import (
     FileInvalidError,
     InferenceNotFoundError,
+    JobBeingDeletedError,
     JobNotCompletedError,
     JobNotFoundError,
     PathNotFoundError,
@@ -131,6 +132,8 @@ def inference_run(
             evaluate=body.evaluate,
         )
         return {"inf_id": record.inf_id, "job_id": record.job_id}
+    except (JobBeingDeletedError, JobNotFoundError):
+        raise
     except Exception as exc:
         raise backend_error_from(exc) from exc
     finally:

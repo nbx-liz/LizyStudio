@@ -17,7 +17,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel  # noqa: F401
 
 import lizystudio.security as security
-from lizystudio.api._lifecycle_http import launch_reserved, teardown_active_job
+from lizystudio.api._lifecycle_http import (
+    LIFECYCLE_WAIT_INTERVAL,
+    LIFECYCLE_WAIT_TIMEOUT,
+    launch_reserved,
+    teardown_active_job,
+)
 from lizystudio.api._workspace_lock import (
     ArrivalEpochRoute,
     arrival_epoch,
@@ -183,8 +188,8 @@ def workspace_status(
 # tune could force-release the slot seconds before the subprocess is
 # done tearing down, leaving a zombie child still writing to the
 # progress file while the parent has already accepted a new fit.
-_RESET_WAIT_TIMEOUT = 12.0
-_RESET_WAIT_INTERVAL = 0.05
+_RESET_WAIT_TIMEOUT = LIFECYCLE_WAIT_TIMEOUT
+_RESET_WAIT_INTERVAL = LIFECYCLE_WAIT_INTERVAL
 
 
 @router.post("/reset")

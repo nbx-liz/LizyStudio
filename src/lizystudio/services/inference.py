@@ -315,14 +315,15 @@ def run_inference(
     if has_ground_truth:
         metrics = _compute_inference_metrics(pred_df, model_info, job=job)
 
-    return InferenceStore(job_store.jobs_dir).create(
-        job_id=job.job_id,
-        data_ref=data_ref,
-        has_ground_truth=has_ground_truth,
-        warnings=pred_result.warnings,
-        predictions=pred_df,
-        metrics=metrics,
-    )
+    with job_store.request_writer(job.job_id):
+        return InferenceStore(job_store.jobs_dir).create(
+            job_id=job.job_id,
+            data_ref=data_ref,
+            has_ground_truth=has_ground_truth,
+            warnings=pred_result.warnings,
+            predictions=pred_df,
+            metrics=metrics,
+        )
 
 
 def _compute_inference_metrics(

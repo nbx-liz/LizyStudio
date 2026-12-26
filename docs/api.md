@@ -206,7 +206,7 @@ still answers `422` with the legacy envelope below, on every path.
 | POST | `/api/jobs/{job_id}/retune` | Re-tune from a completed tune job (H-0062) |
 | POST | `/api/jobs/{job_id}/resume` | Resume a failed tune job: a child job copies its study and runs only the trials that are left. The body is `{}`; naming `n_trials` answers 422 (H-0062, P-0136) |
 | GET | `/api/jobs/{job_id}/lineage` | Parent / child tree for re-tune chains (H-0062) |
-| DELETE | `/api/jobs/{job_id}` | Delete job (query: `cascade=true` to remove descendants) |
+| DELETE | `/api/jobs/{job_id}` | Delete job (query: `cascade=true` to stop and remove descendants). It waits up to 12 seconds for whatever still writes to these jobs, and removes nothing when that has not ended (`409 JOB_STOPPING`, P-0137) |
 
 ### Inference
 
@@ -256,6 +256,9 @@ still answers `422` with the legacy envelope below, on every path.
 | `WORKSPACE_RESET` | The workspace was reset during the request; nothing was saved (P-0129) | 409 |
 | `JOB_NOT_FOUND` | Job does not exist | 404 |
 | `JOB_NOT_COMPLETED` | Job still running or failed | 400 |
+| `JOB_STOPPING` | `DELETE`: a training or a request that writes to one of the jobs did not end within 12 seconds. Nothing was deleted, and descendants that were asked to stop stay stopped. Delete again in a moment (P-0137) | 409 |
+| `JOB_BEING_DELETED` | `/retune`, `/resume`, `/unpause`, or an inference that is about to be saved, on a job that is being deleted (P-0137) | 409 |
+| `CANCEL_NOT_PERSISTED` | The cancel request could not be written, so it was not accepted. `DELETE` with `cascade=true` answers it too, when it cannot stop a running descendant; nothing was deleted (P-0119, P-0137) | 500 |
 | `JOB_CONFLICT` | Another job already holds the active slot; or, on `/fit` and `/tune`, the config, the Tune settings or the data changed while the job was starting (P-0129) | 409 |
 | `DATA_MISMATCH` | The loaded data is not the data the job recorded (P-0125). `POST /unpause`, `/retune` and `/resume` answer it after their other checks and change nothing: a paused job stays paused, and no child is created. The message names the original file, its rows and its columns; load that data again. A job whose worker finds other data just before training fails with this code in its error, and in the WebSocket `error.code` | 409 |
 | `JOB_CANCELLED` | Job was cancelled (terminal status; reported via WS error envelope) | — |

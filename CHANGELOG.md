@@ -16,12 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - lizyml is now `>=0.27.0,<0.28.0` (P-0135, #876).
 - `POST /api/jobs/{id}/resume` takes no `n_trials`: a request that names it answers 422, and the dialog has no number field (P-0136, #733). A Resume runs the trials the Tune has left. To add trials, use Re-tune on the completed job.
 - `BackendAdapter` has two more methods, `verify_study_resumable` and `copy_study_for_resume` (P-0136, #733).
+- `DELETE /api/jobs/{id}` waits up to 12 seconds for a training, or for a request that is saving, to end before it removes anything (P-0137, #626). When that has not ended, it answers `409 JOB_STOPPING` and deletes nothing; descendants that were asked to stop stay stopped, and the delete can be repeated.
+  - Without `cascade=true` it now also refuses a job with an active grandchild (`409 PARENT_HAS_ACTIVE_CHILDREN`), not only one with an active child.
+  - While a job is being deleted, Re-tune, Resume and Unpause of it, and saving an inference on it, answer `409 JOB_BEING_DELETED`.
 
 ### Fixed
 
 - A Tune that is paused early and resumed goes on with new random draws (P-0135, #876). lizyml started its random phase again after a pause, so the first trials after it repeated earlier ones. In a measured Tune of 8 trials paused after 4, 4 different settings were tried before, and 8 now. A search space with few settings can still repeat one.
 - Resume of a failed Tune finishes the trials that are left (P-0136, #733). It used to fail for a Tune that stopped in its first round, or in a later round whose budget differs from the number the page sent, and it added trials to a Tune that had finished them and failed in its final training. The new job now continues a copy of the stopped study, by the same rules as an unpause, and when every trial has run it only repeats the final training. It keeps that copy, so it can be resumed itself, and it can be re-tuned after the original job is deleted.
   - A Tune that cannot be continued is refused with the reason before a job is created: one that finished no trial, one whose last round ended with every trial failed, one written by another lizyml minor, and a Re-tune child, which keeps no study of its own.
+- A deleted job no longer comes back (P-0137, #626). When a job was deleted together with a Re-tune or Resume that was still running, that training went on for a moment and created its folder again, with a log and sometimes results in it, and a running job further down the chain was not asked to stop at all. The delete now stops them and waits for them.
+  - An inference whose job is deleted while it runs answers `404 JOB_NOT_FOUND`. It used to create the job's folder again to save the result.
+  - One job with an unreadable `meta.json` no longer makes the delete of every other job fail.
+  - When a delete fails, the page shows the server's reason, and not only "Failed to delete job".
 - A seed outside 0 to 4294967295 is refused before any training, with the range in the message (P-0135, #876). It used to end as a failed job whose error did not name the setting. While the memory budget is on, a Fit is refused before a job is created, and the answer names the setting.
 - When a Fit or Tune is refused at its start, the Workspace page shows the reason (P-0135, #876). It said only "Config validation failed", for example for a Fit over the memory budget or a search space with an inverted range.
 - The fold preview of a `time_series` or `purged_time_series` split shows the train and valid sizes that the training uses (#870). It ignored Train Size Max, Test Size Max and Purge Gap, and for `time_series` the rows left over when the data cannot be divided evenly. A purged fold with no training rows left is not listed, as lizyml skips it. The page loads the preview again after a changed split is saved, not while the save is under way.

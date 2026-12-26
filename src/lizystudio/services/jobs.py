@@ -24,7 +24,9 @@ from lizystudio.backends.types import DataRef
 from lizystudio.services._id_ledger import LEDGER_NAME
 from lizystudio.services._job_active_slot import ActiveJobSlot
 from lizystudio.services._job_control_flags import JobControlFlags
+from lizystudio.services._job_deletion import admit_delete, wait_for_writers
 from lizystudio.services._job_lifecycle import JobLifecycle
+from lizystudio.services._job_lifecycle_types import LifecycleEffects
 from lizystudio.services._job_lineage import JobLineage
 
 # Most of these are pure re-exports kept in ``__all__`` so existing
@@ -234,18 +236,48 @@ class JobStore(JobStoreLifecycle):
                 queue.extend(self._lineage.get_child_job_ids(current))
 
         for jid, target in targets:
-            with self._lc.lock:
-                if target.is_dir():
-                    # Remove the row first so readers can recognize a delete.
-                    with contextlib.suppress(OSError):
-                        (target / "meta.json").unlink()
-                    # Best effort even if the filesystem refuses an unlink.
-                    shutil.rmtree(target, ignore_errors=True)
-                    if target.exists():
-                        _logger.warning("event='job.delete_incomplete' job=%s", jid)
-            # Drop any cached deserialised model for this job (H-0084).
-            self.model_cache.clear_for(str(self._meta.path_for(jid, "model")))
+            self._remove_job(jid, target, cleanup=False)
         return [jid for jid, _ in targets]
+
+    def delete_when_stopped(
+        self,
+        job_id: str,
+        *,
+        cascade: bool,
+        timeout: float,
+        interval: float,
+        effects: builtins.list[LifecycleEffects],
+    ) -> builtins.list[str]:
+        """Stop descendants, wait for all writers, then remove fixed targets."""
+        marked: builtins.list[str] = []
+        try:
+            observed = admit_delete(
+                self._lc, job_id, cascade=cascade, marked=marked, effects=effects
+            )
+            wait_for_writers(
+                self._lc, marked, observed=observed, timeout=timeout, interval=interval
+            )
+            for jid in marked:
+                self._remove_job(jid, self._meta.job_dir(jid), cleanup=True)
+            return marked
+        finally:
+            with self._lc.lock:
+                self._lc.writers.unmark(marked)
+
+    def _remove_job(self, jid: str, target: Path, *, cleanup: bool) -> None:
+        with self._lc.lock:
+            if target.is_dir():
+                # Remove the row first so readers can recognize a delete.
+                with contextlib.suppress(OSError):
+                    (target / "meta.json").unlink()
+                shutil.rmtree(target, ignore_errors=True)
+                if target.exists():
+                    _logger.warning("event='job.delete_incomplete' job=%s", jid)
+            if cleanup:
+                if jid in self._lc._tokens:
+                    self._lc._revoke_locked(jid)
+                self._lc._settle_flags_and_slot_locked(jid, "cancelled")
+        self.model_cache.clear_for(str(self._meta.path_for(jid, "model")))
 
     # --- H-0062 lineage + per-parent retune lock — delegated to JobLineage (#451) ---
 

@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -454,6 +455,14 @@ def start_worker(
     A launch that passed the gate points the workspace at its job before the
     thread starts (P-0127), and leaves it there when the start fails.
     """
+
+    @wraps(run)
+    def run_writer() -> None:
+        try:
+            run()
+        finally:
+            job_store.finish_writer(token)
+
     try:
         join(ws)
         error = precheck() if precheck is not None else None
@@ -465,14 +474,20 @@ def start_worker(
             return False
         if not job_store.start(token):
             raise AdmissionRefused(token.job_id, "revoked", None)
-        thread = threading.Thread(target=run, daemon=True)
+        thread = threading.Thread(target=run_writer, daemon=True)
         # P-0127: after the join, so the previous worker's completion cannot
         # overwrite it; before the start, so this worker's own comes later.
         ws.note_current_job(token.job_id, epoch=epoch)
         thread.start()
     except Exception as exc:
-        effects = job_store.abort(token, f"{type(exc).__name__}: {exc}")
-        emit_effects(job_store, broadcaster, effects)
+        try:
+            effects = job_store.abort(token, f"{type(exc).__name__}: {exc}")
+            emit_effects(job_store, broadcaster, effects)
+        except Exception:
+            _logger.exception("Could not abort launch of job %s", token.job_id)
+            job_store.abandon(token)
+        finally:
+            job_store.finish_writer(token)
         raise
     ws.register_job_thread(thread, epoch=epoch, job_id=token.job_id)
     return True
