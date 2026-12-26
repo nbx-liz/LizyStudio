@@ -47,9 +47,17 @@ def _documented(markdown: str) -> list[Route]:
     table. Anything else in the section that could look like a row is an error,
     not a row to count or to skip.
     """
-    section = markdown.split("\n## Endpoints\n", 1)[1].split("\n## ", 1)[0]
-    # Fenced, HTML or indented text.
-    hidden = re.search(r"^[ \t]*(```|~~~|<)|<!--|^[ \t]+\S.*\|", section, re.MULTILINE)
+    # A fenced block can hide the section or a part of it, so it is taken out of
+    # the whole document first. HTML can too, and the document has none.
+    text = re.sub(
+        r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[`~]*[ \t]*$", "<fenced>", markdown
+    )
+    _, *sections = re.split(r"(?m)^## Endpoints$", text)
+    assert len(sections) == 1, "unreadable in Endpoints: not one visible section"
+    section = re.split(r"(?m)^## ", sections[0])[0]
+    hidden = re.search(r"(?m)^[ \t]*(```|~~~|<(?!fenced>))|<!--", text) or re.search(
+        r"(?m)^<fenced>|^[ \t]+\S.*\|", section
+    )
     assert not hidden, f"unreadable in Endpoints: {hidden and hidden[0]!r}"
     rows: list[Route] = []
     for block in re.split(r"\n[ \t]*\n", section.strip()):
@@ -60,7 +68,7 @@ def _documented(markdown: str) -> list[Route]:
             r"\|(-+\|){3}", "".join(lines[1:2])
         ), f"unreadable in Endpoints: {block!r}"
         for line in lines[2:] if lines[0] == _ENDPOINTS else []:
-            row = re.fullmatch(r"\| ([A-Z]+) \| `(/[^`\s]*)` \| \S.* \|", line)
+            row = re.fullmatch(r"\| ([A-Z]+) \| `(/[^`\s|]*)` \| \S.* \|", line)
             assert row and row[1] in _METHODS, f"unreadable in Endpoints: {line!r}"
             rows.append((row[1], _shape(row[2])))
     return rows
@@ -150,6 +158,7 @@ def test_differences_are_reported(
         pytest.param("|  GET  | `/b` | text |\n", id="padded-row"),
         pytest.param("GET | `/b` | text\n", id="row-without-outer-pipes"),
         pytest.param("| --- | `/b` | text |\n", id="dashes-as-method"),
+        pytest.param("| GET | `/{a|b}` | text |\n", id="pipe-in-path"),
         pytest.param(f"\n{_ENDPOINTS}\n{_ROW_B}", id="no-separator"),
         pytest.param(f"\n{_ENDPOINTS}\n", id="header-only"),
         pytest.param(f"\n{_ROW_B}", id="row-without-table"),
@@ -164,3 +173,22 @@ def test_a_row_that_may_not_render_is_refused(added: str) -> None:
     assert _documented(_TABLE + _ROW) == [("GET", "/a")]
     with pytest.raises(AssertionError, match="unreadable in Endpoints"):
         _documented(_TABLE + _ROW + added)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("```\n", "\n## Error codes\n```\n"),
+        ("~~~~ text\n```\n", "\n## Error codes\n~~~~\n"),
+        ("```\n", ""),
+        ("<!--\n", "\n## Error codes\n-->\n"),
+        ("<pre>\n", "\n## Error codes\n</pre>\n"),
+    ],
+    ids=["backticks", "tildes", "not-closed", "comment", "html"],
+)
+def test_a_hidden_section_is_refused(before: str, after: str) -> None:
+    section = _TABLE.removeprefix("# API\n") + _ROW
+    example = "# API\n\n```json\n{}\n```\n"
+    assert _documented(example + section) == [("GET", "/a")]
+    with pytest.raises(AssertionError, match="unreadable in Endpoints"):
+        _documented(example + before + section + after)
