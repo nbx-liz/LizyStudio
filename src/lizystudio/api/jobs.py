@@ -690,24 +690,26 @@ def export_job(
     """Export model or report to the given path (H-0005)."""
     from pathlib import Path as _Path
 
-    import lizystudio.security as security
-    from lizystudio.security import validate_path_within
+    from lizystudio.security import resolve_user_path
 
     job = _get_job_or_404(job_id, job_store)
     _require_completed(job)
-    validate_path_within(_Path(body.output_path), security.ALLOWED_FILES_ROOT)
+    resolved = str(resolve_user_path(_Path(body.output_path)))
     try:
         if body.export_type == "report":
             path = export_report(
-                job=job, backend=ws.backend, output_path=body.output_path
+                job=job,
+                backend=ws.backend,
+                output_path=resolved,
+                submitted_path=body.output_path,
             )
         else:
-            path = export_model(
-                job=job, backend=ws.backend, output_path=body.output_path
-            )
+            path = export_model(job=job, backend=ws.backend, output_path=resolved)
         return {"exported_path": path, "export_type": body.export_type}
     except BackendRefusalError as exc:
         raise backend_error_from(exc) from exc
+    except StudioError:
+        raise
     except Exception as exc:
         raise ExportError(exc) from exc
 

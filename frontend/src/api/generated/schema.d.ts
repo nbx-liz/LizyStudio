@@ -80,7 +80,7 @@ export interface paths {
          * Data Load Path
          * @description Load data from a local file path.
          *
-         *     Uses the resolved path from ``validate_path_within`` for the
+         *     Uses the resolved path from ``resolve_user_path`` for the
          *     subsequent exists / read operations so a symlink swap between the
          *     allow-list check and the actual load cannot redirect to a file
          *     outside ``ALLOWED_FILES_ROOT``.

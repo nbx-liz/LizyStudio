@@ -3062,6 +3062,7 @@ lizystudio_active_jobs 0.0
 #### 計測対象からの除外
 
 - `/api/metrics` 自身の呼び出しは `lizystudio_requests_total` / `lizystudio_request_duration_seconds` に含めない。監視ツール由来のトラフィックが本体メトリクスのベースロードを汚染するのを防ぐため。
+- 入り口の確認（§11.8）で断った要求は、どちらの metric にも含めない。
 - `/api/health` と `/api/health/ready` は計測に含める（probe 頻度も重要な観測情報）。
 
 #### 運用上の注意
@@ -3108,7 +3109,9 @@ lizystudio_active_jobs 0.0
 | `CONFIG_IMPORT_ERROR` | アップロードした Config を YAML / JSON として読めない、または最上位が mapping でない（H-0041） | 400 |
 | `INVALID_PARAM` | request の値が範囲外、または対象の job に使えない | 400 |
 | `FILE_INVALID` | ファイルの読み込み失敗 | 400 |
-| `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない | 400 |
+| `PATH_NOT_FOUND` | 指定されたローカルパスが存在しない。または、`LIZYSTUDIO_FILES_ROOT` の外か、隠しファイル・隠し folder を指す（読み込み、推論、export の書き出し先。P-0138） | 400 |
+| `HOST_NOT_ALLOWED` | 要求の `Host` が許された名前でない、または読めない（§11.8、P-0138） | 403 |
+| `ORIGIN_NOT_ALLOWED` | 他の origin のページからの書き込み（§11.8、P-0138） | 403 |
 | `BACKEND_ERROR` | バックエンドライブラリの内部エラー | 500 |
 | `BACKEND_INPUT_REJECTED` | バックエンドが利用者のデータを拒否した（P-0117 D2）。例: export-code が書けない列名、保存できないカテゴリ値。`details` は `backend_code`（lizyml の code）、`reason`、`recovery_hint`、`context`（許可した key だけ） | 400 |
 | `TRAINING_MEMORY_REFUSED` | 学習を、メモリの予算のために始める前に止めた（P-0118）。見積もりが予算を超えた、見積もれなかった、または GPU に届きうる Tune だった。job の error と WebSocket の `error.code` だけに出る（`POST /fit` は 422 `VALIDATION_ERROR` で答える） | — |
@@ -3499,7 +3502,12 @@ LizyStudio は localhost 専用のデスクトップツールであるが、以�
 
 - Config パッチのパスバリデー���ョン: 正規表現 `/^[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*$/`（H-0037）
 - dunder (`__`) インジェクション防止: パッチパスに `__` を含む場合は拒否
-- サーバーサイドファイルブラウザのパストラバーサル防止: `validate_path_within` による解決パスの検証
+- 利用者が指定した path の確認（P-0138）: `/api/files`、`/data/path`、path を指定する推論、export の 4 か所が `resolve_user_path` を使う
+  - symlink をたどった先が `LIZYSTUDIO_FILES_ROOT`（既定は home）の中にあり、root から先に、名前が `.` で始まる要素がないこと。root 自身が隠し folder なのは構わない
+  - 確かめて返った path を開く。`/api/files` は、通らない項目を、種類や大きさを調べる前に一覧から除く
+  - export は、書き出す先も確かめる: report はファイル、model は、すでにある folder の直下の symlink
+  - 断るときの message は、直し方と root を示し、たどった先の path は示さない
+- それ以外（jobs directory、推論の記録、静的ファイル）は、`validate_path_within` で解決パスを確かめる
 
 ### 11.4 HTTP ヘッダー
 
@@ -3511,6 +3519,8 @@ LizyStudio は localhost 専用のデスクトップツールであるが、以�
 - `Referrer-Policy: strict-origin-when-cross-origin`
 - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
 
+入り口の確認（§11.8）で断った答えにも、同じヘッダーを付ける。
+
 `connect-src` に `wss://localhost:*` を含めるのは、HTTPS リバースプロキシの背後で Studio を運用した場合に WebSocket が `wss://` にアップグレードされる構成を許容するため。
 
 開発モード（`LIZYSTUDIO_RELOAD=1`）では CSP を緩和し、HMR（Hot Module Replacement）を許可する。
@@ -3520,7 +3530,7 @@ LizyStudio は localhost 専用のデスクトップツールであるが、以�
 以下はリモートアクセスが不要なため省略する。将来リモート対応時に追加すること:
 
 - 認証・認可（Authentication / Authorization）
-- CSRF トークン
+- CSRF トークン（他の site のページからの書き込みは §11.8 の `Origin` の確認で断る）
 - Rate limiting
 - HTTPS 強制
 
@@ -3539,6 +3549,21 @@ Phase B では `{jobs_dir}/{job_id}/model.pkl` に cloudpickle で Tune Job の�
 - ほかの値（空文字、`OFF`、0、負、`nan`、`inf`、範囲の外など）では server を起動しない。
 - `off` は検査をすべて切る。GPU で学習する場合と、メモリの多い環境のための明示の出口である。
 - データ自体、isotonic の較正、process の基礎のメモリは見積もりに入らない。予算内の job が OOM にならない保証ではない。
+
+### 11.8 入り口の確認（P-0138）
+
+いちばん外側の middleware が、すべての HTTP と WebSocket の要求を確かめる。人が開いた悪意のあるページから、手元の server を操作させないためである。
+
+| header | 確かめる要求 | 通すもの |
+|---|---|---|
+| `Host` | すべて | `localhost`、IP address、2 つの origin の変数にある origin の host、`LIZYSTUDIO_ALLOWED_HOSTS` の名前。port は問わない |
+| `Origin` | `GET` / `HEAD` / `OPTIONS` 以外の HTTP と、WebSocket の接続 | ない、要求の行き先と同じ origin（scheme、host、port）、HTTP は `LIZYSTUDIO_CORS_ALLOWED_ORIGINS`、WebSocket は `LIZYSTUDIO_WS_ALLOWED_ORIGINS` にある origin。2 つの一覧は混ぜない |
+
+- どちらの header も、ちょうど 1 つで、決まった形に読めるものだけを通す。`null`、空、重なった header は断る。
+- 断る答えは 403 `HOST_NOT_ALLOWED` / `ORIGIN_NOT_ALLOWED`（形は §6.1.1）。WebSocket は、受け入れる前に 1008 で閉じる。log には code、method、path だけを出す。
+- `LIZYSTUDIO_ALLOWED_HOSTS`: 名前を comma で区切る。scheme と port は書かない。ここと 2 つの origin の変数に、読めない値か `*` があれば、server を起動しない。
+- 認証ではない。同じ machine の別の process や、server に直接つなげる人は、どちらの header も自由に書ける。
+- TLS を外す proxy の後ろでは、proxy が `Host` と scheme を渡す必要がある。渡さないと、同じ名前と port の `http://` のページからの書き込みを、同じ origin と見て通す（HISTORY P-0138「覆えない範囲」）。
 
 ---
 

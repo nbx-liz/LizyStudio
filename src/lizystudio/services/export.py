@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lizystudio.backends.base import BackendAdapter
+from lizystudio.security import resolve_user_path
 from lizystudio.services.jobs import Job
 
 _log = logging.getLogger(__name__)
@@ -37,8 +38,13 @@ def export_model(
         msg = f"Job {job.job_id} has no saved model"
         raise ValueError(msg)
 
+    out = resolve_user_path(Path(output_path))
     model: Any = backend.load_model(job.model_path)
-    resolved = backend.export_model(model, output_path)
+    if out.is_dir():
+        for entry in out.iterdir():
+            if entry.is_symlink():
+                resolve_user_path(entry)
+    resolved = backend.export_model(model, str(out))
     return resolved
 
 
@@ -47,6 +53,7 @@ def export_report(
     job: Job,
     backend: BackendAdapter,
     output_path: str,
+    submitted_path: str | None = None,
 ) -> str:
     """Export an HTML report with metrics and plots.
 
@@ -71,14 +78,16 @@ def export_report(
             _log.warning("Failed to generate plot %r for report", pt, exc_info=True)
 
     # Build HTML
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    if out.is_dir() or not out.suffix:
+    out = resolve_user_path(Path(output_path))
+    name = Path(submitted_path) if submitted_path is not None else Path(output_path)
+    if out.is_dir() or not name.suffix:
         out = out / f"report_{job.job_id}.html"
 
     html = _build_report_html(
         job=job, info=info, metrics=metrics, plot_jsons=plot_jsons
     )
+    out = resolve_user_path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
     return str(out)
 

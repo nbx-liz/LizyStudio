@@ -272,6 +272,7 @@ def run_inference(
     job_store: JobStore,
     backend: BackendAdapter,
     data_path: str,
+    submitted_path: str | None = None,
     return_shap: bool = False,
     evaluate: bool = True,
 ) -> InferenceRecord:
@@ -288,9 +289,10 @@ def run_inference(
     model = backend.load_model(job.model_path)
 
     # Load inference data
-    df = load_dataframe(data_path)
+    df = load_dataframe(data_path, submitted_name=submitted_path)
+    original_path = submitted_path if submitted_path is not None else data_path
     data_ref = make_data_ref(
-        df, source_type="path", path=data_path, filename=Path(data_path).name
+        df, source_type="path", path=original_path, filename=Path(original_path).name
     )
 
     # Detect ground truth — check if training target column is in inference data

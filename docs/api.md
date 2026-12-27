@@ -201,7 +201,7 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/jobs/{job_id}/learning-curve/metrics` | Eval metrics available for the learning-curve plot |
 | GET | `/api/jobs/{job_id}/plot/{plot_type}` | Plotly JSON visualization |
 | GET | `/api/jobs/{job_id}/plots` | Available plot types |
-| POST | `/api/jobs/{job_id}/export` | Export model artifacts |
+| POST | `/api/jobs/{job_id}/export` | Export model artifacts. `exported_path` is absolute |
 | GET | `/api/jobs/{job_id}/export-code` | Download standalone code (ZIP) |
 | GET | `/api/jobs/{job_id}/log` | Execution log |
 | POST | `/api/jobs/{job_id}/cancel` | Cancel running job |
@@ -230,7 +230,7 @@ still answers `422` with the legacy envelope below, on every path.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/files` | Directory listing (query: `path`) — CSV/Parquet/TSV only |
+| GET | `/api/files` | Directory listing (query: `path`) — CSV/Parquet/TSV only, without hidden entries and links that lead to one or outside the root |
 
 ### Operations (health / metrics)
 
@@ -286,12 +286,14 @@ still answers `422` with the legacy envelope below, on every path.
 | `CONFIG_IMPORT_ERROR` | The uploaded config is not readable YAML or JSON, or its top level is not a mapping | 400 |
 | `INVALID_PARAM` | A value in the request is out of range or cannot be used for this job | 400 |
 | `FILE_INVALID` | File read error | 400 |
-| `PATH_NOT_FOUND` | Path does not exist | 400 |
+| `PATH_NOT_FOUND` | Path does not exist, or it leads outside `LIZYSTUDIO_FILES_ROOT` or to a hidden file or folder. For an export, also the files that it would write (P-0138) | 400 |
+| `HOST_NOT_ALLOWED` | Any path: the `Host` header is missing, malformed or not an allowed name. Allowed are `localhost`, IP addresses, the hosts of the two origin lists and `LIZYSTUDIO_ALLOWED_HOSTS` (P-0138) | 403 |
+| `ORIGIN_NOT_ALLOWED` | Any path, for methods other than `GET`, `HEAD` and `OPTIONS`: the `Origin` header names another origin that `LIZYSTUDIO_CORS_ALLOWED_ORIGINS` does not list. A request without `Origin` passes (P-0138) | 403 |
 | `BACKEND_ERROR` | ML backend library error | 500 |
 | `BACKEND_INPUT_REJECTED` | The backend refused the user's data, e.g. a column name an export-code project cannot hold or a category value or feature name a saved model cannot hold (P-0117 D2, #829), or, on a job, a seed outside 0 to 4294967295 (P-0135). `details`: `backend_code` (lizyml's code), `reason`, `recovery_hint`, `context` (an allowlisted subset). Also the WebSocket `error.code` of a Fit or Tune job that fails this way | 400 |
 | `TRAINING_MEMORY_REFUSED` | A training was stopped before it started: its estimated memory is over the budget, it cannot be estimated, or a Tune can reach a GPU, where the budget cannot be checked (P-0118). Only on a job: its `error` and the WebSocket `error.code`. `POST /fit` answers `422 VALIDATION_ERROR` instead. A Tune whose every trial was stopped fails with `TUNING_FAILED` | — |
 | `MODEL_ARTIFACT_INVALID` | The backend cannot read a stored model, in a shape lizyml names: an unknown `category_identity_version`, a corrupted `identity_columns`, a pickle whose checksum differs from the recorded one, a `format_version` it does not read (P-0117 D2), or an `analysis_context.pkl` that cannot be unpickled (`reason` `unreadable_analysis_context`, P-0121). Any other load failure (an I/O failure, a missing or unparsable file) keeps its earlier answer: 500 `BACKEND_ERROR` on the routes that go through `backend_error_from`, and 500 `EXPORT_ERROR` on `POST /api/jobs/{job_id}/export` (model or report). `details` as for `BACKEND_INPUT_REJECTED`; the message is fixed text and holds no local path | 409 |
-| `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); the output-path check runs before that catch and is not covered. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |
+| `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); a refused output path answers `PATH_NOT_FOUND` instead. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |
 | `INTERNAL_ERROR` | Unexpected server error | 500 |
 
 ## TypeScript type generation

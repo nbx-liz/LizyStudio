@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 import lizystudio.security as security
+from lizystudio.api.errors import StudioError
 
 router = APIRouter()
 
@@ -42,15 +43,14 @@ def list_directory(
     only the leaked server path is sanitised.
     """
     dir_path = Path(path) if path else security.ALLOWED_FILES_ROOT
-    dir_path = dir_path.resolve()
 
     # Restrict to allowed root. Failure: do NOT leak the resolved path
     # — return the original user-supplied form so the client can still
     # render an error without learning anything about the server's
     # filesystem.
     try:
-        security.validate_path_within(dir_path, security.ALLOWED_FILES_ROOT)
-    except ValueError:
+        dir_path = security.resolve_user_path(dir_path)
+    except StudioError:
         return DirectoryListing(path=path, parent=None, entries=[])
 
     if not dir_path.is_dir():
@@ -62,13 +62,22 @@ def list_directory(
     listing_failed = False
     try:
 
-        def sort_key(p: Path) -> tuple[bool, str]:
-            return (p.is_file(), p.name.lower())
+        def sort_key(entry: tuple[Path, Path]) -> tuple[bool, str]:
+            item, resolved = entry
+            return (resolved.is_file(), item.name.lower())
 
-        for item in sorted(dir_path.iterdir(), key=sort_key):
+        allowed_items = []
+        for item in dir_path.iterdir():
             if item.name.startswith("."):
                 continue
-            if item.is_dir():
+            try:
+                resolved = security.resolve_user_path(item)
+            except StudioError:
+                continue
+            allowed_items.append((item, resolved))
+
+        for item, resolved in sorted(allowed_items, key=sort_key):
+            if resolved.is_dir():
                 entries.append(
                     FileEntry(
                         name=item.name,
@@ -77,12 +86,12 @@ def list_directory(
                         extension=None,
                     )
                 )
-            elif item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
+            elif resolved.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
                 entries.append(
                     FileEntry(
                         name=item.name,
                         type="file",
-                        size=item.stat().st_size,
+                        size=resolved.stat().st_size,
                         extension=item.suffix.lower(),
                     )
                 )

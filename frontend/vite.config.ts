@@ -12,7 +12,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://localhost:8501",
+      "/api": {
+        target: "http://localhost:8501",
+        // Preserve the browser Host for the server's same-origin check.
+        changeOrigin: false,
+      },
       "/ws": {
         target: "ws://localhost:8501",
         ws: true,

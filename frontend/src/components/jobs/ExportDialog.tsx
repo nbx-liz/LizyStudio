@@ -1,6 +1,7 @@
 import { FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { getApiErrorMessage } from "@/api/errors";
 import { exportJob } from "@/api/jobs";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,8 +51,8 @@ export function ExportDialog({
       const result = await exportJob(jobId, exportType, outputPath.trim());
       toast.success(`Exported to ${result.exported_path}`);
       onOpenChange(false);
-    } catch {
-      toast.error("Export failed");
+    } catch (error) {
+      toast.error(getApiErrorMessage(error) ?? "Export failed");
     } finally {
       setExporting(false);
     }
