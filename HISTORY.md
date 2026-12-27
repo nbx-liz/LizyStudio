@@ -7669,3 +7669,137 @@ API の型は変わらない（error code が 2 つ増える）。保存の形�
 
 - Codex critique: 5 round、最後は APPROVE。そのあとに直したのは、軽微な 1 点（「覆えない範囲」に port を書いた）だけ。
 - 2026-12-27 **Accepted**（owner、[#620 comment 8113813804](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8113813804)）。方針は [comment 8112664069](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8112664069)。
+
+### P-0139: Tune の設定の置き場所を 1 つにする（Change Gate: 共有状態の不変条件・API、Issue #799 root 2）
+
+- **Date**: 2026-12-27
+- **Status**: Accepted (2026-12-28)
+- **Related**: Issue #799（root 1 は P-0124）、P-0109（`tuning_overrides`）、P-0116 D5（導出された `direction` を捨てる）、P-0122（`re_tune` の保存）、P-0129（書き込みと起動の排他）、P-0131（Config 全体の置き換え）、#788、#804
+
+Gate-category: shared-state-invariant
+
+#### Purpose
+
+Tune の設定は 2 か所にある。画面と Tune が使う `ws.tuning_overrides` と、config の中の `ws.config["tuning"]` である。`PUT /config` は前者に書くが、import（`POST /config/upload`）と `PATCH /config` は後者にだけ書き、書き出し（`GET /config/download`）は後者だけを読む。そのため、画面、書き出したファイル、実際の Tune の 3 つが食い違う。原因は、同じ設定を書ける場所が 2 つあることにある。本案は、どの書き込みも同じ 1 か所に入れ、どの読み出しも同じ 1 か所から作る。
+
+owner の決定:
+- import と PATCH は、PUT と同じく `tuning` を取り込む。取り込んだ値は Tune に効く（[#734 comment 7221805910](https://github.com/nbx-liz/LizyStudio/issues/734#issuecomment-7221805910)）。
+- Tune の設定がないファイルを取り込むと、Tune の設定は既定に戻る。扱えない項目は使わず、名前を警告で示す（[#799 comment 8121839181](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-8121839181)）。
+
+#### 測定（`793150e`、TestClient。binary の既定の config）
+
+| 操作 | 画面（`GET /config`） | 書き出し | 実際の Tune |
+|---|---|---|---|
+| 画面で試行回数 7 | 7 | **入らない** | 7 |
+| 7 と Re-tune を書き出し、消してから取り込む | Re-tune だけ | Re-tune だけ | **50** と Re-tune |
+| 11 のファイルを取り込む（前の設定なし） | 11 | 11 | **50** |
+| 7 のあと、11 のファイルを取り込む | **7** | 11 | **7** |
+| 7 と Re-tune のあと、`tuning` のないファイルを取り込む | 7 | 入らない | 7。Re-tune は消える |
+| 7 のあと、PATCH で 13 にする | **7** | 13 | **7** |
+| 7 のあと、PATCH で `timeout` 30 を足す | 7 だけ | 30 だけ | 7、`timeout` なし |
+| `tuning.model_params` / `tuning.training` のファイルを取り込む | 出る（前の設定がないとき） | 出る | 効く。画面で何か変えると消える |
+| `n_trials` 7 と `timeout` 1.5 を PUT する | **どちらも消える**（200、警告なし） | 入らない | 50 |
+
+#### 設計
+
+1. **置き場所。** `n_trials`、`timeout`、`direction`、`space`、`evaluation_metrics` は `ws.tuning_overrides` だけに置く。`ws.config["tuning"]` は、ないか、`{"re_tune": <dict>}` だけである。`re_tune` は `TuningOverrides` の欄にないので、P-0122 の置き場所のままにする。1 つの設定が 2 か所にあることはなくなる。
+2. **書き込み。** `POST /config/upload` と `PATCH /config` も `absorb_legacy_tuning` を通す。
+   - **upload:** `tuning` の key がないファイルは、`tuning: null` と同じに扱う（overrides も `re_tune` も空にする）。
+   - **PATCH:** ops を、raw の config ではなく保存の view に当てる。ops の意味（浅い merge など、H-0037）は変えない。ただし、親がない、または dict でない path の `unset` は、何もしない（いまは途中に空の dict を作り、`n_trials: 7` のような値も `{}` で上書きする。どの path でも同じに直す）。当てたあとの `tuning` が、いまの起動の確認と同じ比べ方（`_same_json`。`1` と `true` を分ける）で view と同じ（どちらにもない場合を含む）なら、Tune の設定には触らない。違えば、当てたあとの `tuning` で置き換え、key がなくなっていれば空にする。
+   - `PUT /config` と、body を持つ `POST /fit`・`/tune` の意味は変えない。`tuning` の key がない body は、いまと同じく保存の設定を保つ（Apply to Fit。P-0122）。
+   - **1 度に置く。** いまの `absorb_legacy_tuning` は、overrides を書いてから config を返し、呼ぶ側が別に config を書く。間に読むと、新しい試行回数と古い Re-tune の組が見える。`absorb_legacy_tuning` は何も書かずに 2 つを返す関数にし、`WorkspaceState` の 1 つの method が、同じ lock の中で両方を置く。5 つの route（PUT、PATCH、upload、body を持つ Fit / Tune）は、これまでどおり `workspace_write` / `launch_write` の中でこれを呼ぶ。
+3. **読み出し。** `GET /config/download` と、body のない `POST /config/validate` は、raw の config ではなく保存の view を使う。`get_legacy_config_view` と `get_tuning_snapshot` は、その中で `launch_view()` を 1 度だけ呼び、その組から作る。これで、`GET /config`、書き込みの 3 つの答え（PUT、PATCH、upload）、download、validate、snapshot のすべてが 1 つの組を読む。body のない Tune は、いまもそうしている。config がないとき（reset のあとに overrides だけを置いた場合も）、download と validate は、いまと同じ 400 `WORKSPACE_NO_CONFIG`。config があるかどうかも、view を作るのと同じ組で見る。body のない validate は、検証に使う data（`data_ref` と `dataframe`）も同じ `launch_view()` のものを使う（body のない Tune と同じ）。確認と読み出しの間に reset が入っても、空の config を 200 で返さない。
+4. **明示の `direction`。** `_drop_derived_direction` は、Tune の metric から導出される値と同じ `direction` を捨てる。ただし、同じ値の `direction` がすでに overrides に置かれていれば残す。どの経路（PUT、Preset の読み込み、upload、PATCH）でも同じ規則である。これで、P-0124 の INV-W4 が除いた 2 つの状態（strict xfail）も、view を書き戻して失わない。
+5. **扱えない項目。** 保存できる config の中の、取り込めない項目を、`validate_config` の結果に `severity: "warning"` で加える。`path` は項目の場所、`message` は使わないことを示す。PUT、upload、validate、body を持つ Fit / Tune のどれでも同じになる。PATCH は、いまと同じく ops の形だけを見て（422 `INVALID_PATCH`）、backend の検証を通さない。検証は足さない。ただし、文字でない `op` と `path` は、どれも同じ 422 にする（いまは、list の `op` や数の `path` などで、確かめる途中に落ちて 500 になる）。
+   - backend の検証が断る形は、いまと同じ error（保存の route では 422）で、その `tuning` について新しい warning は出さない。`tuning`、`optuna`、`params`、`space` が dict でない、`params` に知らない key がある、`space_mode` の値が誤っている、などが当たる。いまある metric の warning は変えない。
+   - warning になるのは、検証を通り、設計 6 の取り込みが捨てるもののすべてである。使える項目を空にする書き方（`tuning`、`optuna`、`params`、`space`、`evaluation`、`re_tune` の、検証を通る `null` と `{}`、`metrics` の `null` と `[]`）には出さない。保存のしかたはいまと同じで、`metrics: []`（metric を何も選ばない）と `re_tune: {}` はそのまま置かれ、ほかは置かないのと同じになる。知らない項目は、値が空でも出す。lizyml 0.27 では次になる。
+     - `tuning` の、`optuna`・`evaluation`・`re_tune` 以外の key（`model_params`、`training`、知らない key）
+     - `tuning.optuna` の `space_mode` と、`_` で始まる key
+     - dict でない `evaluation`、list でない `metrics`、`evaluation` の `metrics` 以外の key
+     - dict でない `space` の行と、dict でない `re_tune`
+     - lizyml は受け取るが `TuningOverrides` の型に合わない値（`timeout: 1.5`）
+6. **1 つの悪い値で全部を捨てない。** `extract_overrides_from_legacy_tuning` は、いまは 1 つの欄の型が合わないと全部を空にする。欄ごとに確かめ、合わない欄だけを捨てる。取り込む値と、捨てた項目の path を、1 つの関数が一緒に返す。設計 5 の warning はその path から作るので、2 つが別々にならない。job の確認（`_assert_inv_t3`）も同じ関数の値を使う。
+7. **画面。**
+   - Import の知らせ（toast）は、warning があれば、その path を並べて示す。warning の欄はデータを読む前には出ず、取り込みのあとの自動の補正（Tune の tab の inner validation）でも消えるため、toast で必ず伝える。欄の動きは変えない。
+   - 試行回数と `timeout` の自由入力（`SegmentedControl`）を整数だけにする。いま `timeout` に 1.5 を入れると、保存は 200 のまま、試行回数を含む Tune の設定が全部消える。
+
+#### 不変条件
+
+- **INV-TS1（1 つの置き場所）:** Tune の設定を書く 6 つの route（`PUT` / `PATCH /config`、`PUT /config/tuning-overrides`、upload、body を持つ `POST /fit` / `/tune`）と reset のどのあとも、`ws.config["tuning"]` は、ないか、`{"re_tune": <dict>}` だけである。
+- **INV-TS2（同じ元）:** config があるとき、`GET /config` と書き出した YAML は同じ config を示す（JSON に直せる config について、どちらも JSON の形にして比べる。引用符のない YAML の日付のような JSON にない値は、`GET` では文字列になる。いまと同じ）。body のない Tune の job が作られるなら、その `tuning` は、同じ Tune の設定に既定の値を補ったものである。例外は `metrics: []` で、いまと同じく job の `tuning` に `evaluation` は入らず、Tune は Fit の metric（それもなければ task の既定）を使う。どの読み出しも、1 回の書き込みの途中の組（新しい overrides と古い `re_tune` など）を見ない。
+- **INV-TS3（書き出しと取り込み）:** 書き出したファイルが import の検証を通るなら、同じ data を読んだ Workspace に取り込むと、`GET /config` は書き出したときと同じになる。次の Tune は、書き出したときに始められたなら同じ `tuning` の job を作り、起動の確認（範囲の上下が逆など）で断られたなら同じ理由で断られる。`direction` だけは、Tune の metric から導出される値と同じ明示の印が残らないことがある（「覆えない範囲」）。
+- **INV-W1（P-0124）** は変わらない。**INV-W4** は、除いていた 2 つの状態にも広がる。
+
+PATCH は、view を読むところから書くまでを `workspace_write` の 1 つの区間に置く。reset のあとの書き込みと、job が slot を持つ間の書き込みを断る仕組み（P-0114、P-0129）、起動の前に入力が同じかを見る `has_inputs_of` は変えない。
+
+#### 覆えない範囲
+
+- 利用者が触っていない探索範囲の行も明示の設定になること（#788）、`re_tune` の値の検査（#804）、既定の metric の表示（#896）は、それぞれの Issue で扱う。
+- `PUT /config/tuning-overrides` で置いた、明示の空の `space` と `null` の metrics は、view に出ない（いまと同じ）。値は置かないときと同じ（既定）である。そのため、`tuning` を変える PATCH や、view を書き戻す PUT のあと、この印だけは消えることがある。
+- 明示の `direction` は、書き出すとほかの値と見分けがつかない。取り込む先に同じ明示の `direction` が置かれていなければ、Tune の metric から導出される値と同じ印は消える。Tune の metric を置かず、Fit の先頭の metric が逆の向きのとき（regression の `r2` に明示の `minimize`）は、書き出す前の Tune は lizyml が断り、取り込んだあとは自動の向きで動く。画面は、導出した `direction` を新しく書くことはない。config 全体を送るとき（Tune と Fit の tab の編集と自動の補正、Data の変更に合わせた更新、Undo / Redo、Preset の保存と読み込み、`DataPanel` の `getSubmitConfig` による Fit / Tune）は、view にあった明示の `direction` をそのまま送り返す。最適化に使う metric（先頭）を変えると、`TuneEvaluationSection` がその欄を消す。ほかの metric の増減では残る。既定の metric は #896 で扱う。
+- 保存済みの job から始めるもの（`retune_job`、`resume_job`、`unpause_job`）は、job の config を使う（data は Workspace を見る）。変えない。
+- `tuning.optuna` に文字でない key（`1: 2`）を持つ YAML は、いまと同じく検証の途中で 500 になる。
+- Tune の tab の `Modified` の印は、ふだんの編集のあと次に読み直すまで古いことがある（いまと同じ）。
+- PATCH の答えには `validation_errors` がない（H-0037）。扱えない項目は、答えの view に出ないことでわかる。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 画面だけで使う | 書き出しに Tune の設定が入る。取り込んだ Tune の設定が効く |
+| v0.13.0 までに書き出したファイルを取り込む | 画面で変えた Tune の設定（Re-tune 以外）は入っていないので、いまの Tune の設定は既定に戻る。取り込みで入れた Tune の設定は、そのまま書き出されていることがあり、そのときは効く。CHANGELOG の Upgrade notes に書く |
+| `PUT /config/tuning-overrides` で Tune の metric の向きと同じ `direction` を置いた client が、画面か view を body にした Tune を始める | いまは印が消えて自動の向きで動く。これからは置いた向きのまま渡り、Fit の先頭の metric と逆なら lizyml が断る。body のない Tune は、いまも断られている |
+| `tuning.model_params` / `tuning.training` を手で書いたファイル | 使われず、警告が出る。値は `model.params` と `training` に書く（こちらは Fit にも効く） |
+| `PATCH /config` で `tuning.*` を変える client | 変更が Tune に効く。`tuning` を消すと既定に戻る |
+| 画面の警告 | 取り込みの toast と、いまの検証の欄に出る。Fit と Tune は止めない |
+| 試行回数と `timeout` の自由入力 | 小数を受け付けない |
+
+API の型、status、保存の形、`STUDIO_FORMAT_VERSION`、`BackendAdapter`、`TuningOverrides`、依存は変わらない。版は次の minor（v0.14.0）。
+
+#### 試作で確かめたこと
+
+設計 1〜4 を `793150e` に当てた（2 ファイル、追加 11 行、削除 6 行）。測定の表の、最後の 2 行を除くすべての行で、3 つの列が一致した。backend の全 test は 4099 件が通り、変わったのは 5 件だけだった。5 件とも、root 2 が残っていることを固定している test である（次の節）。設計 2 の「1 度に置く」と、設計 5〜7 は試作していない。
+
+#### Test の扱い
+
+- `test_reg_0799_round_trip_inv_w4.py` の strict xfail 2 件は、印を外して通す。
+- `test_reg_0799_write_answer_is_view.py` は、root 2 が残ることを固定している 2 か所だけ値を変える: override のあとの upload の答えは 7 から 11、snapshot は 50 から 11。どちらも docstring と comment に「root 2 を直すまでの固定」とある。
+- `frontend/tests/e2e/workspace-config-answer-view.spec.ts` の (d) と (d-reset) は、`tuning: {}` のファイルを取り込んで保存し、`tuning: {}` を持つ古い Preset を作っている。取り込みのあとの view に空の `tuning` は残らなくなるので、どちらも古い Preset を `localStorage` に直接置き（`useConfigPresets` は最初に 1 度だけ読むので、画面を開く前に置くか、置いてから読み直す）、`tuning: {}` を持つことを確かめてから使う。(d) の PUT の回数は、`old-empty-tuning` の最初の読み込みが 0 から 1 に、そのあとの `new-view` の 1 回目が 1 から 0 になる（`tuning` のない保存と同じため）。ほかの読み込みの回数と、reset の確認は変えない。
+- `absorb_legacy_tuning` を直接呼ぶ `test_p0109_pr4b_storage_rename.py` と `integration/test_unpause_study_continuation.py`、`extract_overrides_from_legacy_tuning` の戻り値を見る `test_p0109_pr4a_tuning_endpoints.py` は、返す形に合わせて呼び方だけを変える。`test_reg_734_retune_reaches_tune_job.py` の「upload は `tuning` をそのまま置く」という docstring を直す。`test_reg_0843_workspace_lock.py` は、書き込みを止める場所として `set_config` を名前で差し替えている。新しい method の名前に変え、確かめる内容は変えない。
+
+#### Alternatives considered
+
+- **`TuningOverrides` に `re_tune` を足し、`ws.config["tuning"]` をなくす。** 共通型と `PUT /config/tuning-overrides` の契約が変わる。いまの食い違いは、同じ設定が 2 か所にあることから来ていて、`re_tune` は 1 か所にしかない。
+- **逆に、`ws.config["tuning"]` を正とする。** 触った設定だけを持つ P-0109 の形（既定の変化に従う）を失う。
+- **`model_params` / `training` を保存する。** 画面に出ない設定が Tune に効き続ける。owner が採らなかった。
+- **`direction` を捨てない。** 導出された `direction` を持つ古い Preset を読んだあと metric を変えると、向きが食い違い、lizyml が断る（P-0116 D5）。
+
+#### 受け入れ条件
+
+1. 測定の表の 1〜7 行で、書き込みのあと、`GET` の Tune の設定、書き出した YAML のそれ、body のない Tune の job の config を、それぞれ決めた値と比べる。3 行目は、`GET` と YAML が 11、job が 11。5 行目は、`GET` と YAML に `tuning` がなく、job が既定（50）で Re-tune なし。
+2. INV-TS3: 試行回数、`timeout`、metrics（dict の形を含む）、探索範囲の 1 行、Re-tune を置いて書き出し、すべてを別の値に変えてから取り込む。`GET /config` の全体と、次の job の `tuning` が、書き出す前と等しい。探索範囲の上下が逆の設定でも、取り込みは成功し、`GET /config` が等しく、Tune は前と同じ 422 で job を作らない。`validation_errors` の `path`（`tuning.optuna.space.learning_rate`）と `message` も、取り込む前と等しい。
+3. INV-TS1: 既定でない overrides と `re_tune` を置いた Workspace から始め、6 つの route のそれぞれに、その route が受け取る形で Tune の設定を送る（`PUT /config/tuning-overrides` は平らな形、ほかは `tuning` の、なし、`null`、`{}`、値あり、`re_tune`、扱えない項目）。書き込みのあとの `ws.config["tuning"]` と overrides の両方を、決めた値と比べる。Fit / Tune は、作られた job の config も見る。保存の前に断られた場合（検証の 422、PATCH の誤った op の 422（文字でない `op` と `path` を含む）、lock と reset の 409）は、両方とも変わらない。Fit / Tune の body が保存されたあとに断られても、保存は取り消されない（`test_tune_keeps_an_accepted_inline_config_when_a_later_gate_refuses` の約束）。間にほかの書き込みや reset がなければ、body の設定が両方に残る。Tune は探索範囲の上下が逆の 422、Fit はデータがないときの 400 で確かめ、どちらも slot を取る前なので job はできない。slot を取るときと取ったあとの 409 の扱い（間に入った書き込みが残る、できた job は `cancelled` か `failed` になる）は P-0119 と P-0129 のままで、その test を変えない。reset のあとは両方とも空。
+4. PATCH:
+   - `tuning` の外の変更では、overrides の `model_fields_set`（明示の空の `space`、`null` の metrics、導出と同じ `direction` を含む）と `re_tune` が変わらない。
+   - `tuning.optuna.params` への `{"timeout": 30}` の merge は試行回数を残す。`tuning` への `{"optuna": {"params": {"timeout": 30}}}` の merge は `optuna` を丸ごと置き換え、metrics と `re_tune` を残す。
+   - `tuning.optuna.params.n_trials` の unset は、ほかを残す。`tuning` の unset は、Tune の値をすべて既定に戻す。ない path の unset（親がない `tuning.optuna.space.x`、親が値の `tuning.optuna.params.n_trials.x`）は、overrides の `model_fields_set` も `re_tune` も変えない。
+   - `re_tune.n_trials` を `1` から `true` に変えると、`true` が保存される。
+5. 設計 4: strict xfail の 2 件が通る。明示の `direction` があるとき、view の試行回数だけを変えて PUT しても残る。導出と同じ `direction` を、置いていない Workspace に PUT すると、いまと同じく残らない。regression、Fit の metric が `r2`、明示の `minimize` では、body のない Tune と、view を body にした Tune が、どちらも lizyml の同じ理由で失敗する。
+6. 設計 5: 一覧のそれぞれについて、PUT、upload、validate の答えに、新しい warning の `path` の一覧がちょうどその 1 つに等しく（metric の warning は分けて見る）、保存は成功し、隣の使える設定（試行回数）は残る。`model_params: {}` のような空の知らない項目でも出る。body を持つ Fit と Tune は、答えに `job_id` しかないので、送られた body の検証の結果に同じ warning があることを `validate_config` の戻り値で見て、job が作られ、その項目が保存の設定にも job にも入らないことを確かめる。空にする書き方では出ない。検証が断る形では、`tuning` についてはいまと同じ error だけが出る。metric の warning を持つ config では、それも一緒に残る。
+7. 設計 6: `n_trials` 7 と `timeout` 1.5 を PUT すると、7 は残り、`timeout` だけが warning になる。画面の自由入力は 1.5 を送らない。いまの画面の操作で作った使える設定だけの body（Tune の tab の編集、最後の行を消した `space: {}`、それを保存した Preset、Apply to Fit）では、新しい warning が 1 つも出ない。前の版で扱えない key ごと保存した Preset を読むと、設計 5 のとおり警告が出る。
+8. body のない validate は、view を検証する: `PUT /config/tuning-overrides` で `n_trials: null` を置くと、`tuning.optuna.params.n_trials` の error が返る（いまは valid）。config がなく overrides だけがあるとき、validate と download は 400 `WORKSPACE_NO_CONFIG`。
+9. 画面の E2E: 試行回数を変えて Export し、別の値に変えてから、そのファイルを Import する。画面が Export したときの値に戻り、始めた Tune の job の試行回数が同じになる。データを読む前と、Tune の tab で inner validation の自動の補正が走る場合の両方で、扱えない項目を持つファイルの Import の toast にその名前が出る。そのあとデータを読んで、Tune を始められる。
+10. 順序（barrier で止める）:
+    - Tune の設定を持つファイルの upload の本文を読む間に reset が入ると、upload は断られ、overrides も config も空のまま残る。upload が入り口の確認を通ったあと、保存の前に job が slot を取ると、upload は 409 で、2 つとも変わらない。
+    - 書き込みが 2 つの値のうち 1 つを置いた直後（lock の中）で止め、`GET /config`、download、body のない validate、Tune の起動が組を取るところを同時に走らせる。どれも、待つか、そろった組（どちらも前の値か、どちらも新しい値）を得る。snapshot は `re_tune` を返さないので、task（既定の metrics が変わる）と overrides の組で同じことを見る。2 つを別々の lock で置く実装では、混ざった組が見えて失敗する。前の組を取った Tune の起動は、書き込みのあと 409 `JOB_CONFLICT` で、job はできない。
+    - PUT、PATCH、upload のそれぞれを、保存の区間を出て答えの view を作る途中（組を取ったあと）で止め、別の書き込みで overrides と `re_tune` を両方変える。答えは、どちらか 1 つの書き込みのそろった組である。
+    - download と body のない validate を、組を取ったあとで止めて reset を入れると、前の config の答えになる。組を取る前に reset が入れば 400 `WORKSPACE_NO_CONFIG`。
+    - 起動が検証を終えて slot を待つ間に、overrides だけを変える upload が入ると、起動は 409 `JOB_CONFLICT`。
+11. BLUEPRINT（§6 の API の表、Import / Export の表）、`docs/api.md`、CHANGELOG が変更と一致する。
+
+Firing rate の行は置かない。仕事を省く、選ぶ、通す条件を足さないためである（設計 2 の「同じなら触らない」は、結果を保つための条件で、書き込みは省かない）。
+
+#### Decision
+
+- Codex critique: 5 round。最後の round の重大 2 件と軽微 1 件は、直してから承認を受けた。そのあと、owner の依頼で Codex が全部の指摘の重さと確認の状況を分析し、承認の前に直すべき点はないとした（APPROVE）。
+- 2026-12-28 **Accepted**（owner、[#799 comment 8126668213](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-8126668213)）。
