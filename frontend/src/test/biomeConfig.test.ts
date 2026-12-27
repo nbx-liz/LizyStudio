@@ -92,6 +92,10 @@ const allowed = [
   "expect(logger).toBeCalledWith(`\\`.toHaveBeenCalled() /* text */`);",
   "/* don't invoke .toBeCalled() */ expect(a).toBeCalledTimes(1);",
   '/* " */ expect(a).not.toBeCalled(); // .toBeCalled()',
+  // The maintainer accepts optional chaining, bracket access and explicit suppression.
+  "expect(spy)?.toHaveBeenCalled();",
+  '// biome-ignore lint/complexity/useLiteralKeys: Exercise bracket access.\nexpect(spy)["toHaveBeenCalled"]();',
+  "// biome-ignore lint/plugin: Explicitly permitted by the maintainer.\nexpect(spy).toHaveBeenCalled();",
   ...matchers.flatMap((matcher) => [
     `expect(a).not.${matcher}();`,
     `expect(a)\n  .not.${matcher}();`,
@@ -146,6 +150,17 @@ it("requires exact call counts for bare matchers", () => {
         (line) => `${file}:${line}`,
       );
     });
+    for (const file of [
+      "src/components/ui/x.test.ts",
+      "src/api/generated/x.test.tsx",
+    ]) {
+      writeSource(
+        directory,
+        file,
+        matchers.map((matcher) => `expect(spy).${matcher}();`).join("\n"),
+      );
+      expected.push(`${file}:1`, `${file}:2`);
+    }
     const result = lint(directory);
     expect(pluginFindings(result)).toEqual(expected.sort());
     expect(result.status).toBe(1);

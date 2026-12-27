@@ -31,10 +31,19 @@ def _job(workflow: str, name: str) -> dict:
 def test_bare_called_plugin_reaches_ci() -> None:
     job = _job("ci.yml", "frontend")
     assert not job.get("continue-on-error", False)
-    assert any(
-        step.get("run") == "pnpm check" and not step.get("continue-on-error", False)
-        for step in job["steps"]
-    )
+    assert job["needs"] == "changes"
+    assert job["if"] == "${{ !cancelled() }}"
+    check_steps = [step for step in job["steps"] if step.get("run") == "pnpm check"]
+    assert len(check_steps) == 1
+    assert not check_steps[0].get("continue-on-error", False)
+    assert check_steps[0]["if"] == "needs.changes.outputs.frontend != 'false'"
+    changes = _job("ci.yml", "changes")
+    filter_step = next(step for step in changes["steps"] if step.get("id") == "filter")
+    frontend_paths = yaml.safe_load(filter_step["with"]["filters"])["frontend"]
+    assert "frontend/**" in frontend_paths
+    assert [path for path in frontend_paths if path.startswith("!")] == [
+        "!frontend/README.md"
+    ]
     frontend = ROOT / "frontend"
     package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
     assert package["scripts"]["check"] == "biome check src/"
