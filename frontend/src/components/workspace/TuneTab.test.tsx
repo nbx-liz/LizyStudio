@@ -1,7 +1,15 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UiSchema } from "@/api/types";
 import { renderWithQuery } from "@/test/helpers";
+import { server } from "@/test/mocks/server";
 import { TuneTab } from "./TuneTab";
 
 // P-0109 PR-6c: TuneTab now subscribes to ``useTuningSnapshot`` so a
@@ -1103,35 +1111,92 @@ describe("TuneTab", () => {
       expect(seedingCalls).toHaveLength(0);
     });
 
-    it("does not seed defaults for non-binary task (regression / multiclass deferred)", () => {
-      const onChange = vi.fn();
-      const config = {
-        model: { name: "lgbm", params: {} },
-        tuning: { optuna: { params: { n_trials: 50 }, space: {} } },
-      };
-      render(
-        <TuneTab
-          config={config}
-          onChange={onChange}
-          task="regression"
-          uiSchema={
-            {
-              option_sets: {
-                eval_metric: { regression: ["rmse", "mae", "mape"] },
+    it.each([
+      {
+        task: "regression",
+        options: ["mae", "rmse", "mape", "r2"],
+        defaults: ["rmse", "mae", "mape"],
+        direction: "minimize",
+      },
+      {
+        task: "multiclass",
+        options: ["accuracy", "auc", "auc_pr", "brier", "f1", "logloss"],
+        defaults: ["auc", "auc_pr", "logloss"],
+        direction: "maximize",
+      },
+    ])(
+      "renders $task snapshot metric defaults without seeding them",
+      async ({ task, options, defaults, direction }) => {
+        const onChange = vi.fn();
+        const config = {
+          model: { name: "lgbm", params: {} },
+          tuning: { optuna: { params: { n_trials: 50 }, space: {} } },
+        };
+        server.use(
+          http.get("/api/workspace/config/tuning-snapshot", () =>
+            HttpResponse.json({
+              tuning_effective: {
+                n_trials: 50,
+                timeout: null,
+                direction,
+                space: {},
+                evaluation_metrics: defaults,
+                user_set_paths: [],
               },
-            } as unknown as UiSchema
-          }
-        />,
-      );
-      const seedingCalls = onChange.mock.calls.filter((c) => {
-        const t = (c[0] as Record<string, unknown>).tuning as
-          | Record<string, unknown>
-          | undefined;
-        const ev = t?.evaluation as { metrics?: unknown[] } | undefined;
-        return Array.isArray(ev?.metrics);
-      });
-      expect(seedingCalls).toHaveLength(0);
-    });
+              tuning_defaults: {
+                space: {},
+                evaluation_metrics: defaults,
+                direction,
+              },
+              tuning_overrides: {
+                n_trials: null,
+                timeout: null,
+                direction: null,
+                space: {},
+                evaluation_metrics: null,
+              },
+            }),
+          ),
+        );
+        render(
+          <TuneTab
+            config={config}
+            onChange={onChange}
+            task={task}
+            uiSchema={
+              {
+                option_sets: {
+                  eval_metric: { [task]: options },
+                },
+              } as unknown as UiSchema
+            }
+          />,
+        );
+        const [optimization, ...additional] = defaults;
+        await waitFor(() => {
+          expect(
+            screen.getByRole("radio", { name: optimization }),
+          ).toBeChecked();
+        });
+        for (const name of options.filter((name) => name !== optimization)) {
+          const badge = within(screen.getByRole("button", { name })).getByText(
+            name,
+          );
+          expect(badge).toHaveAttribute(
+            "data-variant",
+            additional.includes(name) ? "default" : "outline",
+          );
+        }
+        const seedingCalls = onChange.mock.calls.filter((c) => {
+          const t = (c[0] as Record<string, unknown>).tuning as
+            | Record<string, unknown>
+            | undefined;
+          const ev = t?.evaluation as { metrics?: unknown[] } | undefined;
+          return Array.isArray(ev?.metrics);
+        });
+        expect(seedingCalls).toHaveLength(0);
+      },
+    );
 
     it("auto-resets inner_valid when persisted value is not allowed under the current CV strategy", () => {
       const onChange = vi.fn();

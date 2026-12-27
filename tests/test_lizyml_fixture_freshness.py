@@ -37,11 +37,20 @@ FIXTURES = ROOT / "tests" / "fixtures" / "lizyml"
 MIRRORS = ROOT / "frontend" / "src" / "__fixtures__" / "lizyml"
 
 # Explicit, not a glob: ``wide/`` lives beside them and is generated.
-SCENARIOS = ("binary_no_cal", "binary_isotonic", "regression", "tune")
+SCENARIOS = (
+    "binary_no_cal",
+    "binary_isotonic",
+    "regression",
+    "multiclass",
+    "binary_wide",
+    "tune",
+)
 FILES = {
     "binary_no_cal": ("config.json", "fit_result.json", "metadata.json"),
     "binary_isotonic": ("config.json", "fit_result.json", "metadata.json"),
     "regression": ("config.json", "fit_result.json", "metadata.json"),
+    "multiclass": ("config.json", "fit_result.json", "metadata.json"),
+    "binary_wide": ("config.json", "fit_result.json", "metadata.json"),
     "tune": ("config.json", "fit_result.json", "metadata.json", "tune_result.json"),
 }
 MIRROR_OF = {

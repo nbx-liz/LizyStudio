@@ -22,11 +22,17 @@ the rollout plan.
 | `binary_no_cal/` | binary | `Survived` | `PassengerId`, `Name`, `Sex` | Fit | `metrics: {raw}` | titanic 418 rows |
 | `binary_isotonic/` | binary | `Survived` | `PassengerId`, `Name`, `Sex` | Fit, Calibration = isotonic | `metrics: {raw, calibrated}` ← shape that broke PR #344 | titanic 418 rows |
 | `regression/` | regression | `target` | `feature_x1`, `feature_x2` | Fit | regression metric set | synthetic 80 rows |
+| `multiclass/` | multiclass | `species` | none | Fit | multiclass metric set | synthetic 150 rows, 4 features, 3 classes |
+| `binary_wide/` | binary | `target` | none | Fit | wide model | synthetic 100 rows, 1,100 features |
 | `tune/` | binary | `target` | `feature_c` | Tune, Number of trials = 10 | adds `tune_result.json` | iris-like 150 rows |
 
 Every other setting is the UI default, including the categorical columns the
 UI auto-detects and the default Tune search space. The excluded columns are
-the ones the lizyml 0.9.1 capture used (owner ruling D-20261022-005).
+the ones the lizyml 0.9.1 capture used (owner ruling D-20261022-005) for the
+original scenarios. The two new synthetic scenarios guard multiclass metric
+and plot availability across the round-trip and frontend result rendering,
+and the preservation of all feature names in a wide fitted model beyond the
+UI's 1,000-column feature weights limit.
 
 Each directory contains:
 
@@ -39,12 +45,13 @@ Each directory contains:
 
 ## Capture metadata
 
-- **Captured**: 2026-12-25
+- **Captured**: 2026-12-27
 - **lizyml version**: 0.27.0
 - **Python version**: 3.12.3
 - **Platform**: linux (aarch64)
-- **Jobs**: binary_no_cal `job_36967c76`, binary_isotonic `job_3a0ddd31`,
-  regression `job_70f0137b`, tune `job_136d5c3f` (#876)
+- **Jobs**: binary_no_cal `job_083997df`, binary_isotonic `job_b3882f32`,
+  regression `job_ffd5776d`, multiclass `job_14ebd7f7`,
+  binary_wide `job_d895612c`, tune `job_5ca69b75` (#619)
 
 ## Re-capture procedure
 

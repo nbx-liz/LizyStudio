@@ -2,8 +2,8 @@
   "format_version": 5,
   "lizyml_version": "0.27.0",
   "python_version": "3.12.3 (main, Dec 15 2026, 18:28:39)",
-  "timestamp": "2026-12-25T11:44:00.236366+00:00",
-  "run_id": "0a8d7528-84ce-4ed7-aa5b-9af424547064",
+  "timestamp": "2026-12-27T03:35:26.309512+00:00",
+  "run_id": "857c6ab5-105d-4792-b4b0-eba60715f291",
   "config": {
     "config_version": 1,
     "task": "binary",
@@ -227,9 +227,9 @@
   "checksums": {
     "algorithm": "sha256",
     "files": {
-      "fit_result.pkl": "57d7c6328cc8e7c342ea6a7658010cb1be6514758a216b07e5ded49fa3a4f461",
-      "refit_model.pkl": "4fcdc5427c0533cd0f8efbd91e23a024c8c87053b95cac0415650456a1d38b0a",
-      "analysis_context.pkl": "d5d509dc027504fd68b7171fb801e7021585d5dc20cea81b4c8b03cb12638395"
+      "fit_result.pkl": "fe8510a8c2084cd749c4d9db0caafbe6e60dbdb26d5b4a3bf42bb8430131b0d1",
+      "refit_model.pkl": "05a6736730c2ea49815eb3816acf11e473224e8759078209a6becf122c14a0d5",
+      "analysis_context.pkl": "61c32975e4b53cabf48e77488aac9b85a4290b944d7667653ca027c8f726e678"
     }
   },
   "applied_training_params": {},

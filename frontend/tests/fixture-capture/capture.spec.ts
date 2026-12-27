@@ -28,8 +28,8 @@ interface Scenario {
   tuneTrials?: string;
 }
 
-// The excluded columns are the ones the lizyml 0.9.1 capture used, so the
-// re-capture differs only by lizyml and the current UI.
+// The original scenarios retain the exclusions from the lizyml 0.9.1 capture.
+// The multiclass and wide scenarios use every feature.
 const SCENARIOS: Scenario[] = [
   {
     name: "binary_no_cal",
@@ -49,6 +49,18 @@ const SCENARIOS: Scenario[] = [
     target: "target",
     rows: 80,
     exclude: ["feature_x1", "feature_x2"],
+  },
+  {
+    name: "multiclass",
+    target: "species",
+    rows: 150,
+    exclude: [],
+  },
+  {
+    name: "binary_wide",
+    target: "target",
+    rows: 100,
+    exclude: [],
   },
   {
     name: "tune",

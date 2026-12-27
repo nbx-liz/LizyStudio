@@ -31,7 +31,14 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "lizyml"
 MIRRORS = ROOT / "frontend" / "src" / "__fixtures__" / "lizyml"
-SCENARIOS = ("binary_no_cal", "binary_isotonic", "regression", "tune")
+SCENARIOS = (
+    "binary_no_cal",
+    "binary_isotonic",
+    "regression",
+    "multiclass",
+    "binary_wide",
+    "tune",
+)
 TUNE_SCENARIOS = ("tune",)
 
 _DATA_KEYS = ("path", "data_path")

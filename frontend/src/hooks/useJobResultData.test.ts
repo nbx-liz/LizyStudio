@@ -17,6 +17,7 @@ import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import binaryIsotonicFit from "@/__fixtures__/lizyml/fit_result_binary_isotonic.json";
 import binaryNoCalFit from "@/__fixtures__/lizyml/fit_result_binary_no_cal.json";
+import multiclassFit from "@/__fixtures__/lizyml/fit_result_multiclass.json";
 import regressionFit from "@/__fixtures__/lizyml/fit_result_regression.json";
 import tuneFit from "@/__fixtures__/lizyml/fit_result_tune.json";
 import type { FitResult, JobDetail, MetricEntry } from "@/api/types";
@@ -435,6 +436,27 @@ function jobWithFixture(fixture: unknown): JobDetail {
 }
 
 describe("useJobResultData with real fit_result fixtures", () => {
+  it("derives 6 finite multiclass metrics from a real fit", async () => {
+    const job = jobWithFixture(multiclassFit);
+    const { result } = renderHook(
+      () => useJobResultData({ job, selectedPlot: "" }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.metrics).toBeDefined());
+    const metrics = result.current.metrics;
+    if (!metrics) throw new Error("metrics undefined");
+    const names = ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"];
+    expect(Object.keys(metrics).sort()).toEqual([...names].sort());
+    for (const name of names) {
+      expect(Number.isFinite(metrics[name].is)).toBe(true);
+      expect(Number.isFinite(metrics[name].oos)).toBe(true);
+      expect(Number.isFinite(metrics[name].oos_std)).toBe(true);
+    }
+    expect(metrics.auc.is).toBe(multiclassFit.metrics.raw.if_mean.auc);
+    expect(metrics.auc.oos).toBe(multiclassFit.metrics.raw.oof.auc);
+    expect(result.current.hasFolds).toBe(true);
+  });
+
   it("derives 8 finite binary metrics from a real no-calibration fit", async () => {
     const job = jobWithFixture(binaryNoCalFit);
     const { result } = renderHook(
