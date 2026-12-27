@@ -7535,3 +7535,137 @@ HTTP から確かめ、断りがなければ thread と subprocess の両方で�
 - Codex critique: 6 round、最後は APPROVE。そのあとに直したのは、軽微な 2 点（Compatibility の 1 文と、受け入れ条件 20 の確認 1 つ）だけ。
 - 2026-12-26 **Accepted**（owner、[#626 comment 8082864265](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8082864265)）。方針の「止まるのを待って消す」は [comment 8081988854](https://github.com/nbx-liz/LizyStudio/issues/626#issuecomment-8081988854)。
 - **Implementation（2026-12-26）:** PR #883（`7aa5eeb`、2026-12-26 merge、0.13.0 で release）で実装した。test は PR #887（`659a412`、#886 の不足 3 件）と PR #889（`26c1ccd`、#862 の 9〜12）で足した。
+
+### P-0138: 開いた Web ページから、手元の server を操作させない（Change Gate: API・初期設定、Issue #620）
+
+- **Date**: 2026-12-27
+- **Status**: Accepted (2026-12-27)
+- **Related**: Issue #620、H-0083（CORS と WebSocket の許可する origin）、H-0039（HTTP header）、H-0065（metrics）、Issue #155 / #157（path の確認と、断るときに path を返さないこと）、P-0110（Problem Details）、P-0121（export の error）
+
+Gate-category: none
+
+#### Purpose
+
+LizyStudio を動かしている人が悪意のあるページを開くと、そのページが手元の server を操作できる。原因は、server が「どの名前で呼ばれたか」（`Host`）も「どのページから来たか」（`Origin`）も確かめないことにある。加えて、path を指定する操作は home 全体に届き、隠しファイルも含む。
+
+owner の決定（[#620 comment 8112664069](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8112664069)）: `Host` と `Origin` の両方を入り口の 1 か所で確かめる。path の範囲は home のまま、隠しファイルと隠し folder を除く。
+
+#### 測定（`b44269e`、本物の server に HTTP で送信）
+
+| 要求 | 今の結果 |
+|---|---|
+| `Host: evil.example:8501`（DNS rebinding のあとの要求）で、隠し folder の CSV を `POST /api/workspace/data/path` | 200。続く `GET …/data/preview` が中身の行を返す |
+| 他の site のページから、本文のない `POST /api/workspace/reset`（`Origin: http://evil.example`） | 200。Workspace が消える。preflight の要らない要求なので、CORS は止めない |
+| 他の site のページから、JSON の `POST` の preflight | 400。CORS が止めている |
+
+path の範囲を確かめたあと、確かめていない元の path を使う場所は 2 つある: `POST /api/jobs/{id}/export` と、path を指定する `POST /api/inference/run`。`export` は、範囲の外の path に、直し方の分からない 500 を返す。
+
+#### 設計
+
+1. **入り口の確認。** middleware 1 つで、HTTP と WebSocket のすべての要求を確かめる。いちばん外側に足す。今の順（外から CORS、metrics、security header）は変えない。断った答えには、middleware が同じ security header を付ける。断った要求は、数（`lizystudio_requests_total`）にも時間の分布にも入らない。preflight が入らないのは今と同じ。
+   - **`Host`（すべての要求）。** `Host` がちょうど 1 つあり、`host` か `host:port` として読めること。host は、名前（ASCII の英数字と `-` `_` `.`）、IPv4 の 4 つ組、`[ ]` で囲んだ IPv6 のどれか。port は ASCII の数字で 0〜65535。comma、空白、`@` など、他の文字を含む値は断る。そのうえで host が次のどれかなら通す。大文字と小文字は区別せず、この一覧との比較でだけ末尾の `.` を 1 つ除く。port は問わない。
+     - `localhost`
+     - IP address。DNS rebinding は、攻撃者の持つ「名前」を手元の address に向ける攻撃なので、rebinding したページの要求は `Host` にその名前を持つ。
+     - `LIZYSTUDIO_CORS_ALLOWED_ORIGINS` と `LIZYSTUDIO_WS_ALLOWED_ORIGINS` にある origin の host。
+     - 新しい `LIZYSTUDIO_ALLOWED_HOSTS`（comma 区切りの名前。port なし）。
+   - **`Origin`（`GET` / `HEAD` / `OPTIONS` 以外の HTTP と、WebSocket の接続）。** header がなければ通す（curl、script、test のため。browser は、他の site への `POST` に付ける）。あるときは、`http` か `https` の `scheme://host[:port]`（host と port の読み方は `Host` と同じ）がちょうど 1 つで、次のどれかなら通す。空、`null`、2 つ以上、余分な部分のある値は断る。
+     - 同じ origin: scheme、host、port が、この要求の行き先と同じ。行き先は、要求の scheme（WebSocket は `ws` を `http`、`wss` を `https` と読む）と `Host`。省いた port は、それぞれの scheme の既定の port とする。末尾の `.` は除かない（browser も `localhost.` と `localhost` を別の origin とする）。
+     - HTTP: `LIZYSTUDIO_CORS_ALLOWED_ORIGINS`（未設定なら今の既定値 `http://localhost:5173`）。
+     - WebSocket: `LIZYSTUDIO_WS_ALLOWED_ORIGINS`（未設定なら今の既定値）。
+
+     2 つの一覧は混ぜない。WebSocket だけに許した origin は、HTTP の書き込みをできない。
+   - **断り方。** HTTP は 403。`Host` は `HOST_NOT_ALLOWED`、`Origin` は `ORIGIN_NOT_ALLOWED`。route の外なので例外は投げず、今の error と同じ組み立て（`/api/workspace` の下は Problem Details の全項目、他は `{"error": {code, message, details}}`）の答えを middleware が返す。組み立ては今の `problem_details_body` と `wants_problem_details` を使い、path は ASGI の scope から取る（`Host` を使わない）。message は、足す環境変数の名前を示す。WebSocket は、受け入れる前に 1008 で閉じる。log には warning を 1 行、code と method（WebSocket は `WS`）と path だけ出す。
+   - 一覧は `create_app` のときに読む（WebSocket の一覧は今と同じく process に 1 回）。次の値があれば起動を止め、値と変数の名前を示す: `LIZYSTUDIO_ALLOWED_HOSTS` の、`Host` の host として読めない項目すべて（`*`、scheme や port の付いた名前、`user@localhost` など）。2 つの origin の変数の `*` と、origin として読めない値（空の項目は今と同じく読み飛ばし、全部が空のときの扱いも今と同じ）。この確認は一覧を読む今の関数の後で行い、関数は変えない。`*` は、どのページにも答えを読ませる設定なので、本案と両立しない。
+   - WebSocket の `Origin` の確認は、handler（`websocket_progress`）から移す。同じ origin を通すので、`--port 9000` でも進み具合が WebSocket で届くようになる（今は 8501 と 5173 だけが通る）。
+   - 開発用の Vite の proxy は、`/api` でも browser の `Host` をそのまま渡す（`changeOrigin: false`。`/ws` は今もそう）。今は `Host` が `localhost:8501` に変わるので、`127.0.0.1:5173` や `pnpm dev --host` のページからの書き込みが、同じ origin に見えなくなる。
+2. **path の範囲。** 利用者が指定した path を確かめる関数を 1 つ作り、4 か所（`/api/files`、`/data/path`、推論の path、export）で使う。
+   - symlink をたどったあとの path が `LIZYSTUDIO_FILES_ROOT`（既定は今と同じ home）の中にあり、root から先に、名前が `.` で始まる要素がないこと。行き着く先だけで決める: 見えるファイルを指す `.` で始まる symlink は通る。root 自身の path に `.` で始まる要素があるのは構わない。だから `LIZYSTUDIO_FILES_ROOT=~/.data` と書けば、その中は使える。
+   - `/api/files` の一覧は、項目ごとに同じ関数で確かめ、通らないもの（隠し folder や範囲の外を指す symlink）を、並べ替え、種類、大きさの確認より前に除く。名前が `.` で始まる項目は、見えるファイルを指す symlink でも、今と同じく一覧に出さない。
+   - 断り方は今の範囲外と同じ: `/api/files` は空の一覧、他は 400 `PATH_NOT_FOUND`。message は 2 種類で、4 か所に共通: 範囲外は「allowed root（その path）の中を選ぶ」、隠しの要素は「隠しファイルと隠し folder は使えない」。どちらも `LIZYSTUDIO_FILES_ROOT` で変えられることを書く。たどったあとの path は書かない（今の範囲外の message は書いている）。
+   - `validate_path_within` は変えない。jobs directory、推論の記録、静的ファイル、upload の一時ファイルは、今の確認のままである。学習の子 process が読み直すのは、`/data/path` で確かめて保存した path なので、新しい入り口ではない。
+3. **確かめた path を使う。** export と推論は、確かめた関数が返した path を開く。渡された名前の読み方は変えない: 推論のファイルの形式と圧縮（`.csv.gz` など）は、今と同じく渡された path の名前で決める。report の出力先は、今と同じく、既存の folder なら folder、そうでなければ渡された path に拡張子がないとき folder とする。書き出す先も同じ関数で確かめる: report は、書く直前のファイル（folder を渡されたときは、その中の `report_<job>.html`）を確かめ、返った path に書く。model は、書き出す folder がすでにあれば、その直下の symlink をすべて確かめ、1 つでも通らなければ何も書かずに断る（lizyml は `metadata.json` などの決まった名前で書き、symlink をたどる）。どの確認で断っても 400 `PATH_NOT_FOUND` のまま返し、`ExportError`（500）に包まない。export の応答の `exported_path` は絶対 path になる（今は、相対 path を渡すと相対のまま）。
+4. **画面。** export に失敗したとき、server の答えが今の 2 つの error の形のどちらかなら、その message を出す。それ以外（通信の失敗、形のない答え）は、今の `Export failed` のまま。
+5. **文書。** README（公開の手順、`LIZYSTUDIO_ALLOWED_HOSTS`、`LIZYSTUDIO_FILES_ROOT`）、SECURITY.md、BLUEPRINT §5.9（metrics に入らない要求）、§11.3、§11.5、`docs/api.md`、CHANGELOG。
+
+#### 条件の成り立つ割合
+
+Firing rate: 452/452 of the HTTP and WebSocket requests that three E2E files (jobs-flow, inference-flow, workspace-tune) send to the server pass both checks (Host and Origin logged in a wrapper around the app on `b44269e`, 2026-12-27)
+
+この標本では、断る要求は 0 件である。`Host` は 452 件すべてで確かめる。`Origin` は、356 件が対象外（読むだけの要求）、68 件が対象だが `Origin` なし、28 件が比較まで進む（どれも `http://localhost:5173`）。断る側は、測定の表の 1 行目（`Host`）と 2 行目（`Origin`）の 2 つで、どちらも今は通る。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| `Host` が 1 つで、読める | no | in headline | — | — |
+| host が `localhost`、address、一覧の名前のどれか | no | in headline（すべて `localhost`） | — | — |
+| `Origin` がない、または 1 つで読める | no | in headline | — | — |
+| `Origin` が同じ origin か、一覧にある | no | in headline | — | — |
+| path が root の中にある（今の条件） | yes | not measured: 条件そのものは今と同じ。新しく当てる先（一覧の項目、report のファイル、model の folder の直下の symlink）の割合は測っていない | V deferred: 条件は変えない; acceptance 9、10 | 読み書き; `safe`: 断る |
+| path に隠しの要素がない | yes | measured separately: 189/189 of stored jobs with a path source on V（`data_ref.path` の文字列で判定。symlink はたどっていない。すべて test が作った job で、`/tmp` の下）。たどったあとの判定、一覧の項目、推論の path、export の path、report のファイル、model の folder の直下の symlink は測っていない | V measured; W deferred: 動いておらず、使う予定もない; acceptance 9、10 | 読み書き; `safe`: 断る |
+
+一覧の環境変数は、同じ仕事に人が与える設定なので、環境への依存には数えない。
+
+#### 覆えない範囲
+
+- 同じ machine の別の process と、同じ network から server に直接つなげる人は、`Host` も `Origin` も自由に書ける。`--host 0.0.0.0` で動かす場合の認証は、これまでどおりない（BLUEPRINT §11.5）。
+- TLS を外す proxy が、scheme（`X-Forwarded-Proto`）を渡さないか、server がそれを信用しない場合（uvicorn の既定で信用するのは `127.0.0.1` からだけ）、server は自分が `http` だと思う。すると、同じ名前で同じ port（省けば 80）の `http://` のページからの書き込みを同じ origin と見て通す。それができるのは、その名前の `http://` のページの中身を決められる人である（そこで別の app が動いている場合や、通信を途中で書き換えられる場合）。README に、proxy が `Host` と scheme を渡すことと、HTTPS だけにすることを書く。
+- `GET` は `Origin` を確かめない。他の site のページは要求を送れるが、許していない origin には CORS が答えを読ませない。Workspace と job の状態を変える `GET` はない（`export-code` は一時ファイルを作って消す）。
+- path を確かめてから開くまでの間に、途中の folder を symlink に差し替える競合は残る。`/data/path` の今の強さにそろえる。同じ user のファイルを変えられる人にしかできない。
+- 隠しファイルは名前で決める。Windows の隠し属性や `AppData` は見ない。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| `localhost`、IP address で開く（port は自由） | なし |
+| README の手順での公開（2 つの変数に外の URL を書く） | なし。ただし、proxy が `Host` を中の名前（例: `studio:8501`）に変えるときは、その名前を `LIZYSTUDIO_ALLOWED_HOSTS` に足す。その場合、外の名前を確かめるのは proxy の役目になる（server には中の名前しか見えない）。README に書く |
+| TLS を外す proxy の後ろで、`LIZYSTUDIO_CORS_ALLOWED_ORIGINS` を書いていない | scheme が server に伝わらなければ、書き込みが 403。README のとおりに足す |
+| 画面と API を別の名前で公開している | API の名前を `LIZYSTUDIO_ALLOWED_HOSTS` に足す |
+| machine の名前で開く（`http://mybox:8501`） | 403。`LIZYSTUDIO_ALLOWED_HOSTS=mybox` が要る。message が示す |
+| service の名前で `/api/health`、`/api/health/ready`、`/api/metrics` を読む監視 | 403。その名前を `LIZYSTUDIO_ALLOWED_HOSTS` に足す |
+| origin の変数に `*` を書いている | 起動しない。message が示す |
+| 隠し folder のデータを path で読む、隠し folder に export する。見える symlink の実体が隠し folder にある場合（git-annex など）も同じ | 400。`LIZYSTUDIO_FILES_ROOT` をその folder にする |
+| curl、script | `Host` が `localhost` か address ならなし |
+
+`--host` と `--port` は、今と同じく待ち受ける address だけを決める。
+
+API の型は変わらない（error code が 2 つ増える）。保存の形、`BackendAdapter`、依存は変わらない。版は、次の minor（v0.14.0）。
+
+#### Test の扱い
+
+- `TestClient` の既定の `Host` は `testserver`。`tests/conftest.py` の読み込みのときに `LIZYSTUDIO_ALLOWED_HOSTS=testserver` を置く。app を自分で作る test（health、CORS、security header、WebSocket）と、scope を直接作る test にも効く。
+- WebSocket の `Origin` の test は、確認と一緒に入り口へ移す。確かめる内容は減らさない: `test_reg_0162_ws_backpressure_disconnect.py` の 2 件（断る origin、`Origin` なし）は app を通して確かめ、断ったときに accept も購読もしないことを見る。`test_c_mopup.py` の 5 件と `conftest.py` の cache を消す fixture は、一覧を読む関数が残るので変えない。handler の切断、ping、終端の再送の test は変えない。
+- `ExportDialog.test.tsx` の、通信の失敗で `Export failed` を出す test は変えない。
+
+#### Alternatives considered
+
+- **Starlette の `TrustedHostMiddleware`。** `Host` を最初の `:` で切るので `[::1]:8501` を読めない。IP address の一般の許可と、今の error の形もない。
+- **`Origin` だけを確かめる。** DNS rebinding のあとは `Host` と `Origin` が同じ名前になり、同じ origin に見える。`GET` には `Origin` が付かない。
+- **CSRF token、`Sec-Fetch-Site`。** token は画面と API の利用者のすべてに変更が要る。`Sec-Fetch-Site` は、`http://` の localhost 以外では付かない browser がある。
+- **環境変数を増やさない**（origin の一覧から名前を取るだけ）。監視や proxy のように、origin を持たない名前を書く場所がない。
+- **path の範囲を起動した folder にする**（Issue の案）。owner が採らなかった。別の folder のデータを path で読む人が、更新のあとに設定を要る。
+
+#### 受け入れ条件
+
+断る条件はどれも、同じ要求の header か path だけを正しくしたものが通ることと組で確かめる。
+
+1. 本物の server に HTTP で送る。見えるデータを読み込んだ Workspace に対して: `Host: evil.example` の `POST /data/path`（見える CSV）と `GET /data/preview` は、403 `HOST_NOT_ALLOWED`。正しい `Host` と `Origin: http://evil.example` の `POST /reset` は 403 `ORIGIN_NOT_ALLOWED` で、データも config も残る。
+2. browser で、別の origin のページの form から `POST /api/workspace/reset` を送る。server に届いて `ORIGIN_NOT_ALLOWED` で断られ、Workspace が残る。同じ origin のページの form なら reset される。
+3. `Host` の表（`GET /api/workspace/status` と WebSocket）: `localhost`、`LOCALHOST:8501`、`localhost.`、`127.0.0.1:9000`、`192.168.1.5`、`[::1]:8501`、2 つの origin の変数の host、`LIZYSTUDIO_ALLOWED_HOSTS` の名前は通る。`evil.example`、`localhost.evil.example`、`127.0.0.1.evil.example`、`evil.example:localhost`、`localhost:x`、`localhost:65536`、`localhost, evil.example`、`user@localhost`、`[::1`、空、なし、2 つは `HOST_NOT_ALLOWED`。HTTP の parser が先に断る形は、ASGI の scope を直接渡して確かめる。2 つの場合は、正しい値を先に置く。`Origin` の 2 つも同じ。WebSocket では、もう一方の header を正しくしておき、close が 1008、log の code が合い、accept と購読が 0 回であることを見る。
+4. `Origin` の表。`POST /reset`、`PUT` と `PATCH /config`（正しい本文と、保存済みの config）、`DELETE /api/jobs/{id}`（消せる job）、WebSocket で行い、断るときは code と、状態が変わらないことを見る。なし、同じ origin、`localhost.` から `localhost.`、既定の port の省略、その一覧の origin は通る。他の origin、同じ host の別の port、別の scheme、`localhost.` から `localhost`、`null`、空、2 つ、path の付いた値、`http://localhost:65536` は断る。一覧は混ざらない: WebSocket だけに許した origin は `POST /reset` をできず、HTTP だけに許した origin は WebSocket につなげない。`GET` は通る。
+5. 許した origin の preflight は今と同じ status と CORS header、許していない origin は今と同じ 400。許した origin でも、`Host` が許されない preflight は 403 `HOST_NOT_ALLOWED`。
+6. port 9000 で開いた画面で WebSocket がつながり、動かした job の `progress` の frame が届く（ping では足りない）。
+7. 断った答えの形を、2 つの code で確かめる。`/api/workspace` と `/api/workspace/…` は Problem Details の全項目（`type: about:blank`、`title: Forbidden`、`status: 403`、`detail` は足す変数の名前を含む案内、`code`、`details` は object、`validation_errors: null`）と media type、`/api/workspaces` と `/api/jobs` は `{"error": {code, message, details}}`。どちらも security header が付く。読めない `Host` でも 500 にならない。log に断った header の値が出ない。断った要求は metrics の数にも時間にも入らず、通った要求は入る。WebSocket は accept も購読もしない。
+8. 起動を止める値（設計 1。`LIZYSTUDIO_ALLOWED_HOSTS` は `*`、`http://a`、`a:80`、`user@localhost`、`a b`）で、それぞれ起動せず、変数の名前とその値を示す。空の項目と、空の変数は今と同じ。
+9. 隠し folder の中、隠しファイル、隠し folder を指す symlink、範囲の外を指す symlink を、入り口ごとに合う fixture で確かめる。
+   - `/api/files`: 中身のある隠し folder を頼むと空。見える親の一覧に、隠しのものと、断る先を指す symlink が出ず、見えるものは出る。断る項目には `is_file`、`is_dir`、`stat` が 1 度も呼ばれない。
+   - `/data/path` と推論: 読める CSV。断ると、データも推論の記録もできない。
+   - model の export（folder）と report の export（folder と HTML のファイル）: 学習の終わった job。断ると、何もできない。
+   - どれも 400 `PATH_NOT_FOUND`（`/api/files` を除く）で、message に設計 2 の案内があり、たどったあとの path がない。見える path と、root 自身が隠し folder の場合は成功する。
+10. 推論と 2 つの export で、確かめたあとに、渡した path の symlink を外に向けても、外を読み書きせず、確かめた先を使う。export 先の folder に前からある、断る先を指す symlink は、400 `PATH_NOT_FOUND` で、指す先も folder の中身も変わらない。report は `report_<job>.html`、model は、export が書く名前のすべてと、書かない名前 1 つで確かめ、外を指す場合と、範囲の中の隠しファイルを指す場合の両方を行う。symlink のない folder への export は成功する。見える `input.parquet` が拡張子のない Parquet を指す推論と、見える `input.csv.gz` が拡張子のない gzip の CSV を指す推論、見える `report.html` が拡張子のない既存のファイルを指す report の export、名前に `.` のある既存の folder（`reports.v2`）への report の export は、今と同じく成功する。
+11. 範囲外への export の、本物の 400 の答えを使い、画面の toast がその message をそのまま出す。画面の test で、Problem Details の答えは `detail` を、message のない API の答えは `Export failed` を出すことも見る。
+12. 今の E2E の設定のまま、環境変数を足さずに全 E2E が通る。`127.0.0.1:5173` で開いた開発用のページからの書き込みも通る。
+
+#### Decision
+
+- Codex critique: 5 round、最後は APPROVE。そのあとに直したのは、軽微な 1 点（「覆えない範囲」に port を書いた）だけ。
+- 2026-12-27 **Accepted**（owner、[#620 comment 8113813804](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8113813804)）。方針は [comment 8112664069](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8112664069)。
