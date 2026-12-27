@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 
 from lizystudio.server import create_app
 
+os.environ["LIZYSTUDIO_ALLOWED_HOSTS"] = "testserver"
+
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
