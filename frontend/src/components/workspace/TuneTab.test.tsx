@@ -1111,21 +1111,47 @@ describe("TuneTab", () => {
       expect(seedingCalls).toHaveLength(0);
     });
 
+    // Only binary has default metrics on the server today.
     it.each([
       {
+        task: "binary",
+        options: [
+          "auc",
+          "accuracy",
+          "auc_pr",
+          "brier",
+          "ece",
+          "f1",
+          "logloss",
+          "precision_at_k",
+        ],
+        defaults: ["auc", "auc_pr", "brier", "logloss"],
+        direction: "maximize",
+      },
+      {
         task: "regression",
-        options: ["mae", "rmse", "mape", "r2"],
-        defaults: ["rmse", "mae", "mape"],
-        direction: "minimize",
+        options: [
+          "rmse",
+          "huber",
+          "mae",
+          "mape",
+          "mase",
+          "r2",
+          "rmsle",
+          "smape",
+          "wape",
+        ],
+        defaults: [],
+        direction: null,
       },
       {
         task: "multiclass",
-        options: ["accuracy", "auc", "auc_pr", "brier", "f1", "logloss"],
-        defaults: ["auc", "auc_pr", "logloss"],
-        direction: "maximize",
+        options: ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"],
+        defaults: [],
+        direction: null,
       },
     ])(
-      "renders $task snapshot metric defaults without seeding them",
+      "shows $task metrics from the server defaults, else the first option, and writes none",
       async ({ task, options, defaults, direction }) => {
         const onChange = vi.fn();
         const config = {
@@ -1138,7 +1164,7 @@ describe("TuneTab", () => {
               tuning_effective: {
                 n_trials: 50,
                 timeout: null,
-                direction,
+                direction: direction ?? "minimize",
                 space: {},
                 evaluation_metrics: defaults,
                 user_set_paths: [],
@@ -1172,12 +1198,20 @@ describe("TuneTab", () => {
             }
           />,
         );
-        const [optimization, ...additional] = defaults;
+        const optimization = defaults[0] ?? options[0];
+        const additional = defaults.slice(1);
         await waitFor(() => {
           expect(
             screen.getByRole("radio", { name: optimization }),
-          ).toBeChecked();
+          ).toBeEnabled();
         });
+        for (const name of options) {
+          const radio = screen.getByRole("radio", { name });
+          expect(radio).toHaveAttribute(
+            "aria-checked",
+            String(name === optimization),
+          );
+        }
         for (const name of options.filter((name) => name !== optimization)) {
           const badge = within(screen.getByRole("button", { name })).getByText(
             name,
