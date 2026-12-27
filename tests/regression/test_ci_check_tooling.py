@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -15,7 +14,6 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-GUARD = ROOT / "frontend/scripts/check-tohavebeencalled.sh"
 CHECKER = ROOT / "scripts/check_mutation_results.py"
 TEST_FILES = [
     "tests/regression/test_inv_state_machine.py",
@@ -25,146 +23,25 @@ TEST_FILES = [
 ]
 
 
-@pytest.fixture
-def guard_tree(tmp_path: Path) -> Path:
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    shutil.copyfile(GUARD, scripts / GUARD.name)
-    return tmp_path
-
-
-def _run_guard(tree: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(tree / "scripts" / GUARD.name)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-@pytest.mark.parametrize("matcher", ["toBeCalled", "toHaveBeenCalled"])
-def test_guard_refuses_bare_calls_with_allowed_forms(
-    guard_tree: Path, matcher: str
-) -> None:
-    source = guard_tree / "src"
-    source.mkdir()
-    test = source / "sample.test.tsx"
-    allowed = (
-        f"expect(a).not.{matcher}();\n"
-        f"expect(a).{matcher}Times(1);\n"
-        f"expect(a).{matcher}With(1);\n"
-    )
-    test.write_text(allowed, encoding="utf-8")
-    assert _run_guard(guard_tree).returncode == 0
-
-    if matcher == "toBeCalled":
-        test.write_text(f"expect(a).{matcher}();\n", encoding="utf-8")
-        result = _run_guard(guard_tree)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert "src/sample.test.tsx:1:" in result.stdout
-
-    test.write_text(
-        allowed + f"expect(a).not.{matcher}(); expect(b).{matcher}();\n",
-        encoding="utf-8",
-    )
-    result = _run_guard(guard_tree)
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "src/sample.test.tsx:4:" in result.stdout
-
-    test.write_text(f"expect(a).{matcher}();\n", encoding="utf-8")
-    result = _run_guard(guard_tree)
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "src/sample.test.tsx:1:" in result.stdout
-
-
-def test_guard_propagates_scan_error(guard_tree: Path) -> None:
-    result = _run_guard(guard_tree)
-    assert result.returncode != 0, result.stdout + result.stderr
-    assert result.returncode == 2
-    assert "OK:" not in result.stdout
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "expect(logger).toHaveBeenCalledWith("
-        '"Replace .toBeCalled() with an exact call count");',
-        "expect(a).not.toHaveBeenCalled(); "
-        "// A bare .toHaveBeenCalled() would assert the opposite.",
-        r"""expect(logger).toHaveBeenCalledWith("\".toHaveBeenCalled() // text");""",
-        r"expect(logger).toBeCalledWith('\'.toBeCalled() // text');",
-        r"expect(logger).toBeCalledWith(`\`.toHaveBeenCalled() /* text */`);",
-        "/* don't invoke .toBeCalled() */ expect(a).toBeCalledTimes(1);",
-        '/* " */ expect(a).not.toBeCalled(); // .toBeCalled()',
-    ],
-    ids=[
-        "with-text",
-        "negated-with-comment",
-        "double-quote",
-        "single-quote",
-        "template",
-        "block-comment",
-        "mixed-comments",
-    ],
-)
-def test_guard_ignores_matcher_text(guard_tree: Path, line: str) -> None:
-    source = guard_tree / "src"
-    source.mkdir()
-    (source / "sample.test.tsx").write_text(line + "\n", encoding="utf-8")
-    result = _run_guard(guard_tree)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("matcher", ["toBeCalled", "toHaveBeenCalled"])
-@pytest.mark.parametrize(
-    "template",
-    [
-        'expect(f("http://x")).{matcher}();',
-        "expect(a).{matcher}(); // don't care",
-        'expect(a).{matcher}(); /* " */',
-        'expect(a).{matcher}With("text"); expect(b).{matcher}();',
-        "expect(a).{matcher}Times(1); expect(b).{matcher}();",
-        'expect(a).{matcher}With("// .{matcher}()"); '
-        'expect(b).{matcher}(); expect(c).{matcher}With("text");',
-        "/* .{matcher}() */ expect(b).{matcher}(); /* another comment */",
-    ],
-    ids=[
-        "url",
-        "apostrophe",
-        "comment-quote",
-        "with",
-        "times",
-        "between-strings",
-        "between-comments",
-    ],
-)
-def test_guard_reports_original_bare_call_line(
-    guard_tree: Path, matcher: str, template: str
-) -> None:
-    source = guard_tree / "src"
-    source.mkdir()
-    line = template.format(matcher=matcher)
-    (source / "sample.test.tsx").write_text(line + "\n", encoding="utf-8")
-    result = _run_guard(guard_tree)
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert f"src/sample.test.tsx:1:{line}" in result.stdout
-
-
 def _job(workflow: str, name: str) -> dict:
     path = ROOT / ".github" / "workflows" / workflow
     return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][name]
 
 
-def test_guard_job_runs_unconditionally() -> None:
-    job = _job("ci.yml", "tohavebeencalled-guard")
-    assert "needs" not in job
-    assert "if" not in job
+def test_bare_called_plugin_reaches_ci() -> None:
+    job = _job("ci.yml", "frontend")
+    assert not job.get("continue-on-error", False)
     assert any(
-        step.get("run") == "bash scripts/check-tohavebeencalled.sh"
-        and step.get("working-directory") == "frontend"
-        and "if" not in step
+        step.get("run") == "pnpm check" and not step.get("continue-on-error", False)
         for step in job["steps"]
     )
+    frontend = ROOT / "frontend"
+    package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
+    assert package["scripts"]["check"] == "biome check src/"
+    config = json.loads((frontend / "biome.json").read_text(encoding="utf-8"))
+    plugin = "./biome-plugins/no-bare-called.grit"
+    assert plugin in config.get("plugins", [])
+    assert (frontend / plugin).is_file()
 
 
 def test_mutmut_selects_test_files_and_copies_package() -> None:
