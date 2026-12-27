@@ -16,37 +16,38 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
 from lizystudio.backends.lizyml.adapter import LizyMLAdapter
 from lizystudio.backends.types import DataRef
-from lizystudio.services.job_results import ModelCache, get_available_plots
+from lizystudio.services.job_results import (
+    ModelCache,
+    get_available_plots,
+    get_split_summary,
+)
 from lizystudio.services.jobs import Job
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[1] / "fixtures" / "lizyml"
 
-# Measured via Fit -> export -> ModelCache.load on lizyml 0.27.0.
-BINARY_PLOTS = ["learning-curve", "roc-curve", "importance", "oof-distribution"]
-EXPECTED_PLOTS = {
-    "binary_no_cal": [*BINARY_PLOTS, "shap-summary"],
-    "binary_isotonic": [
-        *BINARY_PLOTS,
-        "probability-histogram",
-        "calibration",
-        "shap-summary",
-    ],
-    "regression": [
-        "learning-curve",
-        "residuals",
-        "importance",
-        "oof-distribution",
-        "shap-summary",
-    ],
-    "multiclass": ["learning-curve", "importance", "oof-distribution", "shap-summary"],
-    "binary_wide": [*BINARY_PLOTS, "shap-summary"],
-}
+SCENARIOS = (
+    "binary_no_cal",
+    "binary_isotonic",
+    "regression",
+    "multiclass",
+    "binary_wide",
+)
+
+
+def _metric_names(value: Any) -> Any:
+    """Keep every metric map's keys and per-fold list shape."""
+    if isinstance(value, dict):
+        return {key: _metric_names(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_metric_names(item) for item in value]
+    return None
 
 
 def _job_for(scenario: str, model_dir: Path, config: dict) -> Job:
@@ -77,7 +78,7 @@ def _job_for(scenario: str, model_dir: Path, config: dict) -> Job:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("scenario", EXPECTED_PLOTS)
+@pytest.mark.parametrize("scenario", SCENARIOS)
 def test_fit_save_load_get_available_plots(scenario: str, tmp_path: Path) -> None:
     """End-to-end fit -> save -> load -> available_plots round-trip.
 
@@ -88,12 +89,14 @@ def test_fit_save_load_get_available_plots(scenario: str, tmp_path: Path) -> Non
       via ``ModelCache.load -> backend.load_model``
     - ``get_available_plots`` returns the expected list against the
       reloaded model (this is the exact call that 500'd in Issue #345)
-    - metric names and fold count match the captured fit result
+    - fresh and reloaded metric names and fold count match the captured fit result
     """
     fixture_dir = FIXTURE_ROOT / scenario
     df = pd.read_csv(fixture_dir / "data.csv")
     config: dict = json.loads((fixture_dir / "config.json").read_text())
     captured = json.loads((fixture_dir / "fit_result.json").read_text())
+    captured_plots = json.loads((fixture_dir / "plots.json").read_text())
+    captured_names = _metric_names(captured["metrics"])
     if scenario == "binary_wide":
         features = set(df.columns) - {config["data"]["target"]}
         # FeatureWeightsEditor.tsx disables feature weights above 1,000 columns.
@@ -104,15 +107,7 @@ def test_fit_save_load_get_available_plots(scenario: str, tmp_path: Path) -> Non
     fit_result = backend.fit(model)
     assert fit_result is not None, f"fit returned None for {scenario}"
     assert fit_result.fold_count == captured["fold_count"]
-    assert fit_result.metrics.keys() == captured["metrics"].keys()
-    for name, expected in captured["metrics"].items():
-        actual = fit_result.metrics[name]
-        assert actual["oof"].keys() == expected["oof"].keys()
-        if name == "raw":
-            assert actual["if_mean"].keys() == expected["if_mean"].keys()
-        assert [fold.keys() for fold in actual["oof_per_fold"]] == [
-            fold.keys() for fold in expected["oof_per_fold"]
-        ]
+    assert _metric_names(fit_result.metrics) == captured_names
 
     model_dir = tmp_path / "model"
     exported_path = backend.export_model(model, str(model_dir))
@@ -126,6 +121,8 @@ def test_fit_save_load_get_available_plots(scenario: str, tmp_path: Path) -> Non
 
     job = _job_for(scenario, Path(exported_path), config)
     cache = ModelCache()
-    plots = get_available_plots(job, backend, cache)
+    reloaded = cache.load(job, backend)
+    assert _metric_names(reloaded.fit_result.metrics) == captured_names
+    assert len(get_split_summary(job, backend, cache)) == captured["fold_count"]
 
-    assert plots == EXPECTED_PLOTS[scenario]
+    assert get_available_plots(job, backend, cache) == captured_plots

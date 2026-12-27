@@ -1,6 +1,6 @@
 # LizyML production-artifact fixtures
 
-Real `config.json` / `fit_result.json` / `metadata.json` / `tune_result.json`
+Real `config.json` / `fit_result.json` / `metadata.json` / `plots.json` / `tune_result.json`
 artifacts captured from jobs the LizyStudio GUI ran. Backend integration tests
 use `config.json` + `data.csv` as their input (for example
 `tests/integration/test_fit_load_round_trip.py`), and the frontend mirror at
@@ -41,6 +41,7 @@ Each directory contains:
 - `config.json` — the job's config from `meta.json`, paths scrubbed
 - `fit_result.json` — the job's `fit_result.json`
 - `metadata.json` — the job's `model/metadata.json`, paths scrubbed
+- `plots.json` — the ordered list from `GET /api/jobs/{id}/plots`
 - `tune_result.json` — only in `tune/`, paths scrubbed
 
 ## Capture metadata
@@ -49,9 +50,9 @@ Each directory contains:
 - **lizyml version**: 0.27.0
 - **Python version**: 3.12.3
 - **Platform**: linux (aarch64)
-- **Jobs**: binary_no_cal `job_083997df`, binary_isotonic `job_b3882f32`,
-  regression `job_ffd5776d`, multiclass `job_14ebd7f7`,
-  binary_wide `job_d895612c`, tune `job_5ca69b75` (#619)
+- **Jobs**: binary_no_cal `job_153e5f5e`, binary_isotonic `job_5429c483`,
+  regression `job_a6afb5af`, multiclass `job_d1db2f74`,
+  binary_wide `job_4a27afab`, tune `job_c9e7758c` (#619)
 
 ## Re-capture procedure
 
@@ -79,7 +80,9 @@ it.
    Each scenario resets the workspace, loads its `data.csv` by path (copied
    under `/tmp`, the server's files root), picks the target, sets the <!-- tmp-literal: capture driver -->
    excluded columns, applies the scenario's setting, runs, and waits for
-   `completed`. The manifest maps each scenario to its job id.
+   `completed`. The driver requests the job's available plots and records
+   its job id and ordered plot list in the manifest
+   (`{scenario: {"job_id": ..., "plots": [...]}}`).
 3. From the repository root:
 
    ```sh
@@ -87,7 +90,8 @@ it.
    ```
 
    It writes the files above and the frontend mirrors, scrubs local paths,
-   and refuses a job that did not complete or a path left after scrubbing.
+   and refuses a job that did not complete, a missing or invalid plot list,
+   or a path left after scrubbing.
 4. Format the mirrors: `cd frontend && pnpm exec biome format --write src/__fixtures__/lizyml`.
 5. Update **Capture metadata** above, then run
    `uv run pytest tests/test_lizyml_fixture_freshness.py` and the suites that

@@ -12,8 +12,8 @@ import { pollJobUntilTerminal, seedUiWorkspace } from "../e2e/helpers/workspace-
  * marker, the direction omission), so the jobs are made the way a user
  * makes them: load the CSV by path, pick the target, set the scenario's
  * excluded columns, and click Fit or Tune with everything else at the UI
- * default. Each completed job id is written to ``CAPTURE_MANIFEST`` for
- * ``scripts/export_lizyml_fixtures.py``.
+ * default. Each completed job id and its available plots are written to
+ * ``CAPTURE_MANIFEST`` for ``scripts/export_lizyml_fixtures.py``.
  */
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -77,12 +77,15 @@ function manifestPath(): string {
   return path;
 }
 
-function recordJob(scenario: string, jobId: string): void {
+function recordJob(scenario: string, jobId: string, plots: string[]): void {
   const path = manifestPath();
-  const manifest: Record<string, string> = existsSync(path)
+  const manifest: Record<string, { job_id: string; plots: string[] }> = existsSync(path)
     ? JSON.parse(readFileSync(path, "utf-8"))
     : {};
-  writeFileSync(path, `${JSON.stringify({ ...manifest, [scenario]: jobId }, null, 2)}\n`);
+  writeFileSync(
+    path,
+    `${JSON.stringify({ ...manifest, [scenario]: { job_id: jobId, plots } }, null, 2)}\n`,
+  );
 }
 
 async function savedExclude(page: Page): Promise<string[]> {
@@ -185,6 +188,12 @@ for (const scenario of SCENARIOS) {
     } else {
       jobId = await runAndWait(page, "fit");
     }
-    recordJob(scenario.name, jobId);
+    const response = await page.request.get(`${API}/jobs/${jobId}/plots`);
+    expect(response.status()).toBe(200);
+    const plots = (await response.json()) as string[];
+    expect(Array.isArray(plots)).toBe(true);
+    expect(plots.length).toBeGreaterThan(0);
+    expect(plots.every((plot) => typeof plot === "string")).toBe(true);
+    recordJob(scenario.name, jobId, plots);
   });
 }

@@ -1,12 +1,13 @@
 """Turn captured jobs into the lizyml production fixtures (P-0116 child 8).
 
 Reads the manifest ``frontend/tests/fixture-capture/capture.spec.ts`` wrote
-(``{scenario: job_id}``) and the jobs directory the capture server used, then
-writes, per scenario, ``tests/fixtures/lizyml/<scenario>/``:
+(``{scenario: {"job_id": ..., "plots": [...]}}``) and the jobs directory the
+capture server used, then writes, per scenario, ``tests/fixtures/lizyml/<scenario>/``:
 
 * ``config.json``   — the job's config (``meta.json``), local paths scrubbed;
 * ``fit_result.json``;
 * ``metadata.json`` — ``model/metadata.json``, local paths scrubbed;
+* ``plots.json``    — the ordered list returned by the captured job's plots endpoint;
 * ``tune_result.json`` — Tune scenarios only, scrubbed;
 
 and mirrors ``fit_result.json`` / ``tune_result.json`` into
@@ -17,8 +18,8 @@ Usage::
 
     uv run python scripts/export_lizyml_fixtures.py <jobs_dir> <manifest.json>
 
-Fails on a missing scenario, a job that did not complete, a non-standard
-JSON constant, or a local path left after scrubbing.
+Fails on a missing scenario, a missing or invalid plot list, a job that did
+not complete, a non-standard JSON constant, or a local path left after scrubbing.
 """
 
 from __future__ import annotations
@@ -87,12 +88,20 @@ def _write(path: Path, data: Any) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def export(jobs_dir: Path, manifest: dict[str, str]) -> None:
+def export(jobs_dir: Path, manifest: dict[str, dict[str, Any]]) -> None:
     missing = [s for s in SCENARIOS if s not in manifest]
     if missing:
         raise KeyError(f"manifest lacks scenarios {missing}")
     for scenario in SCENARIOS:
-        job = jobs_dir / manifest[scenario]
+        entry = manifest[scenario]
+        plots = entry.get("plots")
+        if (
+            not isinstance(plots, list)
+            or not plots
+            or not all(isinstance(plot, str) for plot in plots)
+        ):
+            raise ValueError(f"{scenario}: manifest requires a non-empty plot list")
+        job = jobs_dir / entry["job_id"]
         meta = _read(job / "meta.json")
         if meta["status"] != "completed":
             raise ValueError(f"{job}: status {meta['status']}")
@@ -101,6 +110,7 @@ def export(jobs_dir: Path, manifest: dict[str, str]) -> None:
         fit_result = _read(job / "fit_result.json")
         _write(out / "fit_result.json", fit_result)
         _write(out / "metadata.json", scrub(_read(job / "model" / "metadata.json")))
+        _write(out / "plots.json", plots)
         _write(MIRRORS / f"fit_result_{scenario}.json", fit_result)
         if scenario in TUNE_SCENARIOS:
             tune_result = scrub(_read(job / "tune_result.json"))

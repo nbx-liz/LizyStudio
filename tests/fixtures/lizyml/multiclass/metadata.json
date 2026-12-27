@@ -2,8 +2,8 @@
   "format_version": 5,
   "lizyml_version": "0.27.0",
   "python_version": "3.12.3 (main, Dec 15 2026, 18:28:39)",
-  "timestamp": "2026-12-27T03:36:00.820302+00:00",
-  "run_id": "59f2de2f-3ed0-4a6c-9f91-f7cf299487b6",
+  "timestamp": "2026-12-27T04:25:31.293543+00:00",
+  "run_id": "7179bca7-00fd-46b8-879f-7fa9ddf2f13b",
   "config": {
     "config_version": 1,
     "task": "multiclass",
@@ -184,7 +184,7 @@
   "checksums": {
     "algorithm": "sha256",
     "files": {
-      "fit_result.pkl": "1544cdee8c494a211c9dac563edf7117dc01afd8204dd13efb5fcbb69f9a6cee",
+      "fit_result.pkl": "c130df1b79b3e1c79c5c08b016f7604f2895820a79912f74adcd1495b0229a75",
       "refit_model.pkl": "86fa1b66e565341b1ab68c109908cdb3611f1520a5edeb3d473ebefbf169abd4",
       "analysis_context.pkl": "b0b221fb03172974ab20fbc06adc0a77919558f76ebd5c69d3b889ec774ffd41"
     }

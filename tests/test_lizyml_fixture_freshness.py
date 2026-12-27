@@ -45,13 +45,10 @@ SCENARIOS = (
     "binary_wide",
     "tune",
 )
+FIT_FILES = ("config.json", "fit_result.json", "metadata.json", "plots.json")
 FILES = {
-    "binary_no_cal": ("config.json", "fit_result.json", "metadata.json"),
-    "binary_isotonic": ("config.json", "fit_result.json", "metadata.json"),
-    "regression": ("config.json", "fit_result.json", "metadata.json"),
-    "multiclass": ("config.json", "fit_result.json", "metadata.json"),
-    "binary_wide": ("config.json", "fit_result.json", "metadata.json"),
-    "tune": ("config.json", "fit_result.json", "metadata.json", "tune_result.json"),
+    **dict.fromkeys(SCENARIOS, FIT_FILES),
+    "tune": (*FIT_FILES, "tune_result.json"),
 }
 MIRROR_OF = {
     **{
