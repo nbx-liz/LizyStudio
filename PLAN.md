@@ -1750,7 +1750,7 @@ HISTORY P-0138（2026-12-27 accepted）。`Host` と `Origin` を入り口の 1 
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-44a | 入り口の middleware、path を確かめる関数、書き出す先の確認、画面の export の message、開発用の proxy、文書 | 🚧 実装中 | — |
+| v3-44a | 入り口の middleware、path を確かめる関数、書き出す先の確認、画面の export の message、開発用の proxy、文書 | 🚧 review 中 | #897 |
 
 **DoD:**
 - [ ] P-0138 の受け入れ条件 1〜12 を満たす

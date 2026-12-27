@@ -704,7 +704,12 @@ def export_job(
                 submitted_path=body.output_path,
             )
         else:
-            path = export_model(job=job, backend=ws.backend, output_path=resolved)
+            path = export_model(
+                job=job,
+                backend=ws.backend,
+                output_path=resolved,
+                submitted_path=body.output_path,
+            )
         return {"exported_path": path, "export_type": body.export_type}
     except BackendRefusalError as exc:
         raise backend_error_from(exc) from exc

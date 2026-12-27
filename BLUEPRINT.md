@@ -3559,7 +3559,7 @@ Phase B では `{jobs_dir}/{job_id}/model.pkl` に cloudpickle で Tune Job の�
 | `Host` | すべて | `localhost`、IP address、2 つの origin の変数にある origin の host、`LIZYSTUDIO_ALLOWED_HOSTS` の名前。port は問わない |
 | `Origin` | `GET` / `HEAD` / `OPTIONS` 以外の HTTP と、WebSocket の接続 | ない、要求の行き先と同じ origin（scheme、host、port）、HTTP は `LIZYSTUDIO_CORS_ALLOWED_ORIGINS`、WebSocket は `LIZYSTUDIO_WS_ALLOWED_ORIGINS` にある origin。2 つの一覧は混ぜない |
 
-- どちらの header も、ちょうど 1 つで、決まった形に読めるものだけを通す。`null`、空、重なった header は断る。
+- `Host` は、ちょうど 1 つ必要である。`Origin` は、なければ通し、あればちょうど 1 つでなければならない。どちらも、決まった形に読めるものだけを通す。`null`、空、重なった header は断る。
 - 断る答えは 403 `HOST_NOT_ALLOWED` / `ORIGIN_NOT_ALLOWED`（形は §6.1.1）。WebSocket は、受け入れる前に 1008 で閉じる。log には code、method、path だけを出す。
 - `LIZYSTUDIO_ALLOWED_HOSTS`: 名前を comma で区切る。scheme と port は書かない。ここと 2 つの origin の変数に、読めない値か `*` があれば、server を起動しない。
 - 認証ではない。同じ machine の別の process や、server に直接つなげる人は、どちらの header も自由に書ける。

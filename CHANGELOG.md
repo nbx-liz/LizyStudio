@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - An export to a folder outside the allowed root answers `400 PATH_NOT_FOUND` instead of a 500, and the page shows the reason of a failed export (P-0138). The files that an export writes are checked as well, so a link in the target folder cannot lead the export elsewhere.
-- Inference by path opens the file that was checked, also when a link changes in between (P-0138).
+- Inference by path opens the file that was checked, also when the submitted path is a link that changes in between (P-0138).
 
 ## [0.13.0] - 2026-12-26
 

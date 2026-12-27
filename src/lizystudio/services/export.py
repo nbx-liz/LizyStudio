@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,11 +24,23 @@ _PLOTLY_VERSION = "plotly-2.27.0.min.js"
 _PLOTLY_SRI = "sha384-Hl48Kq2HifOWdXEjMsKo6qxqvRLTYqIGbvlENBmkHAxZKIGCXv43H6W1jA671RzC"
 
 
+def _exported_path(written: str, submitted: str, absolute: str) -> str:
+    """Keep the response JSON-encodable when a filesystem name is not UTF-8."""
+    for candidate in (written, absolute):
+        try:
+            candidate.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        return candidate
+    return submitted
+
+
 def export_model(
     *,
     job: Job,
     backend: BackendAdapter,
     output_path: str,
+    submitted_path: str | None = None,
 ) -> str:
     """Export a trained model to the given path.
 
@@ -44,8 +57,10 @@ def export_model(
         for entry in out.iterdir():
             if entry.is_symlink():
                 resolve_user_path(entry)
+    submitted = output_path if submitted_path is None else submitted_path
+    absolute = str(Path(submitted).absolute())
     resolved = backend.export_model(model, str(out))
-    return resolved
+    return _exported_path(resolved, submitted, absolute)
 
 
 def export_report(
@@ -79,17 +94,20 @@ def export_report(
 
     # Build HTML
     out = resolve_user_path(Path(output_path))
-    name = Path(submitted_path) if submitted_path is not None else Path(output_path)
-    if out.is_dir() or not name.suffix:
-        out = out / f"report_{job.job_id}.html"
+    submitted = output_path if submitted_path is None else submitted_path
+    if out.is_dir() or not Path(submitted).suffix:
+        filename = f"report_{job.job_id}.html"
+        out = out / filename
+        submitted = os.path.join(submitted, filename)
 
     html = _build_report_html(
         job=job, info=info, metrics=metrics, plot_jsons=plot_jsons
     )
     out = resolve_user_path(out)
+    response_path = _exported_path(str(out), submitted, str(Path(submitted).absolute()))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
-    return str(out)
+    return response_path
 
 
 def export_code_as_zip(

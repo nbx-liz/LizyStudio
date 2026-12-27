@@ -164,9 +164,10 @@ class RequestGuard:
             await self.app(scope, receive, send)
             return
         is_ws = scope["type"] == "websocket"
-        logger.warning(
-            "%s %s %s", error.code, "WS" if is_ws else scope["method"], scope["path"]
+        path = "".join(
+            char if char.isprintable() else repr(char)[1:-1] for char in scope["path"]
         )
+        logger.warning("%s %s %s", error.code, "WS" if is_ws else scope["method"], path)
         if is_ws:
             await send({"type": "websocket.close", "code": 1008})
             return
