@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import {
@@ -8,7 +9,109 @@ import {
   waitForJobDone,
 } from "./helpers/api";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { OwnServer } from "./helpers/own-server";
 import { E2E_TMP_ROOT, e2eTmpPath } from "./helpers/temp-root";
+
+test("the served page receives job progress on port 9000", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(240_000);
+  const jobsDir = fs.mkdtempSync(path.join(E2E_TMP_ROOT, "guard_jobs_"));
+  const server = new OwnServer(9000, jobsDir);
+  let jobId: string | undefined;
+  const frames: Array<{ url: string; type: string; job_id?: string }> = [];
+  page.on("websocket", (socket) => {
+    if (!socket.url().startsWith("ws://localhost:9000/ws/jobs/")) return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(payload.toString());
+      frames.push({ url: socket.url(), type: frame.type, job_id: frame.job_id });
+    });
+  });
+  try {
+    await server.start(request);
+    const csv = createTestCsv(20_000, path.join(jobsDir, "data.csv"));
+    const loaded = await request.post(`${server.api}/workspace/data/path`, {
+      data: { path: csv },
+    });
+    expect(loaded.status()).toBe(200);
+    expect((await loaded.json()).data_ref.shape).toEqual([20_000, 4]);
+    const defaults = await request.get(
+      `${server.api}/workspace/config/defaults?task=binary&target=target`,
+    );
+    expect(defaults.status()).toBe(200);
+    const config = await defaults.json();
+    config.model.params.n_estimators = 6000;
+    config.training.early_stopping.enabled = false;
+    const saved = await request.put(`${server.api}/workspace/config`, {
+      data: config,
+    });
+    expect(saved.status()).toBe(200);
+    await dismissOnboarding(page);
+    await page.goto(`${server.url}/`);
+    const fit = await request.post(`${server.api}/workspace/fit`, {
+      data: { config },
+    });
+    expect(fit.status(), await fit.text()).toBe(200);
+    jobId = (await fit.json()).job_id as string;
+    // Select the running job on the real Jobs page, including mobile layouts.
+    await page.goto(`${server.url}/jobs`);
+    await expect
+      .poll(
+        () =>
+          frames.some(
+            (frame) =>
+              frame.url === `ws://localhost:9000/ws/jobs/${jobId}/progress` &&
+              frame.type === "progress" &&
+              (frame.job_id === undefined || frame.job_id === jobId),
+          ),
+        { timeout: 90_000 },
+      )
+      .toBe(true);
+  } finally {
+    try {
+      if (jobId !== undefined) {
+        await request.post(`${server.api}/jobs/${jobId}/cancel`);
+        await expect
+          .poll(
+            async () => {
+              const job = await request.get(`${server.api}/jobs/${jobId}`);
+              expect(job.status()).toBe(200);
+              return (await job.json()).status;
+            },
+            { timeout: 90_000 },
+          )
+          .toMatch(/^(completed|failed|cancelled)$/);
+      }
+    } finally {
+      await server.stop();
+      fs.rmSync(jobsDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a Vite page at 127.0.0.1 can reset its workspace", async ({
+  page,
+  request,
+}) => {
+  expect((await request.post(`${API}/workspace/reset`)).ok()).toBe(true);
+  const csv = createTestCsv(10, e2eTmpPath("request-guard-vite.csv"));
+  const loaded = await request.post(`${API}/workspace/data/path`, {
+    data: { path: csv },
+  });
+  expect(loaded.status()).toBe(200);
+  expect((await loaded.json()).data_ref.shape).toEqual([10, 4]);
+  await dismissOnboarding(page);
+  await page.goto("http://127.0.0.1:5173/");
+  const response = await page.evaluate(async () => {
+    const reply = await fetch("/api/workspace/reset", { method: "POST" });
+    return { status: reply.status, body: await reply.json() };
+  });
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ status: "ok" });
+  const status = await request.get(`${API}/workspace/status`);
+  expect((await status.json()).has_data).toBe(false);
+});
 
 test("cross-origin workspace form is refused", async ({ page, request }) => {
   expect((await request.post(`${API}/workspace/reset`)).ok()).toBe(true);

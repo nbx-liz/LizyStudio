@@ -4,19 +4,14 @@
  *
  * The page's own requests are counted, so "sends nothing" is a count of 0.
  */
-import {
-  type APIRequestContext,
-  expect,
-  type Page,
-  test,
-} from "@playwright/test";
-import { type ChildProcess, spawn } from "node:child_process";
+import { expect, type Page, test } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { API, cancelJob, createTestCsv } from "./helpers/api";
 import { isMobileProject, openWorkspaceSectionIfMobile } from "./helpers/mobile";
 import { dismissOnboarding } from "./helpers/onboarding";
+import { OwnServer } from "./helpers/own-server";
 import { E2E_TMP_ROOT, e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
 
@@ -108,52 +103,6 @@ test.describe("A reopened Workspace under a job (P-0129)", () => {
   });
 });
 
-/** A server of this spec alone, so that it can be restarted. */
-class OwnServer {
-  static readonly port = 8611;
-  static readonly api = `http://localhost:${OwnServer.port}/api`;
-  private process: ChildProcess | null = null;
-
-  constructor(private readonly jobsDir: string) {}
-
-  async start(request: APIRequestContext): Promise<void> {
-    this.process = spawn(
-      "uv",
-      ["run", "lizystudio", "--port", String(OwnServer.port)],
-      {
-        cwd: path.resolve(".."),
-        // Its own process group, so `stop` ends `uv` and the server.
-        detached: true,
-        stdio: "ignore",
-        env: {
-          ...process.env,
-          LIZYSTUDIO_FILES_ROOT: E2E_TMP_ROOT,
-          LIZYSTUDIO_JOBS_DIR: this.jobsDir,
-        },
-      },
-    );
-    await expect
-      .poll(
-        () =>
-          request
-            .get(`${OwnServer.api}/workspace/status`)
-            .then((res) => res.status())
-            .catch(() => 0),
-        { timeout: 60_000 },
-      )
-      .toBe(200);
-  }
-
-  async stop(): Promise<void> {
-    const child = this.process;
-    this.process = null;
-    if (!child?.pid || child.exitCode !== null) return;
-    const ended = new Promise((resolve) => child.once("exit", resolve));
-    process.kill(-child.pid, "SIGTERM");
-    await ended;
-  }
-}
-
 test.describe("A paused Tune after a server restart (P-0129)", () => {
   test("UI: load the data again, resume the Tune, and it completes", async ({
     page,
@@ -164,10 +113,10 @@ test.describe("A paused Tune after a server restart (P-0129)", () => {
       isMobileProject(testInfo),
       "The Data and Model panels are not on one screen",
     );
-    const api = OwnServer.api;
     const jobsDir = fs.mkdtempSync(path.join(E2E_TMP_ROOT, "e2e_lock_jobs_"));
     const csv = createTestCsv(100, e2eTmpPath(`e2e_lock_tune_${RUN_TAG}.csv`));
-    const server = new OwnServer(jobsDir);
+    const server = new OwnServer(8611, jobsDir);
+    const api = server.api;
     const status = async (jobId: string) =>
       (await (await request.get(`${api}/jobs/${jobId}`)).json()).status;
     try {
@@ -203,7 +152,7 @@ test.describe("A paused Tune after a server restart (P-0129)", () => {
       await page.route(isApi, (route) => {
         const url = new URL(route.request().url());
         return route.continue({
-          url: `http://localhost:${OwnServer.port}${url.pathname}${url.search}`,
+          url: `${server.url}${url.pathname}${url.search}`,
         });
       });
       await dismissOnboarding(page);

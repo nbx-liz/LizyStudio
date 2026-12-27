@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from lizystudio.server import create_app
-
+# Importing the server constructs its module-level app with the test Host.
 os.environ["LIZYSTUDIO_ALLOWED_HOSTS"] = "testserver"
+
+from lizystudio.server import create_app  # noqa: E402
 
 
 @pytest.hookimpl(trylast=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,9 @@ def test_hidden_root_and_visible_target(
     monkeypatch.setattr(security, "ALLOWED_FILES_ROOT", selected_root)
     response = client.post("/api/workspace/data/path", json={"path": str(alias)})
     assert response.json()["data_ref"]["path"] == str(data)
+    listing = client.get("/api/files", params={"path": str(selected_root)})
+    assert listing.status_code == 200
+    assert [entry["name"] for entry in listing.json()["entries"]] == ["data.csv"]
 
 
 def test_resolution_failures(root: Path) -> None:
@@ -204,8 +208,8 @@ def test_inference_submitted_format(
     alias = root / "changing.csv"
     data = root / "stable.csv"
     frame.to_csv(data, index=False)
-    other = root / "other.csv"
-    other.write_text("unexpected\n0\n")
+    other = root.parent / "other.csv"
+    frame.iloc[:-1].to_csv(other, index=False)
     alias.symlink_to(data)
     original_resolve = security.resolve_user_path
 
@@ -221,7 +225,8 @@ def test_inference_submitted_format(
         result = infer(alias)
     assert result.status_code == 200, result.text
     records = client.get("/api/inference/history", params={"job_id": job_id}).json()
-    assert any(item["data_ref"]["path"] == str(alias) for item in records)
+    record = next(item for item in records if item["data_ref"]["path"] == str(alias))
+    assert record["data_ref"]["shape"] == list(frame.shape)
 
 
 def test_export_destination_checks(
@@ -286,13 +291,13 @@ def test_export_destination_checks(
     original_resolve = security.resolve_user_path
     model_target = root / "model_target"
     model_target.mkdir()
-    alternate_folder = root / "alternate_folder"
+    alternate_folder = root.parent / "alternate_folder"
     alternate_folder.mkdir()
     model_alias = root / "model_alias"
     model_alias.symlink_to(model_target)
     report_target = root / "report_target"
     report_target.touch()
-    alternate_report = root / "alternate_report"
+    alternate_report = root.parent / "alternate_report"
     alternate_report.write_text("original")
     report_alias = root / "changing.html"
     report_alias.symlink_to(report_target)
@@ -425,3 +430,90 @@ def test_refused_path_table(
         assert (visible / f"report_{job_id}.html").is_file()
     else:
         assert visible.read_text().startswith("<!DOCTYPE html>")
+
+
+def test_inference_hidden_root(
+    client: TestClient,
+    root: Path,
+    fitted_job: tuple[str, pd.DataFrame],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id, frame = fitted_job
+    selected = root / ".selected"
+    selected.mkdir()
+    data = selected / "data.csv"
+    frame.to_csv(data, index=False)
+    monkeypatch.setattr(security, "ALLOWED_FILES_ROOT", selected)
+    response = client.post(
+        "/api/inference/run",
+        json={"job_id": job_id, "data": {"source_type": "path", "path": str(data)}},
+    )
+    assert response.status_code == 200, response.text
+    records = client.get("/api/inference/history", params={"job_id": job_id}).json()
+    assert len(records) == 1
+    assert records[0]["data_ref"]["path"] == str(data)
+    assert records[0]["data_ref"]["shape"] == list(frame.shape)
+
+
+@pytest.mark.parametrize("kind", ["model", "report-file", "report-folder"])
+def test_export_non_utf8_target(
+    client: TestClient, root: Path, fitted_job: tuple[str, pd.DataFrame], kind: str
+) -> None:
+    job_id, _ = fitted_job
+    target = root / os.fsdecode(b"target_\xff")
+    alias = root / ("report.html" if kind == "report-file" else "output")
+    if kind == "report-file":
+        target.touch()
+    else:
+        target.mkdir()
+    alias.symlink_to(target)
+    response = client.post(
+        f"/api/jobs/{job_id}/export",
+        json={
+            "export_type": "model" if kind == "model" else "report",
+            "output_path": str(alias),
+        },
+    )
+    assert response.status_code == 200, response.text
+    exported = Path(response.json()["exported_path"])
+    assert exported.is_absolute()
+    assert exported.exists()
+    written = target / f"report_{job_id}.html" if kind == "report-folder" else target
+    assert exported.samefile(written)
+    if kind == "model":
+        assert json.loads((written / "metadata.json").read_text())
+        assert (written / "fit_result.pkl").stat().st_size > 0
+    else:
+        assert written.read_text().startswith("<!DOCTYPE html>")
+
+
+@pytest.mark.parametrize("kind", ["model", "report"])
+@pytest.mark.parametrize("place", ["hidden", "outside"])
+def test_export_dangling_destination(
+    client: TestClient,
+    root: Path,
+    fitted_job: tuple[str, pd.DataFrame],
+    kind: str,
+    place: str,
+) -> None:
+    job_id, _ = fitted_job
+    target = root / ".missing" if place == "hidden" else root.parent / "missing"
+    folder = root / "output"
+    folder.mkdir()
+    entry = folder / ("metadata.json" if kind == "model" else f"report_{job_id}.html")
+    entry.symlink_to(target)
+    endpoint = f"/api/jobs/{job_id}/export"
+    response = client.post(
+        endpoint, json={"export_type": kind, "output_path": str(folder)}
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "PATH_NOT_FOUND"
+    assert not target.exists()
+    assert list(folder.iterdir()) == [entry]
+    assert entry.is_symlink() and entry.readlink() == target
+    entry.unlink()
+    control = client.post(
+        endpoint, json={"export_type": kind, "output_path": str(folder)}
+    )
+    assert control.status_code == 200, control.text
+    assert entry.is_file()

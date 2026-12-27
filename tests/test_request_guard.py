@@ -785,3 +785,45 @@ def test_blank_entries_with_valid_entry(
             _assert_ws_accepted(client, _headers("localhost", entry))
         else:
             _assert_ws_accepted(client, _headers(entry))
+
+
+@pytest.mark.parametrize("websocket", [False, True])
+def test_refusal_log_escapes_path(
+    client: TestClient, caplog: pytest.LogCaptureFixture, websocket: bool
+) -> None:
+    if websocket:
+        path = "/ws/jobs/one%0Atwo/progress"
+        method = "WS"
+        with (
+            pytest.raises(WebSocketDisconnect) as exc,
+            client.websocket_connect(path, headers={"host": "unlisted.example"}),
+        ):
+            pytest.fail("Unexpected WebSocket accept")
+        assert exc.value.code == 1008
+    else:
+        path = "/api/one%0Atwo"
+        method = "GET"
+
+        @client.app.get("/api/one\ntwo")
+        def probe() -> dict[str, str]:
+            return {"status": "ok"}
+
+        # Keep the probe reachable when the built SPA has a catch-all route.
+        client.app.router.routes.insert(0, client.app.router.routes.pop())
+        response = client.get(path, headers={"host": "unlisted.example"})
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "HOST_NOT_ALLOWED"
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "lizystudio.request_guard"
+    ]
+    escaped = path.replace("%0A", r"\n")
+    assert messages == [f"HOST_NOT_ALLOWED {method} {escaped}"]
+    assert len(messages[0].splitlines()) == 1
+    if websocket:
+        client.app.state.broadcaster.send_completed("one\ntwo", "done")
+        with client.websocket_connect(path) as session:
+            assert session.receive_json()["type"] == "completed"
+    else:
+        assert client.get(path).json() == {"status": "ok"}
