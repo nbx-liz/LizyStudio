@@ -80,7 +80,74 @@ def test_guard_refuses_bare_calls_with_allowed_forms(
 def test_guard_propagates_scan_error(guard_tree: Path) -> None:
     result = _run_guard(guard_tree)
     assert result.returncode != 0, result.stdout + result.stderr
+    assert result.returncode == 2
     assert "OK:" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "expect(logger).toHaveBeenCalledWith("
+        '"Replace .toBeCalled() with an exact call count");',
+        "expect(a).not.toHaveBeenCalled(); "
+        "// A bare .toHaveBeenCalled() would assert the opposite.",
+        r"""expect(logger).toHaveBeenCalledWith("\".toHaveBeenCalled() // text");""",
+        r"expect(logger).toBeCalledWith('\'.toBeCalled() // text');",
+        r"expect(logger).toBeCalledWith(`\`.toHaveBeenCalled() /* text */`);",
+        "/* don't invoke .toBeCalled() */ expect(a).toBeCalledTimes(1);",
+        '/* " */ expect(a).not.toBeCalled(); // .toBeCalled()',
+    ],
+    ids=[
+        "with-text",
+        "negated-with-comment",
+        "double-quote",
+        "single-quote",
+        "template",
+        "block-comment",
+        "mixed-comments",
+    ],
+)
+def test_guard_ignores_matcher_text(guard_tree: Path, line: str) -> None:
+    source = guard_tree / "src"
+    source.mkdir()
+    (source / "sample.test.tsx").write_text(line + "\n", encoding="utf-8")
+    result = _run_guard(guard_tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("matcher", ["toBeCalled", "toHaveBeenCalled"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        'expect(f("http://x")).{matcher}();',
+        "expect(a).{matcher}(); // don't care",
+        'expect(a).{matcher}(); /* " */',
+        'expect(a).{matcher}With("text"); expect(b).{matcher}();',
+        "expect(a).{matcher}Times(1); expect(b).{matcher}();",
+        'expect(a).{matcher}With("// .{matcher}()"); '
+        'expect(b).{matcher}(); expect(c).{matcher}With("text");',
+        "/* .{matcher}() */ expect(b).{matcher}(); /* another comment */",
+    ],
+    ids=[
+        "url",
+        "apostrophe",
+        "comment-quote",
+        "with",
+        "times",
+        "between-strings",
+        "between-comments",
+    ],
+)
+def test_guard_reports_original_bare_call_line(
+    guard_tree: Path, matcher: str, template: str
+) -> None:
+    source = guard_tree / "src"
+    source.mkdir()
+    line = template.format(matcher=matcher)
+    (source / "sample.test.tsx").write_text(line + "\n", encoding="utf-8")
+    result = _run_guard(guard_tree)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"src/sample.test.tsx:1:{line}" in result.stdout
 
 
 def _job(workflow: str, name: str) -> dict:
@@ -312,6 +379,19 @@ def test_nightly_mutation_job_checks_and_uploads_both_reports() -> None:
     steps = job["steps"]
     commands = "\n".join(step.get("run", "") for step in steps)
     assert "|| true" not in commands
+    for command in (
+        "uv run mutmut run",
+        "uv run mutmut export-cicd-stats",
+        "pnpm mutation:test",
+    ):
+        assert sum(step.get("run") == command for step in steps) == 1
+    assert all("continue-on-error" not in step for step in steps)
+    run_index = next(
+        i for i, step in enumerate(steps) if step.get("run") == "uv run mutmut run"
+    )
+    assert all(
+        step.get("if") == "${{ !cancelled() }}" for step in steps[run_index + 1 :]
+    )
     mutmut_report = "mutants/mutmut-cicd-stats.json"
     stryker_report = "frontend/stryker-report.json"
     assert "uv run mutmut export-cicd-stats" in commands

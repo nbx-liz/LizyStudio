@@ -48,15 +48,28 @@ else
 fi
 
 VIOLATIONS=""
+# Scan one line at a time. Recognize complete strings (including escapes),
+# comments and allowed negated calls together, in source order.
+DOUBLE_QUOTED='"([^"\\]|\\.)*"'
+SINGLE_QUOTED="'([^'\\\\]|\\\\.)*'"
+TEMPLATE_QUOTED='`([^`\\]|\\.)*`'
+COMMENTS='//.*|/\*([^*]|\*+[^*/])*\*+/'
+IGNORED_PATTERN="^($DOUBLE_QUOTED|$SINGLE_QUOTED|$TEMPLATE_QUOTED|$COMMENTS|\\.not$PATTERN)"
 if [[ -n "$MATCHES" ]]; then
   while IFS= read -r line; do
-    # Remove only the allowed occurrences, so a bare assertion on the same
-    # line is still reported.
-    remaining="${line//.not.toHaveBeenCalled()/}"
-    remaining="${remaining//.not.toBeCalled()/}"
-    if [[ "$remaining" =~ $PATTERN ]]; then
-      VIOLATIONS+="${line}"$'\n'
-    fi
+    # Skip grep's filename and line number; keep the original for reporting.
+    remaining="${line#*:}"
+    remaining="${remaining#*:}"
+    while [[ -n "$remaining" ]]; do
+      if [[ "$remaining" =~ $IGNORED_PATTERN ]]; then
+        remaining="${remaining:${#BASH_REMATCH[0]}}"
+      elif [[ "$remaining" =~ ^$PATTERN ]]; then
+        VIOLATIONS+="${line}"$'\n'
+        break
+      else
+        remaining="${remaining:1}"
+      fi
+    done
   done <<< "$MATCHES"
 fi
 

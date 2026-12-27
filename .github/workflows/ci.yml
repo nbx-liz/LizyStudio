@@ -183,8 +183,8 @@ jobs:
   # P-0103 v3-25b / R-4.1: format_version migration matrix gate. Runs
   # the runtime-fixture matrix (`test_format_version_migration_matrix`)
   # AND the captured-fixture round-trip
-  # (`test_legacy_workspace_fixtures`) on every PR so a structural
-  # bump cannot ship without:
+  # (`test_legacy_workspace_fixtures`) when backend paths changed or the
+  # path filter could not decide, so a structural bump cannot ship without:
   #
   # 1. updating the migration chain in `lizystudio.storage.migrations`
   # 2. adding a fixture under `tests/fixtures/legacy_workspaces/v<N>/`
