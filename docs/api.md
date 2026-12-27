@@ -201,7 +201,7 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/jobs/{job_id}/learning-curve/metrics` | Eval metrics available for the learning-curve plot |
 | GET | `/api/jobs/{job_id}/plot/{plot_type}` | Plotly JSON visualization |
 | GET | `/api/jobs/{job_id}/plots` | Available plot types |
-| POST | `/api/jobs/{job_id}/export` | Export model artifacts. `exported_path` is absolute, except for a relative name in a working directory whose own name is not UTF-8 |
+| POST | `/api/jobs/{job_id}/export` | Export model artifacts. `exported_path` is absolute, except for a relative name when neither the written path nor the full path of the submitted name is valid UTF-8 |
 | GET | `/api/jobs/{job_id}/export-code` | Download standalone code (ZIP) |
 | GET | `/api/jobs/{job_id}/log` | Execution log |
 | POST | `/api/jobs/{job_id}/cancel` | Cancel running job |

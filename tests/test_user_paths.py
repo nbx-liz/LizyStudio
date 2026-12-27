@@ -15,6 +15,7 @@ import lizystudio.security as security
 from lizystudio.api.errors import StudioError
 from lizystudio.backends.types import DataRef
 from lizystudio.services import data as data_service
+from lizystudio.services import inference as inference_service
 from tests.lifecycle_seed import seed_job
 
 pytestmark = pytest.mark.integration
@@ -239,6 +240,54 @@ def test_inference_submitted_format(
         result = infer(alias)
     assert alias.readlink() == other
     assert_prediction(result, alias)
+
+
+def test_inference_direct_gzip_uses_checked_path(
+    client: TestClient,
+    root: Path,
+    fitted_job: tuple[str, pd.DataFrame],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id, frame = fitted_job
+    checked = root / "gzip_data"
+    frame.to_csv(checked, compression="gzip", index=False)
+    other = root.parent / "other_gzip_data"
+    frame.iloc[:-1].to_csv(other, compression="gzip", index=False)
+    assert 0 < checked.stat().st_size <= data_service.CHUNKED_LOAD_THRESHOLD_BYTES
+    assert len(pd.read_csv(checked, compression="gzip")) == len(frame)
+    assert len(pd.read_csv(other, compression="gzip")) == len(frame) - 1
+
+    alias = root / "input.csv.gz"
+    alias.symlink_to(checked)
+    original_load = inference_service.load_dataframe
+    calls = 0
+
+    def load_after_change(*args: Any, **kwargs: Any) -> pd.DataFrame:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            alias.unlink()
+            alias.symlink_to(other)
+        return original_load(*args, **kwargs)
+
+    monkeypatch.setattr(inference_service, "load_dataframe", load_after_change)
+    response = client.post(
+        "/api/inference/run",
+        json={"job_id": job_id, "data": {"source_type": "path", "path": str(alias)}},
+    )
+    assert calls == 1
+    assert response.status_code == 200, response.text
+    inf_id = response.json()["inf_id"]
+    records = client.get("/api/inference/history", params={"job_id": job_id}).json()
+    record = next(item for item in records if item["inf_id"] == inf_id)
+    assert record["data_ref"]["path"] == str(alias)
+    assert record["data_ref"]["filename"] == alias.name
+    assert record["data_ref"]["shape"] == list(frame.shape)
+    predictions = client.get(
+        f"/api/inference/{inf_id}/predictions", params={"job_id": job_id}
+    )
+    assert predictions.status_code == 200, predictions.text
+    assert predictions.json()["total_rows"] == len(frame)
 
 
 def test_export_destination_checks(
