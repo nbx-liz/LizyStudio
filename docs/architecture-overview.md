@@ -140,7 +140,7 @@ stateDiagram-v2
 
 ### 5.1 Data load (`POST /api/workspace/data/path`)
 
-ローカルファイルパスからの読込は、まず `validate_path_within(ALLOWED_FILES_ROOT)` で symlink swap 攻撃を排除し、その後 `pandas` で DataFrame 化、`check_dataframe_memory` で OOM を予防、最後に `WorkspaceState` に揮発的に保持します。永続化はせず、ブラウザを閉じれば消える設計です (BLUEPRINT §4.2.3)。
+ローカルファイルパスからの読込は、まず `resolve_user_path` で、範囲の外と隠しファイルを断り、確かめた path だけを開き、その後 `pandas` で DataFrame 化、`check_dataframe_memory` で OOM を予防、最後に `WorkspaceState` に揮発的に保持します。永続化はせず、ブラウザを閉じれば消える設計です (BLUEPRINT §4.2.3)。
 
 ```mermaid
 sequenceDiagram
@@ -148,13 +148,13 @@ sequenceDiagram
     participant U as User
     participant SPA as React SPA
     participant API as workspace.router
-    participant Sec as security.validate_path_within
+    participant Sec as security.resolve_user_path
     participant Data as services.data
     participant WS as WorkspaceState
 
     U->>SPA: select file path
     SPA->>API: POST /api/workspace/data/path { path }
-    API->>Sec: validate_path_within(path, ALLOWED_FILES_ROOT)
+    API->>Sec: resolve_user_path(path)
     Sec-->>API: resolved Path
     API->>Data: load_dataframe(resolved)
     Data-->>API: pandas.DataFrame
@@ -216,13 +216,13 @@ sequenceDiagram
     autonumber
     participant SPA as React SPA
     participant API as jobs.router
-    participant Sec as security.validate_path_within
+    participant Sec as security.resolve_user_path
     participant Exp as services.export
     participant Adapter as LizyMLAdapter
     participant FS as FileSystem
 
     SPA->>API: POST /api/jobs/{id}/export { export_type, output_path }
-    API->>Sec: validate_path_within(output_path, ALLOWED_FILES_ROOT)
+    API->>Sec: resolve_user_path(output_path)
     API->>Exp: export_model(job, backend, output_path)
     Exp->>Adapter: load_model(job.model_path)
     Adapter-->>Exp: model

@@ -63,7 +63,7 @@ from lizystudio.backends.types import TuningOverrides
 from lizystudio.security import (
     check_dataframe_memory,
     read_upload_checked,
-    validate_path_within,
+    resolve_user_path,
 )
 from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import (
@@ -245,7 +245,7 @@ def data_load_path(
 ) -> dict[str, Any]:
     """Load data from a local file path.
 
-    Uses the resolved path from ``validate_path_within`` for the
+    Uses the resolved path from ``resolve_user_path`` for the
     subsequent exists / read operations so a symlink swap between the
     allow-list check and the actual load cannot redirect to a file
     outside ``ALLOWED_FILES_ROOT``.
@@ -254,10 +254,7 @@ def data_load_path(
     running. A paused Tune admits it, because it needs the data to resume.
     """
     require_data_unlocked(job_store)
-    try:
-        resolved = validate_path_within(Path(body.path), security.ALLOWED_FILES_ROOT)
-    except ValueError as exc:
-        raise PathNotFoundError(str(exc)) from exc
+    resolved = resolve_user_path(Path(body.path))
     if not resolved.exists():
         raise PathNotFoundError(str(resolved))
     try:

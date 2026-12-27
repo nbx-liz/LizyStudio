@@ -15,7 +15,6 @@ integration-level assertions requested by #162's acceptance:
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -81,48 +80,42 @@ def test_subscriber_cleaned_up_on_disconnect() -> None:
     assert "job-disc" not in broadcaster._queues
 
 
-def test_invalid_origin_closes_with_1008_and_no_subscription() -> None:
+def test_invalid_origin_closes_with_1008_and_no_subscription(client: Any) -> None:
     """INV: a WebSocket with a non-allowlisted ``Origin`` is closed
     (code 1008) before ``subscribe`` is called, so no stray queue is
     registered.
     """
-    ws = _make_websocket(origin="https://evil.example.com")
-    broadcaster = ProgressBroadcaster()
+    from unittest.mock import patch
 
-    async def run() -> None:
-        broadcaster.set_loop(asyncio.get_event_loop())
-        await websocket_progress(ws, "job-origin", broadcaster)
+    from starlette.websockets import WebSocketDisconnect
 
-    _run(run())
-
-    ws.close.assert_awaited_once_with(code=1008)
-    ws.accept.assert_not_called()
+    broadcaster = client.app.state.broadcaster
+    with (
+        patch.object(
+            broadcaster, "subscribe", wraps=broadcaster.subscribe
+        ) as subscribe,
+        pytest.raises(WebSocketDisconnect) as exc,
+        client.websocket_connect(
+            "/ws/jobs/job-origin/progress",
+            headers={"origin": "https://unlisted.example"},
+        ),
+    ):
+        pytest.fail("Refused handshake was accepted")
+    assert exc.value.code == 1008
+    subscribe.assert_not_called()
     assert "job-origin" not in broadcaster._queues
 
 
-def test_empty_origin_still_accepts_connection() -> None:
+def test_empty_origin_still_accepts_connection(client: Any) -> None:
     """No Origin header (e.g. a non-browser client) passes the check
     and reaches ``accept()``. Regression guard for #167 — the origin
     whitelist must not reject the empty-string fallback that FastAPI
     uses when the header is absent.
     """
-    ws = _make_websocket()  # no Origin header
-    broadcaster = ProgressBroadcaster()
-
-    async def run() -> None:
-        broadcaster.set_loop(asyncio.get_event_loop())
-        task = asyncio.create_task(
-            websocket_progress(ws, "job-noorigin", broadcaster),
-        )
-        await asyncio.sleep(0.01)
+    broadcaster = client.app.state.broadcaster
+    with client.websocket_connect("/ws/jobs/job-noorigin/progress") as ws:
         broadcaster.send_completed("job-noorigin", "done")
-        await asyncio.wait_for(task, timeout=2.0)
-
-    _run(run())
-
-    ws.accept.assert_awaited_once()
-    sent = [json.loads(c.args[0]) for c in ws.send_text.call_args_list]
-    assert any(p.get("type") == "completed" for p in sent)
+        assert ws.receive_json()["type"] == "completed"
 
 
 def test_slow_consumer_under_high_load_stays_bounded() -> None:

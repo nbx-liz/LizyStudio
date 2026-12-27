@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Opening LizyStudio under a name of your own needs a setting (P-0138, #620).** `localhost` and IP addresses work as before, on any port. For another name, such as `http://mybox:8501`, or a service name that a proxy or a monitoring tool uses, set `LIZYSTUDIO_ALLOWED_HOSTS=mybox`; without it every request answers `403 HOST_NOT_ALLOWED`. The hosts in `LIZYSTUDIO_CORS_ALLOWED_ORIGINS` and `LIZYSTUDIO_WS_ALLOWED_ORIGINS` are allowed already.
+- **A deployment behind a proxy that ends TLS has to list its public origin (P-0138).** The README has always asked for it. Unless the proxy passes the scheme on, writes from the page now answer `403 ORIGIN_NOT_ALLOWED` without it.
+- **A `*`, or a value that is not an origin, in those two variables stops the server at its start (P-0138).** The message names the variable.
+- **Hidden files and folders can no longer be read by path or exported to (P-0138).** This includes a visible link whose target lies in a hidden folder, as git-annex makes them. To work in a hidden folder, make it the root: `LIZYSTUDIO_FILES_ROOT=~/.data`.
+
+### Security
+
+- A web page that you open can no longer drive the local server (P-0138, #620). One check at the entry refuses a request whose `Host` is not a known name, which stops DNS rebinding, and a write or a WebSocket connection whose `Origin` is another site. Before, such a page could load and read local files, and could reset the workspace.
+
+### Changed
+
+- The progress WebSocket accepts a page of the server's own origin on every port, so live progress also works with `--port` (P-0138). Before, only the ports 8501 and 5173 did.
+- `POST /api/jobs/{id}/export` answers with an absolute `exported_path`, except for a relative name when neither the written path nor the full path of the submitted name is valid UTF-8 (P-0138).
+
+### Fixed
+
+- An export to a folder outside the allowed root answers `400 PATH_NOT_FOUND` instead of a 500, and the page shows the reason of a failed export (P-0138). The files that an export writes are checked as well, so a link in the target folder cannot lead the export elsewhere.
+- Inference by path opens the file that was checked, also when the submitted path is a link that changes in between (P-0138).
+
 ## [0.13.0] - 2026-12-26
 
 A job-lifecycle release: a Resume of a failed Tune finishes the trials that are left (P-0136), a delete waits for the trainings that it stops (P-0137), and lizyml 0.27 lets a paused Tune go on with new random draws (P-0135). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.

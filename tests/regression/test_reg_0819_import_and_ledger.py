@@ -497,9 +497,7 @@ class TestLedgerHttp:
         with_ledger = observe()
         assert [entry["name"] for entry in with_ledger[-1]["entries"]] == [job.job_id]
         direct = env.client.get("/api/files", params={"path": str(ledger_dir)}).json()
-        assert direct["entries"] == [] and direct["parent"] == str(
-            store.jobs_dir.resolve()
-        )
+        assert direct == {"path": str(ledger_dir), "parent": None, "entries": []}
         shutil.rmtree(ledger_dir)
         assert observe() == with_ledger
         missing = env.client.get("/api/files", params={"path": str(ledger_dir)}).json()

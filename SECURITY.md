@@ -38,9 +38,13 @@ LizyStudio is designed as a **single-user, local-first** application:
 
 - Runs on `localhost` — not intended for public network exposure
 - No authentication or multi-user session management
+- A web page you open cannot drive the server: requests under an unknown host
+  name, and writes from another origin, are refused
 - Content Security Policy (CSP) headers are enforced
 - DataFrame memory limits prevent excessive resource consumption
-- File access is restricted to CSV, Parquet, and TSV formats
+- File access is restricted to CSV, Parquet, and TSV formats, below
+  `LIZYSTUDIO_FILES_ROOT` (default: your home directory), without hidden files
+  and folders
 - All user input is validated through Pydantic models
 
 ### Known limitations

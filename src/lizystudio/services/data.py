@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+from pandas.io.common import infer_compression  # type: ignore[import-not-found]
 
 from lizystudio.api.errors import DataMismatchError, FileInvalidError
 from lizystudio.backends.types import (
@@ -50,7 +51,7 @@ _WIDEST = {
 _MISSING_HASH = np.uint64(2**64 - 1)
 
 
-def _load_csv_chunked(p: Path) -> pd.DataFrame:
+def _load_csv_chunked(p: Path, *, compression: Any = "infer") -> pd.DataFrame:
     """Stream a CSV in row-batches with a fail-fast memory guard.
 
     The function accumulates pandas chunks into a list and concatenates
@@ -63,7 +64,7 @@ def _load_csv_chunked(p: Path) -> pd.DataFrame:
     max_bytes = get_max_df_memory()
     chunks: list[pd.DataFrame] = []
     running_bytes = 0
-    for chunk in pd.read_csv(p, chunksize=_CSV_CHUNK_ROWS):
+    for chunk in pd.read_csv(p, chunksize=_CSV_CHUNK_ROWS, compression=compression):
         running_bytes += int(chunk.memory_usage(deep=True).sum())
         if running_bytes > max_bytes:
             mem_mb = running_bytes / (1024 * 1024)
@@ -78,11 +79,11 @@ def _load_csv_chunked(p: Path) -> pd.DataFrame:
         # An empty CSV (header-only) still needs a DataFrame with the
         # declared columns. Re-read directly so the column dtypes match
         # what pandas would have inferred.
-        return pd.read_csv(p)
+        return pd.read_csv(p, compression=compression)
     return pd.concat(chunks, ignore_index=True)
 
 
-def load_dataframe(path: str) -> pd.DataFrame:
+def load_dataframe(path: str, *, submitted_name: str | None = None) -> pd.DataFrame:
     """Load a CSV or Parquet file into a DataFrame.
 
     Files above ``CHUNKED_LOAD_THRESHOLD_BYTES`` are read through a
@@ -93,8 +94,10 @@ def load_dataframe(path: str) -> pd.DataFrame:
     when there is no risk of OOM.
     """
     p = Path(path)
-    if p.suffix == ".parquet":
+    name = Path(submitted_name) if submitted_name is not None else p
+    if name.suffix == ".parquet":
         return pd.read_parquet(p)
+    compression = infer_compression(str(name), "infer")
     try:
         size = p.stat().st_size
     except OSError:
@@ -102,8 +105,8 @@ def load_dataframe(path: str) -> pd.DataFrame:
         # surfaced by pandas itself — fall through to the direct path.
         size = 0
     if size > CHUNKED_LOAD_THRESHOLD_BYTES:
-        return _load_csv_chunked(p)
-    return pd.read_csv(p)
+        return _load_csv_chunked(p, compression=compression)
+    return pd.read_csv(p, compression=compression)
 
 
 def _values_fingerprint(df: pd.DataFrame) -> str:

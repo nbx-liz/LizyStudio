@@ -89,14 +89,18 @@ export function summarizeValidationErrors(errors: ConfigError[]): string {
   );
 }
 
+/** Extract the server's message from either structured API error. */
+export function getApiErrorMessage(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  if (isProblemDetails(err.body)) return err.body.detail;
+  if (isStudioError(err.body)) return err.body.error.message;
+  return null;
+}
+
 /** Extract a user-friendly message from any caught error. */
 export function getErrorMessage(err: unknown): string {
-  if (err instanceof ApiError && isProblemDetails(err.body)) {
-    return err.body.detail;
-  }
-  if (err instanceof ApiError && isStudioError(err.body)) {
-    return err.body.error.message;
-  }
+  const message = getApiErrorMessage(err);
+  if (message !== null) return message;
   if (err instanceof Error) {
     return err.message;
   }

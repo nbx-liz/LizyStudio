@@ -36,12 +36,17 @@ from lizystudio.api.errors import (
 from lizystudio.backends.memory_budget import BUDGET_ENV, parse_memory_budget
 from lizystudio.backends.registry import get_adapter
 from lizystudio.metrics import MetricsRegistry
+from lizystudio.request_guard import RequestGuard, RequestPolicy
 from lizystudio.services._job_sinks import emit_effects
 from lizystudio.services._job_warnings import install_job_warning_hooks
 from lizystudio.services.jobs import JobStore
 from lizystudio.services.memory_guard import apply_memory_budget
 from lizystudio.services.workspace import WorkspaceState
-from lizystudio.ws.progress import ProgressBroadcaster, websocket_progress
+from lizystudio.ws.progress import (
+    ProgressBroadcaster,
+    get_allowed_ws_origins,
+    websocket_progress,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +217,13 @@ def create_app() -> FastAPI:
     # Security headers middleware (H-0039) — must be added before CORS
     is_dev = os.environ.get("LIZYSTUDIO_RELOAD", "") == "1"
     csp_value = _CSP_DEV if is_dev else _CSP_PRODUCTION
+    security_headers = {
+        "Content-Security-Policy": csp_value,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    }
 
     @application.middleware("http")
     async def security_headers_middleware(
@@ -219,20 +231,13 @@ def create_app() -> FastAPI:
         call_next: Any,  # noqa: ANN401
     ) -> Response:
         response: Response = await call_next(request)
-        response.headers["Content-Security-Policy"] = csp_value
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"] = (
-            "camera=(), microphone=(), geolocation=()"
-        )
+        response.headers.update(security_headers)
         return response
 
     # Prometheus metrics middleware (H-0065). Added after security
-    # headers so the decorator-order rule places it outermost: every
-    # request is timed and counted before security_headers runs, which
-    # means the counter reflects the raw HTTP surface rather than
-    # post-filter traffic. `/api/metrics` itself is excluded so scrape
+    # headers so admitted requests are timed and counted before
+    # security_headers runs. The entry guard and CORS run before metrics.
+    # `/api/metrics` itself is excluded so scrape
     # traffic does not pollute the baseline.
     @application.middleware("http")
     async def metrics_middleware(
@@ -363,6 +368,14 @@ def create_app() -> FastAPI:
                 return FileResponse(safe)
             return FileResponse(STATIC_DIR / "index.html")
 
+    policy = RequestPolicy(
+        cors_origins=cors_origins,
+        ws_origins=get_allowed_ws_origins(),
+        allowed_hosts=os.environ.get("LIZYSTUDIO_ALLOWED_HOSTS", ""),
+    )
+    application.add_middleware(
+        RequestGuard, policy=policy, security_headers=security_headers
+    )
     return application
 
 

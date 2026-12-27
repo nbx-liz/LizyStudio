@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
 import { ExportDialog } from "./ExportDialog";
 
 vi.mock("@/api/jobs", () => ({ exportJob: vi.fn() }));
@@ -132,6 +133,32 @@ describe("ExportDialog", () => {
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("Export failed");
     });
+  });
+
+  it.each([
+    [
+      { error: { code: "PATH_NOT_FOUND", message: "Choose a visible path" } },
+      "Choose a visible path",
+    ],
+    [
+      {
+        type: "about:blank",
+        title: "Forbidden",
+        status: 403,
+        code: "HOST_NOT_ALLOWED",
+        detail: "Configure allowed hosts",
+      },
+      "Configure allowed hosts",
+    ],
+    [{ error: { code: "PATH_NOT_FOUND" } }, "Export failed"],
+  ])("shows the appropriate server error message", async (body, message) => {
+    const { exportJob } = await import("@/api/jobs");
+    const { toast } = await import("sonner");
+    const { fireEvent, waitFor } = await import("@testing-library/react");
+    vi.mocked(exportJob).mockRejectedValue(new ApiError(400, body));
+    render(<ExportDialog {...defaultProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
   });
 
   it("disables Export button when path is empty", async () => {

@@ -102,7 +102,34 @@ export LIZYSTUDIO_WS_ALLOWED_ORIGINS="https://studio.example.com"
 ```
 
 Both default to `http://localhost:5173` / the dev localhost set when the
-variables are unset.
+variables are unset. A `*` is refused: the server does not start.
+
+The server answers only to names it knows: `localhost`, any IP address, and the
+hosts of the two lists above. Add every other name under which a browser, a
+proxy or a monitoring tool reaches it, without scheme or port:
+
+```bash
+export LIZYSTUDIO_ALLOWED_HOSTS="mybox,studio"
+```
+
+Behind a proxy that ends TLS, serve HTTPS only, and let the proxy pass on the
+public `Host` and `X-Forwarded-Proto`. A proxy that sends another name has to
+check the public name itself.
+
+This is not authentication. Whoever can connect to the server can use it.
+
+### Files that LizyStudio may use
+
+Paths you type or browse to (data, inference input, export target) have to lie
+below your home directory, and hidden files and folders are left out. Choose
+another folder with:
+
+```bash
+export LIZYSTUDIO_FILES_ROOT=/data/projects
+```
+
+A hidden folder can be used by naming it as the root itself. A symlink counts
+as the place it leads to.
 
 ### Training memory budget
 

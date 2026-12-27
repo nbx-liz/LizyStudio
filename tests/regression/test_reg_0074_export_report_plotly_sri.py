@@ -29,6 +29,12 @@ from tests.lifecycle_seed import seed_job
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def allowed_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lizystudio.security.ALLOWED_FILES_ROOT", tmp_path)
+
+
 EXPECTED_SRI = "sha384-Hl48Kq2HifOWdXEjMsKo6qxqvRLTYqIGbvlENBmkHAxZKIGCXv43H6W1jA671RzC"
 EXPECTED_PLOTLY_VERSION = "plotly-2.27.0.min.js"
 
