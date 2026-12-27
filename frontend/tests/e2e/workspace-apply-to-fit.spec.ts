@@ -6,6 +6,7 @@ import { e2eTmpPath } from "./helpers/temp-root";
 import {
   pollJobUntilTerminal,
   seedUiWorkspace,
+  selectTuneTrialPreset,
 } from "./helpers/workspace-ui";
 
 /**
@@ -28,9 +29,8 @@ import {
  *   4. A subsequent Fit click consumes the applied config (best_params
  *      visible in the merged body sent to POST /api/workspace/fit).
  *
- * The dataset is the standard 100-row binary CSV; tune defaults use the
- * backend ui_schema's smallest n_trials path so the spec stays under the
- * project-level 180s budget the existing UI Tune scenario uses.
+ * The dataset is the standard 100-row binary CSV; the test selects the
+ * 10-trial preset so the spec stays under its 180s budget.
  */
 
 const CSV_PATH = e2eTmpPath("e2e_apply_to_fit.csv");
@@ -79,6 +79,7 @@ test.describe("Workspace Apply-to-Fit (G-1, P-0092 Phase 6)", () => {
     await page.getByRole("tab", { name: "Tune" }).click();
     const tuneButton = page.getByRole("button", { name: "Tune", exact: true });
     await expect(tuneButton).toBeEnabled({ timeout: 15_000 });
+    await selectTuneTrialPreset(page, 10);
 
     const tuneResponsePromise = page.waitForResponse(
       (res) =>
@@ -102,8 +103,10 @@ test.describe("Workspace Apply-to-Fit (G-1, P-0092 Phase 6)", () => {
     expect(tuneTerminal.status).toBe("completed");
     const tuneResult = tuneTerminal.tune_result as {
       best_params: Record<string, number>;
+      trials: unknown[];
     } | null;
     expect(tuneResult).toBeTruthy();
+    expect(tuneResult?.trials).toHaveLength(10);
     expect(tuneResult?.best_params).toBeTruthy();
     const bestParams = tuneResult?.best_params ?? {};
     // Sanity: at least one tunable parameter must have come back —
