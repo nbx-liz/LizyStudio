@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import lizystudio.security as security
 from lizystudio.api.errors import StudioError
 from lizystudio.backends.types import DataRef
+from lizystudio.services import data as data_service
 from tests.lifecycle_seed import seed_job
 
 pytestmark = pytest.mark.integration
@@ -163,11 +164,13 @@ def fitted_job(client: TestClient, root: Path) -> tuple[str, pd.DataFrame]:
     return job.job_id, frame
 
 
+@pytest.mark.parametrize("chunked", [False, True], ids=["direct", "chunked"])
 def test_inference_submitted_format(
     client: TestClient,
     root: Path,
     fitted_job: tuple[str, pd.DataFrame],
     monkeypatch: pytest.MonkeyPatch,
+    chunked: bool,
 ) -> None:
     job_id, frame = fitted_job
     parquet = root / "parquet_data"
@@ -188,28 +191,39 @@ def test_inference_submitted_format(
     assert denied.json()["error"]["code"] == "PATH_NOT_FOUND"
     assert str(hidden) not in denied.json()["error"]["message"]
     assert client.get("/api/inference/history", params={"job_id": job_id}).json() == []
+
+    def assert_prediction(response: Any, alias: Path) -> None:
+        assert response.status_code == 200, response.text
+        inf_id = response.json()["inf_id"]
+        records = client.get("/api/inference/history", params={"job_id": job_id}).json()
+        record = next(item for item in records if item["inf_id"] == inf_id)
+        assert record["data_ref"]["path"] == str(alias)
+        assert record["data_ref"]["filename"] == alias.name
+        assert record["data_ref"]["shape"] == list(frame.shape)
+        predictions = client.get(
+            f"/api/inference/{inf_id}/predictions", params={"job_id": job_id}
+        )
+        assert predictions.status_code == 200, predictions.text
+        assert predictions.json()["total_rows"] == len(frame)
+
+    assert 0 < gzip.stat().st_size <= data_service.CHUNKED_LOAD_THRESHOLD_BYTES
+    if chunked:
+        monkeypatch.setattr(data_service, "CHUNKED_LOAD_THRESHOLD_BYTES", 0)
     for filename, target in (("input.parquet", parquet), ("input.csv.gz", gzip)):
         alias = root / filename
         alias.symlink_to(target)
-        # Also exercise the chunked CSV reader with the submitted compression.
-        monkeypatch.setattr("lizystudio.services.data.CHUNKED_LOAD_THRESHOLD_BYTES", 0)
-        response = infer(alias)
-        assert response.status_code == 200, response.text
-        record = client.get("/api/inference/history", params={"job_id": job_id}).json()
-        assert any(
-            item["data_ref"]["path"] == str(alias)
-            and item["data_ref"]["filename"] == filename
-            for item in record
-        )
+        assert_prediction(infer(alias), alias)
 
     # Exercise the returned-path contract using two generated data files.
     # The submitted alias changes after validation, while the opened
     # dataframe must still come from the validated location.
-    alias = root / "changing.csv"
     data = root / "stable.csv"
     frame.to_csv(data, index=False)
+    if not chunked:
+        assert 0 < data.stat().st_size <= data_service.CHUNKED_LOAD_THRESHOLD_BYTES
     other = root.parent / "other.csv"
     frame.iloc[:-1].to_csv(other, index=False)
+    alias = root / "changing.csv"
     alias.symlink_to(data)
     original_resolve = security.resolve_user_path
 
@@ -223,10 +237,8 @@ def test_inference_submitted_format(
     with monkeypatch.context() as patch:
         patch.setattr("lizystudio.api.inference.resolve_user_path", resolve_then_change)
         result = infer(alias)
-    assert result.status_code == 200, result.text
-    records = client.get("/api/inference/history", params={"job_id": job_id}).json()
-    record = next(item for item in records if item["data_ref"]["path"] == str(alias))
-    assert record["data_ref"]["shape"] == list(frame.shape)
+    assert alias.readlink() == other
+    assert_prediction(result, alias)
 
 
 def test_export_destination_checks(
@@ -485,6 +497,107 @@ def test_export_non_utf8_target(
         assert (written / "fit_result.pkl").stat().st_size > 0
     else:
         assert written.read_text().startswith("<!DOCTYPE html>")
+
+
+@pytest.fixture()
+def non_utf8_root(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    target = root / os.fsdecode(b"r\xff")
+    target.mkdir()
+    alias = root / "selected"
+    alias.symlink_to(target)
+    monkeypatch.setattr(security, "ALLOWED_FILES_ROOT", alias)
+    return alias
+
+
+@pytest.mark.parametrize("operation", ["load", "inference", "model", "report"])
+def test_non_utf8_root_refusal(
+    client: TestClient,
+    root: Path,
+    fitted_job: tuple[str, pd.DataFrame],
+    non_utf8_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    job_id, frame = fitted_job
+    client = TestClient(client.app, raise_server_exceptions=False)
+    filename = {
+        "load": "outside.csv",
+        "inference": "outside.csv",
+        "model": "outside-model",
+        "report": "outside.html",
+    }[operation]
+    outside = root / filename
+    if operation in ("load", "inference"):
+        frame.to_csv(outside, index=False)
+
+    def send(path: Path) -> Any:
+        if operation == "load":
+            return client.post("/api/workspace/data/path", json={"path": str(path)})
+        if operation == "inference":
+            return client.post(
+                "/api/inference/run",
+                json={
+                    "job_id": job_id,
+                    "data": {"source_type": "path", "path": str(path)},
+                },
+            )
+        return client.post(
+            f"/api/jobs/{job_id}/export",
+            json={"export_type": operation, "output_path": str(path)},
+        )
+
+    refused = send(outside)
+    assert refused.status_code == 400, refused.text
+    error = refused.json() if operation == "load" else refused.json()["error"]
+    assert error["code"] == "PATH_NOT_FOUND"
+    message = error["detail"] if operation == "load" else error["message"]
+    assert "allowed root" in message
+    assert str(root / r"r\udcff") in message
+    assert "LIZYSTUDIO_FILES_ROOT" in message
+    assert str(outside) not in message
+    assert client.get("/api/workspace/status").json()["has_data"] is False
+    assert client.get("/api/inference/history", params={"job_id": job_id}).json() == []
+    assert list(non_utf8_root.iterdir()) == []
+    if operation in ("model", "report"):
+        assert not outside.exists()
+
+    # The ordinary UTF-8 root provides a readable workspace data reference.
+    if operation == "load":
+        monkeypatch.setattr(security, "ALLOWED_FILES_ROOT", root)
+        visible = root / "data.csv"
+    else:
+        visible = non_utf8_root / filename.replace("outside", "visible")
+    if operation in ("load", "inference"):
+        frame.to_csv(visible, index=False)
+    control = send(visible)
+    assert control.status_code == 200, control.text
+    if operation == "load":
+        assert control.json()["data_ref"]["path"] == str(visible)
+    elif operation == "inference":
+        records = client.get("/api/inference/history", params={"job_id": job_id}).json()
+        assert len(records) == 1
+        assert records[0]["data_ref"]["path"] == str(visible)
+    elif operation == "model":
+        assert (visible / "metadata.json").is_file()
+    else:
+        assert visible.read_text().startswith("<!DOCTYPE html>")
+
+
+def test_export_relative_non_utf8_cwd(
+    client: TestClient,
+    fitted_job: tuple[str, pd.DataFrame],
+    non_utf8_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id, _ = fitted_job
+    monkeypatch.chdir(non_utf8_root.resolve())
+    response = client.post(
+        f"/api/jobs/{job_id}/export",
+        json={"export_type": "report", "output_path": "report.html"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["exported_path"] == "report.html"
+    assert (non_utf8_root / "report.html").read_text().startswith("<!DOCTYPE html>")
 
 
 @pytest.mark.parametrize("kind", ["model", "report"])
