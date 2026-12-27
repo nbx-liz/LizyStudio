@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
@@ -101,16 +103,44 @@ test("a Vite page at 127.0.0.1 can reset its workspace", async ({
   });
   expect(loaded.status()).toBe(200);
   expect((await loaded.json()).data_ref.shape).toEqual([10, 4]);
-  await dismissOnboarding(page);
-  await page.goto("http://127.0.0.1:5173/");
-  const response = await page.evaluate(async () => {
-    const reply = await fetch("/api/workspace/reset", { method: "POST" });
-    return { status: reply.status, body: await reply.json() };
-  });
-  expect(response.status).toBe(200);
-  expect(response.body).toEqual({ status: "ok" });
-  const status = await request.get(`${API}/workspace/status`);
-  expect((await status.json()).has_data).toBe(false);
+  // The managed Vite server may bind only to IPv6 localhost.
+  const host = "127.0.0.1";
+  const port = "5174";
+  const url = `http://${host}:${port}/`;
+  const vite = spawn(
+    "pnpm",
+    ["exec", "vite", "--host", host, "--port", port, "--strictPort"],
+    { detached: true, stdio: "ignore" },
+  );
+  try {
+    await once(vite, "spawn");
+    await expect
+      .poll(
+        () =>
+          request
+            .get(url)
+            .then((res) => res.status())
+            .catch(() => 0),
+        { timeout: 60_000 },
+      )
+      .toBe(200);
+    await dismissOnboarding(page);
+    await page.goto(url);
+    const response = await page.evaluate(async () => {
+      const reply = await fetch("/api/workspace/reset", { method: "POST" });
+      return { status: reply.status, body: await reply.json() };
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ status: "ok" });
+    const status = await request.get(`${API}/workspace/status`);
+    expect((await status.json()).has_data).toBe(false);
+  } finally {
+    if (vite.pid && vite.exitCode === null && vite.signalCode === null) {
+      const ended = once(vite, "exit");
+      process.kill(-vite.pid, "SIGTERM");
+      await ended;
+    }
+  }
 });
 
 test("cross-origin workspace form is refused", async ({ page, request }) => {
