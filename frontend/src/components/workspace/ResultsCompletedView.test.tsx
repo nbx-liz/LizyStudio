@@ -1,8 +1,9 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import binaryIsotonicFit from "@/__fixtures__/lizyml/fit_result_binary_isotonic.json";
 import binaryNoCalFit from "@/__fixtures__/lizyml/fit_result_binary_no_cal.json";
+import multiclassFit from "@/__fixtures__/lizyml/fit_result_multiclass.json";
 import regressionFit from "@/__fixtures__/lizyml/fit_result_regression.json";
 import tuneFit from "@/__fixtures__/lizyml/fit_result_tune.json";
 import type { FitResult, JobDetail } from "@/api/types";
@@ -473,6 +474,25 @@ async function renderViewWithFixture(fixture: unknown, lcMetrics: string[]) {
 }
 
 describe("ResultsCompletedView with real fit_result fixtures", () => {
+  it("renders six metric cards and the primary-metric badge from a real multiclass fit", async () => {
+    await renderViewWithFixture(multiclassFit, []);
+    const expectedOos = multiclassFit.metrics.raw.oof.auc;
+    await waitFor(() => {
+      expect(
+        screen.getByText(`auc: ${expectedOos.toFixed(4)}`),
+      ).toBeInTheDocument();
+    });
+    const cards = screen.getByTestId("kpi-cards");
+    const names = ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"];
+    expect(cards.children).toHaveLength(names.length);
+    for (const name of names) {
+      expect(
+        within(cards).getByText(name, { exact: true }),
+      ).toBeInTheDocument();
+    }
+    expect(cards).not.toHaveTextContent(/NaN|Infinity|—/);
+  });
+
   it("renders the primary-metric badge from a real binary fit (no calibration)", async () => {
     await renderViewWithFixture(binaryNoCalFit, []);
     // First metric in the pivoted result is auc (insertion order matches
