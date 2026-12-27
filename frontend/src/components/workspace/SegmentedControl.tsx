@@ -75,6 +75,7 @@ export function SegmentedControl({
             value={value ?? undefined}
             onChange={handleCustomChange}
             min={0}
+            paramType="integer"
             placeholder="Value"
           />
         </div>

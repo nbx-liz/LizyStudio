@@ -329,7 +329,7 @@ export function useModelPanelData({
     async (file: File) => {
       if (locked || isWritePending(writeFunnel)) return;
       try {
-        await replaceConfig(async () => {
+        const unusedPaths = await replaceConfig(async () => {
           const result = await uploadConfig(file);
           invalidateValidation();
           setErrors(result.validation_errors);
@@ -338,8 +338,18 @@ export function useModelPanelData({
           if (answered === null || !showConfig(answered, "answer")) {
             queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           }
+          return result.validation_errors
+            .filter(
+              (entry) =>
+                entry.severity === "warning" && entry.path.startsWith("tuning"),
+            )
+            .map((entry) => entry.path);
         });
-        toast.success("Config imported");
+        if (unusedPaths.length) {
+          toast.warning(`Config imported. Not used: ${unusedPaths.join(", ")}`);
+        } else {
+          toast.success("Config imported");
+        }
       } catch (err) {
         if (isWorkspaceLocked(err)) {
           toast.info(LOCKED_MESSAGE);

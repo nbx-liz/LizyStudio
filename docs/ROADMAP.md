@@ -187,7 +187,8 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
-- **P-0138** (🚧 実装中, Issue #620, PLAN v3-44): 開いた Web ページから、手元の server を操作させない。`Host` と `Origin` を入り口で確かめ、利用者が指定した path では隠しファイルと隠し folder を使えなくする（Change Gate: API、初期設定）。
+- **P-0139** (🚧 実装中, Issue #799 root 2, PLAN v3-45): Tune の設定の置き場所を 1 つにする。import と `PATCH /config` で入れた Tune の設定が効き、書き出しに入る。使えない項目は警告で示す（Change Gate: 共有状態の不変条件、API）。
+- **P-0138** (✅ merged to develop 2026-12-27、PR #897 `793150e`、未 release, Issue #620 closed, PLAN v3-44): 開いた Web ページから、手元の server を操作させない。`Host` と `Origin` を入り口で確かめ、利用者が指定した path では隠しファイルと隠し folder を使えなくする（Change Gate: API、初期設定）。
 - **P-0137** (✅ merged to develop 2026-12-26、PR #883 `7aa5eeb`、0.13.0 で release, Issue #626 closed, PLAN v3-43): 削除は、対象の job に書く worker と要求が終わるのを待ってから directory を消す。12 秒で終わらなければ何も消さずに断る（Change Gate: 状態遷移、所有権、共有状態の不変条件、API）。
 - **P-0136** (✅ merged to develop 2026-12-26、PR #881 `b8b66d3`、0.13.0 で release, Issue #733 closed, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
 - **P-0135** (✅ merged to develop 2026-12-25、PR #878 `5e396c0`、0.13.0 で release, Issue #876 closed, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。

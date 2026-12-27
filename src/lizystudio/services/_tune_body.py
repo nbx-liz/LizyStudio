@@ -112,7 +112,7 @@ def _assert_inv_t3(
         return
     from lizystudio.services.workspace import extract_overrides_from_legacy_tuning
 
-    overrides = extract_overrides_from_legacy_tuning(tuning)
+    overrides, _ = extract_overrides_from_legacy_tuning(tuning)
     try:
         effective = backend.compute_effective_tuning(task, overrides)
     except Exception:  # noqa: BLE001 — defensive against partial adapter impls

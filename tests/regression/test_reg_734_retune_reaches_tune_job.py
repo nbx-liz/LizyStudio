@@ -213,7 +213,7 @@ def test_yaml_import_round_trips_through_the_legacy_shims(
 ) -> None:
     """#528 criterion 3: a YAML import keeps working through both shims.
 
-    Upload stores the YAML's ``tuning`` block as is. The Web UI then reads
+    Upload absorbs the YAML's Tune intent into workspace storage. The Web UI then reads
     ``GET /config`` (``get_legacy_config_view``) and writes it back through
     ``PUT /config`` (``absorb_legacy_tuning``) on its next save; the
     overrides fields and ``re_tune`` survive both and reach the tune job.

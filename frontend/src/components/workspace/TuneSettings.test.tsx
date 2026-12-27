@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Accordion } from "@/components/ui/accordion";
 import { N_TRIALS_PRESETS } from "./constants";
@@ -69,4 +69,15 @@ describe("TuneSettings", () => {
       }
     }
   });
+});
+
+it("does not submit fractional trials or timeout", () => {
+  const onChange = vi.fn();
+  renderTuneSettings({ tuningParams: { n_trials: 7, timeout: 31 }, onChange });
+  const inputs = screen.getAllByRole("textbox");
+  expect(inputs).toHaveLength(2);
+  for (const input of inputs) {
+    fireEvent.change(input, { target: { value: "1.5" } });
+  }
+  expect(onChange).not.toHaveBeenCalled();
 });

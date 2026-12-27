@@ -71,17 +71,17 @@ class TestExtractOverridesFromLegacyTuning:
     """Project the legacy nested ``config["tuning"]`` onto TuningOverrides."""
 
     def test_none_input_yields_empty_overrides(self) -> None:
-        o = extract_overrides_from_legacy_tuning(None)
+        o, _ = extract_overrides_from_legacy_tuning(None)
         assert isinstance(o, TuningOverrides)
         assert o.model_fields_set == set()
 
     def test_empty_dict_yields_empty_overrides(self) -> None:
-        o = extract_overrides_from_legacy_tuning({})
+        o, _ = extract_overrides_from_legacy_tuning({})
         assert isinstance(o, TuningOverrides)
         assert o.model_fields_set == set()
 
     def test_optuna_params_are_extracted(self) -> None:
-        o = extract_overrides_from_legacy_tuning(
+        o, _ = extract_overrides_from_legacy_tuning(
             {
                 "optuna": {
                     "params": {
@@ -99,7 +99,7 @@ class TestExtractOverridesFromLegacyTuning:
         assert o.model_fields_set == {"n_trials", "timeout", "direction"}
 
     def test_optuna_space_is_extracted(self) -> None:
-        o = extract_overrides_from_legacy_tuning(
+        o, _ = extract_overrides_from_legacy_tuning(
             {
                 "optuna": {
                     "params": {},
@@ -117,7 +117,7 @@ class TestExtractOverridesFromLegacyTuning:
         assert "space" in o.model_fields_set
 
     def test_evaluation_metrics_are_extracted(self) -> None:
-        o = extract_overrides_from_legacy_tuning(
+        o, _ = extract_overrides_from_legacy_tuning(
             {
                 "optuna": {"params": {}, "space": {}},
                 "evaluation": {"metrics": ["logloss", "brier"]},
@@ -128,7 +128,7 @@ class TestExtractOverridesFromLegacyTuning:
 
     def test_explicit_none_timeout_preserves_user_intent(self) -> None:
         """INV-T1 (P-0109 Q4): explicit ``None`` ≠ unset."""
-        o = extract_overrides_from_legacy_tuning(
+        o, _ = extract_overrides_from_legacy_tuning(
             {"optuna": {"params": {"timeout": None}, "space": {}}}
         )
         assert o.timeout is None
@@ -136,13 +136,13 @@ class TestExtractOverridesFromLegacyTuning:
 
     def test_malformed_input_falls_back_to_empty(self) -> None:
         """Invalid scalar types (e.g. n_trials="50") fall back to empty."""
-        o = extract_overrides_from_legacy_tuning(
+        o, _ = extract_overrides_from_legacy_tuning(
             {"optuna": {"params": {"n_trials": "fifty"}, "space": {}}}
         )
         assert o.model_fields_set == set()
 
     def test_non_dict_value_is_ignored(self) -> None:
-        o = extract_overrides_from_legacy_tuning("not a dict")
+        o, _ = extract_overrides_from_legacy_tuning("not a dict")
         assert o.model_fields_set == set()
 
 

@@ -217,15 +217,26 @@ async function loadPreset(page: Page, name: string): Promise<void> {
   await expect(page.getByText(`Preset "${name}" loaded`).first()).toBeVisible();
 }
 
-async function importConfig(page: Page, config: Record<string, unknown>) {
-  await page
-    .locator('input[type="file"][accept=".yaml,.yml,.json"]')
-    .setInputFiles({
-      name: "import.json",
-      mimeType: "application/json",
-      buffer: Buffer.from(JSON.stringify(config)),
+async function seedOldEmptyTuningPreset(page: Page): Promise<void> {
+  const config = await getConfig(page.request);
+  delete config.data;
+  delete config.features;
+  await page.evaluate((config) => {
+    const key = "lizystudio-config-presets";
+    const presets = JSON.parse(localStorage.getItem(key) ?? "[]");
+    presets.push({
+      name: "old-empty-tuning",
+      config: { ...config, tuning: {} },
+      createdAt: new Date().toISOString(),
     });
-  await expect(page.getByText("Config imported").first()).toBeVisible();
+    localStorage.setItem(key, JSON.stringify(presets));
+  }, config);
+  await page.reload();
+  await page.waitForLoadState("networkidle");
+  const stored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("lizystudio-config-presets") ?? "[]"),
+  );
+  expect(stored.find((preset: { name: string }) => preset.name === "old-empty-tuning")?.config.tuning).toEqual({});
 }
 
 async function snapshotTrials(request: APIRequestContext): Promise<unknown> {
@@ -505,28 +516,9 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     // New-view preset: the cached answer, which has no tuning key.
     await savePreset("new-view");
 
-    // Old preset: a raw `tuning: {}` imported, so GET (and the cache after
-    // the import) holds it, then saved.
-    const old = { ...(await getConfig(request)), tuning: {} };
-    await page
-      .locator('input[type="file"][accept=".yaml,.yml,.json"]')
-      .setInputFiles({
-        name: "old.json",
-        mimeType: "application/json",
-        buffer: Buffer.from(JSON.stringify(old)),
-      });
-    await expect(page.getByText("Config imported")).toBeVisible();
+    // Seed an old preset directly, since imports now absorb empty tuning.
+    await seedOldEmptyTuningPreset(page);
     await quiesce(page, request);
-    expect((await getConfig(request)).tuning).toEqual({});
-    await expect
-      .poll(async () =>
-        page.evaluate(() => {
-          const raw = localStorage.getItem("lizystudio-config-presets");
-          return raw === null ? 0 : (JSON.parse(raw) as unknown[]).length;
-        }),
-      )
-      .toBe(1);
-    await savePreset("old-empty-tuning");
     const stored = await page.evaluate(
       () =>
         JSON.parse(localStorage.getItem("lizystudio-config-presets") ?? "[]") as {
@@ -558,16 +550,15 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
       expect("tuning" in (await getConfig(request))).toBe(false);
     }
 
-    // P-0131: a preset takes over the current `features`, so this one equals
-    // the imported config it was saved from, and nothing is written.
-    await loadAndCount("old-empty-tuning", 0);
+    // The old preset differs from the stored view by its empty tuning key.
+    await loadAndCount("old-empty-tuning", 1);
 
     // P-0131: the server leaves `tuning` out while Tune is off, and a preset
     // without the key asks for no more than that, so its second load in a row
     // writes nothing. The old preset's `tuning: {}` is never what is stored
     // after a load, so each of its loads still differs.
     for (const [name, puts] of [
-      ["new-view", 1],
+      ["new-view", 0],
       ["new-view", 0],
       ["old-empty-tuning", 1],
       ["old-empty-tuning", 1],
@@ -592,10 +583,9 @@ test.describe("Config write answer is the stored view (P-0124, P-0122)", () => {
     request,
   }, testInfo) => {
     await seed(page, request, testInfo);
-    // An old preset holding `tuning: {}` (import + Save Preset).
-    await importConfig(page, { ...(await getConfig(request)), tuning: {} });
+    // Seed the legacy preset and reload the hook.
+    await seedOldEmptyTuningPreset(page);
     await quiesce(page, request);
-    await savePresetAs(page, "old-empty-tuning");
 
     await loadPreset(page, "old-empty-tuning");
     await quiesce(page, request);

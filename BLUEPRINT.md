@@ -986,6 +986,7 @@ Fit タブと Tune タブは**同一の Config オブジェクト**の異なる�
 
 - `GET /api/workspace/config/tuning-snapshot` → `{tuning_effective: dict, tuning_defaults: dict}`（PR-4a #519）
 - `PUT /api/workspace/config/tuning-overrides` body は sparse `TuningOverrides`、`ws.tuning_overrides` を outright replace、新 effective を echo（PR-4a #519）
+- **置き場所は 1 つ（P-0139、INV-TS1〜3）:** `n_trials`、`timeout`、`direction`、`space`、`evaluation_metrics` は `ws.tuning_overrides` だけに置き、`ws.config["tuning"]` は、ないか `{"re_tune": <dict>}` だけ。config を書く route（`PUT` / `PATCH /config`、upload、body を持つ Fit / Tune）は、2 つを同じ lock の中で 1 度に置く。`GET /config`、書き込みの答え、書き出し、body のない validate、snapshot、Tune の job は、1 度に取った組から作る
 - 既存 `GET/PUT /api/workspace/config` は legacy compat shim 経由でそのまま動作（PR-4b #520）— on-disk persist シェイプは v2 のまま、`STUDIO_FORMAT_VERSION` は 2 据え置き
 
 ```
@@ -1235,8 +1236,8 @@ Model Panel 下部の sticky footer に配置（タブ共通、常時表示）�
 
 | 操作 | コンポーネント | 説明 |
 |------|-------------|------|
-| Import YAML | Button → ファイル選択ダイアログ | YAML/JSON ファイルを読み込み、`POST /api/workspace/config/upload` で送信。data / features / split の値は Data Panel の state に反映（Target/Task/CV 等を更新）、model / training / evaluation / calibration / tuning は Model Panel の Config に反映 |
-| Export YAML | Button → ダウンロード | `GET /api/workspace/config/download` で現在の全 Config を YAML としてダウンロード |
+| Import YAML | Button → ファイル選択ダイアログ | YAML/JSON ファイルを読み込み、`POST /api/workspace/config/upload` で送信。data / features / split の値は Data Panel の state に反映（Target/Task/CV 等を更新）、model / training / evaluation / calibration / tuning は Model Panel の Config に反映。`tuning` のないファイルは、Tune の設定を既定に戻す。使えない Tune の項目があれば、その path を toast で示す（P-0139） |
+| Export YAML | Button → ダウンロード | `GET /api/workspace/config/download` で現在の全 Config を YAML としてダウンロード。画面で触った Tune の設定を含む（P-0139） |
 | Raw Config | Button → Dialog | フル Config を YAML テキストで表示するモーダル。読み取り専用。コピーボタン付き |
 
 ##### Undo/Redo + Preset（H-0060）
@@ -2533,10 +2534,10 @@ Workspace の揮発状態を管理する。
 | GET | `/api/workspace/config/defaults` | 完全なデフォルト Config を返す（query: `task`, `target`）(H-0025) |
 | GET | `/api/workspace/config` | 現在の Config を返す（legacy compat — `tuning` block は `ws.tuning_overrides` から sparse 投影し、保存済みの dict の `tuning.re_tune` を横に置く。P-0122） |
 | PUT | `/api/workspace/config` | Config を更新（バリデーション付き）。保存できたら 200 `{config, validation_errors}`（`validation_errors` は warning / info だけ）、blocking なエラーがあれば保存せず 422 Problem Details（P-0110、§6.1.1）。body 内の `tuning` block は `absorb_legacy_tuning` 経由で `ws.tuning_overrides` に吸収される (P-0109 PR-4b 互換 shim)。`tuning` key の無い body は overrides と保存済みの `re_tune` を保ち、`tuning` key の有る body は両方を置き換える（`re_tune` は dict のときだけ残る。P-0122）。200 の `config` は body ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124 INV-W1）。`validation_errors` は送られた body の検証結果 |
-| PATCH | `/api/workspace/config` | Config を部分更新（指定キーのみマージ）（H-0037）。200 の `config` は保存の view で、次の `GET /api/workspace/config` と等しい（P-0124） |
-| POST | `/api/workspace/config/validate` | Config dict をバリデーションのみ行う |
-| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。job が slot を持つ間は 409 `WORKSPACE_LOCKED`（P-0129）。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
-| GET | `/api/workspace/config/download` | 現在の Config を YAML でダウンロード |
+| PATCH | `/api/workspace/config` | Config を部分更新（指定キーのみマージ）（H-0037）。ops は保存の view に当て、変わった `tuning` は `PUT` と同じく Tune の設定に取り込む。`tuning` を消すと既定に戻る。ない path の `unset` は何もしない（P-0139）。200 の `config` は保存の view で、次の `GET /api/workspace/config` と等しい（P-0124） |
+| POST | `/api/workspace/config/validate` | Config dict をバリデーションのみ行う。body がなければ、保存の view を、同じ時点の data で検証する（P-0139） |
+| POST | `/api/workspace/config/upload` | YAML/JSON ファイルから読み込み。200 と 422 は `PUT /api/workspace/config` と同じ（200 = 保存済み、blocking なエラーは 422 Problem Details。P-0110）。ファイルが読めない・parse できないときは 400。job が slot を持つ間は 409 `WORKSPACE_LOCKED`（P-0129）。`tuning` は `PUT` と同じく Tune の設定に取り込む（P-0139）。`tuning` がなければ既定に戻す。200 の `config` は読んだ file ではなく保存の view で、次の `GET /api/workspace/config` と等しい（P-0124）。`validation_errors` は読んだ file の検証結果 |
+| GET | `/api/workspace/config/download` | 保存の view（`GET /api/workspace/config` と同じ config）を YAML でダウンロード（P-0139） |
 | GET | `/api/workspace/config/tuning-snapshot` | Tune タブ用の effective + defaults 同梱応答 `{tuning_effective, tuning_defaults}`（P-0109 PR-4a / SSOT 読み path） |
 | PUT | `/api/workspace/config/tuning-overrides` | sparse `TuningOverrides` を `ws.tuning_overrides` に outright replace。新 effective を echo（P-0109 PR-4a / SSOT 書き path） |
 
@@ -2631,6 +2632,8 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | `suggested_fix` | `str \| null` (default `null`) | 警告に対する具体的な置換アクション。Frontend では yellow banner の二行目に表示 |
 
 **Block 判定ルール (P-0100 / P-0110):** `_blocking_errors([entry, ...])` ヘルパが Service / API 層共通で `severity == "error"` のみを抽出し、`POST /fit` / `POST /tune` / `PUT /config` / `POST /config/upload` の 422 判定に使う。`PUT /config` / `POST /config/upload` の 422 は warning を含む全 entry を `validation_errors` に載せる。`POST /fit` / `POST /tune` の 422 は blocking な entry だけを載せる。`severity` 未設定の旧 ValidationError は backward-compat のため `"error"` 扱い。
+
+**使わない Tune の設定 (P-0139):** backend の検証を通った config の `tuning` に、Workspace が持てない項目（`tuning.model_params`、`tuning.training`、知らない key、型の合わない値など）があれば、項目ごとに `severity="warning"` の entry を返す。`path` は項目の場所。その項目だけを捨て、ほかは保存する。
 
 **Metric-compat watchlist (P-0101):** `task=regression` のとき以下の組み合わせは `severity="warning"` で auto-disable される:
 

@@ -70,6 +70,9 @@ note below:
 
 On `PUT /config` and `POST /config/upload`, `validation_errors` carries every
 entry, warnings included; only `severity: "error"` entries cause the 422.
+A Tune setting that LizyStudio cannot hold, such as `tuning.model_params`,
+`tuning.training`, an unknown key or a `timeout` of `1.5`, is a warning whose
+`path` names it: that setting is not used, and the others are saved (P-0139).
 `POST /fit` and `POST /tune` list the blocking entries only.
 
 **Ordering on `POST /fit` and `POST /tune`.** An inline `{"config": ...}`
@@ -161,10 +164,10 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/workspace/config/defaults` | Default config (query: `task`, `target`) |
 | GET | `/api/workspace/config` | Current config |
 | PUT | `/api/workspace/config` | Replace config. `200 {config, validation_errors}` when saved (`validation_errors` holds warnings only, for the submitted body); `422` Problem Details when a blocking entry refuses it; `409 WORKSPACE_LOCKED` while a job is pending, running or paused. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the body (P-0124). A body without a `tuning` key keeps the Tune overrides and the stored `tuning.re_tune`; a `tuning` block replaces both (P-0122) |
-| PATCH | `/api/workspace/config` | Partial config update. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
-| POST | `/api/workspace/config/validate` | Validate config (dry run) |
-| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
-| GET | `/api/workspace/config/download` | Download config as YAML |
+| PATCH | `/api/workspace/config` | Partial config update. The operations apply to the stored view; a changed `tuning` replaces the Tune settings as in `PUT /api/workspace/config`, and removing it restores the defaults. An `unset` of a path that is not there does nothing (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
+| POST | `/api/workspace/config/validate` | Validate config (dry run). Without a body: the stored view, with the data loaded at that moment (P-0139) |
+| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). Its `tuning` replaces the Tune settings; a file without one restores the defaults (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
+| GET | `/api/workspace/config/download` | Download the stored view, the config of `GET /api/workspace/config`, as YAML. It includes the Tune settings (P-0139) |
 | GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109) |
 | PUT | `/api/workspace/config/tuning-overrides` | Replace everything the user set for the Tune. A setting that the body leaves out uses the default; one that it holds counts as set by the user, also when it equals the default or is `timeout: null`. An unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers `{tuning_effective}` (P-0109) |
 
