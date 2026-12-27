@@ -87,7 +87,12 @@ def validate_path_within(path: Path, allowed_root: Path) -> Path:
 def resolve_user_path(path: Path) -> Path:
     """Resolve a user path and enforce the configured root and hidden-name policy."""
     root = ALLOWED_FILES_ROOT.resolve()
-    outside = f"Choose a path within allowed root {root} (LIZYSTUDIO_FILES_ROOT)."
+    displayed_root = (
+        str(root).encode("utf-8", errors="backslashreplace").decode("utf-8")
+    )
+    outside = (
+        f"Choose a path within allowed root {displayed_root} (LIZYSTUDIO_FILES_ROOT)."
+    )
     try:
         # Strict resolution reports loops and filesystem errors. Missing
         # destinations are valid for exports, so resolve those non-strictly.

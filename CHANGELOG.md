@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The progress WebSocket accepts a page of the server's own origin on every port, so live progress also works with `--port` (P-0138). Before, only the ports 8501 and 5173 did.
-- `POST /api/jobs/{id}/export` answers with an absolute `exported_path` (P-0138).
+- `POST /api/jobs/{id}/export` answers with an absolute `exported_path`, except for a relative name in a working directory whose own name is not UTF-8 (P-0138).
 
 ### Fixed
 

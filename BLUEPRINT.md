@@ -3506,7 +3506,7 @@ LizyStudio は localhost 専用のデスクトップツールであるが、以�
   - symlink をたどった先が `LIZYSTUDIO_FILES_ROOT`（既定は home）の中にあり、root から先に、名前が `.` で始まる要素がないこと。root 自身が隠し folder なのは構わない
   - 確かめて返った path を開く。`/api/files` は、通らない項目を、種類や大きさを調べる前に一覧から除く
   - export は、書き出す先も確かめる: report はファイル、model は、すでにある folder の直下の symlink
-  - 断るときの message は、直し方と root を示し、たどった先の path は示さない
+  - 断るときの message は、直し方と `LIZYSTUDIO_FILES_ROOT` を示し、範囲外のときは root も示す（UTF-8 にできない文字は `\` で始まる形で書く）。たどった先の path は示さない
 - それ以外（jobs directory、推論の記録、静的ファイル）は、`validate_path_within` で解決パスを確かめる
 
 ### 11.4 HTTP ヘッダー
