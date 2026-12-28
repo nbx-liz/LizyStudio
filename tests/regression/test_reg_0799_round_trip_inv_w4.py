@@ -127,6 +127,30 @@ def test_view_round_trip_keeps_tune_state(client: TestClient, row: str) -> None:
     assert _get(client)["training"]["seed"] == 5
 
 
+@pytest.mark.parametrize("setting", ["timeout", "direction"])
+def test_download_upload_keeps_explicit_null_beside_n_trials(
+    client: TestClient, setting: str
+) -> None:
+    base = _defaults(client)
+    tuning = {"optuna": {"params": {"n_trials": 7, setting: None}}}
+    _put(client, _with_tuning(base, tuning))
+    before = _fingerprint(client)
+    assert before["user_set_paths"] == sorted(["n_trials", setting])
+
+    exported = client.get("/api/workspace/config/download")
+    assert exported.status_code == 200, exported.text
+    # Clear the overrides so only the file can restore the explicit null.
+    _put(client, _with_tuning(base, None))
+    assert _fingerprint(client)["user_set_paths"] == []
+
+    restored = client.post(
+        "/api/workspace/config/upload",
+        files={"file": ("config.yaml", exported.content)},
+    )
+    assert restored.status_code == 200, restored.text
+    assert _fingerprint(client) == before
+
+
 def test_overrides_endpoint_agreeing_direction_survives_round_trip(
     client: TestClient,
 ) -> None:
