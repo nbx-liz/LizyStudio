@@ -17,6 +17,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel  # noqa: F401
 
 import lizystudio.security as security
+from lizystudio.api._config_yaml import dump_config_yaml
 from lizystudio.api._lifecycle_http import (
     LIFECYCLE_WAIT_INTERVAL,
     LIFECYCLE_WAIT_TIMEOUT,
@@ -629,7 +630,7 @@ def config_download(
     """Download the current config as YAML."""
     if not ws.config:
         raise WorkspaceNoConfigError()
-    content = yaml.dump(ws.config, default_flow_style=False, allow_unicode=True)
+    content = dump_config_yaml(ws.config)
     return Response(
         content=content,
         media_type="application/x-yaml",
