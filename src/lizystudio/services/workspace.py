@@ -150,6 +150,14 @@ class WorkspaceState:
         with self._lock:
             self.tuning_overrides = overrides
 
+    def set_config_and_overrides(
+        self, config: dict[str, Any], overrides: TuningOverrides | None
+    ) -> None:
+        """Publish the config and its Tune intent as one workspace state."""
+        with self._lock:
+            self.config = config
+            self.tuning_overrides = overrides
+
     # --- Launch inputs (P-0129) ---
 
     def launch_view(self) -> WorkspaceState:
@@ -325,6 +333,17 @@ def validate_config(ws: WorkspaceState, config: dict[str, Any]) -> list[dict[str
     # so the banner advises but does not block — the user can still fit
     # if they accept that lizyml will skip those metrics mid-fold.
     normalized.extend(_workspace_metric_compatibility_errors(ws, config))
+    if not raw_errors:
+        _, dropped = extract_overrides_from_legacy_tuning(config.get("tuning"))
+        normalized.extend(
+            {
+                "path": path,
+                "message": "LizyStudio does not use this Tune setting.",
+                "severity": "warning",
+                "suggested_fix": None,
+            }
+            for path in dropped
+        )
     return normalized
 
 
@@ -534,10 +553,10 @@ def apply_config_patch(
         path = op_dict.get("path", "")
         value = op_dict.get("value")
 
-        if op not in _ALLOWED_OPS:
+        if not isinstance(op, str) or op not in _ALLOWED_OPS:
             msg = f"Unsupported op: {op!r}. Allowed: {sorted(_ALLOWED_OPS)}"
             raise ValueError(msg)
-        if not _PATH_RE.match(path):
+        if not isinstance(path, str) or not _PATH_RE.match(path):
             msg = f"Invalid path: {path!r}"
             raise ValueError(msg)
         if "__" in path:
@@ -560,6 +579,8 @@ def _apply_single_op(
     current = target
     for part in parts[:-1]:
         if part not in current or not isinstance(current[part], dict):
+            if op == "unset":
+                return
             current[part] = {}
         current = current[part]
 
@@ -591,54 +612,82 @@ def _apply_single_op(
 
 def extract_overrides_from_legacy_tuning(
     tuning: Any,
-) -> TuningOverrides:
-    """Project a legacy ``config["tuning"]`` block onto :class:`TuningOverrides`.
+) -> tuple[TuningOverrides, list[str]]:
+    """Extract supported Tune fields and name every discarded setting.
 
-    The legacy shape is nested
-    (``{optuna: {params, space}, evaluation, model_params, training}``);
-    :class:`TuningOverrides` is flat (``n_trials``, ``timeout``,
-    ``direction``, ``space``, ``evaluation_metrics``). Only the
-    intersection maps cleanly — ``model_params`` / ``training`` are
-    LizyML-specific overrides that the Tune-tab snapshot does not
-    expose. PR-4b widens this mapping (or moves storage) once the
-    architectural rename ships.
-
-    ``None`` / missing / malformed input is tolerated: an empty
-    :class:`TuningOverrides` is returned rather than raising. This keeps
-    the snapshot endpoint robust to fresh workspaces and in-progress
-    edits.
-
-    Each scalar field is added to ``model_fields_set`` only when present
-    in the input — so a workspace that has never set ``timeout``
-    presents as "not touched" rather than as "explicit None", preserving
-    the INV-T1 distinction.
+    Empty containers clear the associated intent without a warning.
+    Validate fields independently so an invalid value cannot discard a
+    neighbouring valid setting.
     """
-    if not isinstance(tuning, dict):
-        return TuningOverrides()
+    dropped: list[str] = []
     data: dict[str, Any] = {}
+
+    def keep(field: str, value: Any, path: str) -> None:
+        try:
+            validated = TuningOverrides.model_validate({field: value})
+        except ValidationError:
+            dropped.append(path)
+        else:
+            data[field] = getattr(validated, field)
+
+    if not isinstance(tuning, dict):
+        if tuning is not None:
+            dropped.append("tuning")
+        return TuningOverrides(), dropped
+
+    for key in tuning:
+        if key not in ("optuna", "evaluation", "re_tune"):
+            dropped.append(f"tuning.{key}")
     optuna = tuning.get("optuna")
     if isinstance(optuna, dict):
+        for key in optuna:
+            if key not in ("params", "space"):
+                dropped.append(f"tuning.optuna.{key}")
         params = optuna.get("params")
         if isinstance(params, dict):
-            for key in ("n_trials", "timeout", "direction"):
-                if key in params:
-                    data[key] = params[key]
+            for key, value in params.items():
+                path = f"tuning.optuna.params.{key}"
+                if key in ("n_trials", "timeout", "direction"):
+                    keep(key, value, path)
+                else:
+                    dropped.append(path)
+        elif params is not None:
+            dropped.append("tuning.optuna.params")
         space = optuna.get("space")
-        if isinstance(space, dict) and space:
-            data["space"] = {k: v for k, v in space.items() if isinstance(v, dict)}
+        if isinstance(space, dict):
+            rows: dict[str, dict[str, Any]] = {}
+            for key, value in space.items():
+                if not isinstance(value, dict):
+                    dropped.append(f"tuning.optuna.space.{key}")
+                    continue
+                try:
+                    validated = TuningOverrides.model_validate({"space": {key: value}})
+                except ValidationError:
+                    dropped.append(f"tuning.optuna.space.{key}")
+                else:
+                    rows.update(validated.space)
+            if rows:
+                data["space"] = rows
+        elif space is not None:
+            dropped.append("tuning.optuna.space")
+    elif optuna is not None:
+        dropped.append("tuning.optuna")
     evaluation = tuning.get("evaluation")
     if isinstance(evaluation, dict):
+        for key in evaluation:
+            if key != "metrics":
+                dropped.append(f"tuning.evaluation.{key}")
         metrics = evaluation.get("metrics")
         if isinstance(metrics, list):
-            data["evaluation_metrics"] = list(metrics)
-    try:
-        return TuningOverrides.model_validate(data)
-    except ValidationError:
-        # Malformed legacy state (e.g. n_trials="50" as a string from an
-        # ancient persisted workspace) — fall back to an empty intent so
-        # the snapshot endpoint still answers and the frontend can
-        # re-establish the state via a fresh PUT.
-        return TuningOverrides()
+            keep("evaluation_metrics", metrics, "tuning.evaluation.metrics")
+        elif metrics is not None:
+            dropped.append("tuning.evaluation.metrics")
+    elif evaluation is not None:
+        dropped.append("tuning.evaluation")
+    re_tune = tuning.get("re_tune")
+    if re_tune is not None and not isinstance(re_tune, dict):
+        dropped.append("tuning.re_tune")
+    return TuningOverrides.model_validate(data), dropped
 
 
 def materialize_overrides_into_legacy_tuning(
@@ -730,10 +779,11 @@ def get_tuning_snapshot(ws: WorkspaceState) -> dict[str, Any]:
     ``useTuningSnapshot`` subscription drives both the read view and
     the badge state.
     """
-    task = _current_task(ws)
-    overrides = _current_overrides(ws)
-    effective = ws.backend.compute_effective_tuning(task, overrides)
-    defaults = ws.backend.get_tuning_defaults(task)
+    view = ws.launch_view()
+    task = _current_task(view)
+    overrides = _current_overrides(view)
+    effective = view.backend.compute_effective_tuning(task, overrides)
+    defaults = view.backend.get_tuning_defaults(task)
     return {
         "tuning_effective": effective.model_dump(mode="json"),
         "tuning_defaults": dataclasses.asdict(defaults),
@@ -791,13 +841,16 @@ def get_legacy_config_view(ws: WorkspaceState) -> dict[str, Any]:
     so tune jobs run with full optuna params + space regardless of
     sparseness here.
     """
-    if not isinstance(ws.config, dict):
+    return legacy_config_from_view(ws.launch_view())
+
+
+def legacy_config_from_view(view: WorkspaceState) -> dict[str, Any]:
+    """Build the sparse stored view from an already captured state."""
+    if not isinstance(view.config, dict):
         return {}
-    overrides = ws.tuning_overrides
-    if overrides is None:
-        return dict(ws.config)
+    overrides = _current_overrides(view)
     fields_set = overrides.model_fields_set
-    out = dict(ws.config)
+    out = {k: v for k, v in view.config.items() if k != "tuning"}
     optuna_params: dict[str, Any] = {}
     if "n_trials" in fields_set:
         optuna_params["n_trials"] = overrides.n_trials
@@ -815,18 +868,12 @@ def get_legacy_config_view(ws: WorkspaceState) -> dict[str, Any]:
         tuning["optuna"] = optuna
     if "evaluation_metrics" in fields_set and overrides.evaluation_metrics is not None:
         tuning["evaluation"] = {"metrics": list(overrides.evaluation_metrics)}
+    re_tune = _stored_re_tune(view.config)
+    if re_tune is not None:
+        tuning["re_tune"] = re_tune
     if tuning:
-        # Issue #734: ``re_tune`` is not a ``TuningOverrides`` field, so
-        # :func:`absorb_legacy_tuning` keeps it in ``ws.config["tuning"]``.
-        # Show it beside the synthesised block so a round-trip through
-        # ``GET /config`` (presets, the Tune button's body, cv-change
-        # re-syncs) keeps it. With nothing synthesised, ``out`` already
-        # holds the stored block unchanged.
-        re_tune = _stored_re_tune(ws.config)
-        if re_tune is not None:
-            tuning["re_tune"] = re_tune
         out["tuning"] = tuning
-    return out
+    return copy.deepcopy(out)
 
 
 def _stored_re_tune(config: dict[str, Any]) -> dict[str, Any] | None:
@@ -838,7 +885,9 @@ def _stored_re_tune(config: dict[str, Any]) -> dict[str, Any] | None:
     return re_tune if isinstance(re_tune, dict) else None
 
 
-def absorb_legacy_tuning(ws: WorkspaceState, config: dict[str, Any]) -> dict[str, Any]:
+def absorb_legacy_tuning(
+    ws: WorkspaceState, config: dict[str, Any]
+) -> tuple[dict[str, Any], TuningOverrides | None]:
     """Extract ``config["tuning"]`` into ``ws.tuning_overrides`` (P-0109 PR-4b).
 
     Compat shim for legacy PUT /config payloads. The pre-PR-5 frontend
@@ -857,10 +906,10 @@ def absorb_legacy_tuning(ws: WorkspaceState, config: dict[str, Any]) -> dict[str
     the overrides. Only ``re_tune`` is kept: other non-overrides keys would be mined
     by ``materialize_overrides_into_legacy_tuning`` and resurrected.
 
-    Returns a fresh dict (input is not mutated).
+    Returns the config and overrides to publish together without writing state.
     """
     if not isinstance(config, dict):
-        return {}
+        return {}, ws.tuning_overrides
     if "tuning" not in config:
         # Like the overrides, a stored ``re_tune`` survives a body that
         # does not mention ``tuning`` at all.
@@ -868,21 +917,19 @@ def absorb_legacy_tuning(ws: WorkspaceState, config: dict[str, Any]) -> dict[str
         stored = _stored_re_tune(ws.config) if isinstance(ws.config, dict) else None
         if stored is not None:
             kept["tuning"] = {"re_tune": copy.deepcopy(stored)}
-        return kept
+        return kept, ws.tuning_overrides
     tuning = config["tuning"]
-    task = config.get("task") if "task" in config else _current_task(ws)
-    overrides = _drop_derived_direction(
-        ws, str(task or ""), extract_overrides_from_legacy_tuning(tuning)
-    )
+    task = config.get("task")
+    extracted, _ = extract_overrides_from_legacy_tuning(tuning)
+    overrides = _drop_derived_direction(ws, str(task or ""), extracted)
     # Always store the absorbed overrides — even an empty intent is a
     # meaningful "user cleared tune state" signal. ``None`` is reserved
     # for "never touched" (post-reset, fresh workspace).
-    ws.set_tuning_overrides(overrides)
     stripped = {k: v for k, v in config.items() if k != "tuning"}
     re_tune = _stored_re_tune(config)
     if re_tune is not None:
         stripped["tuning"] = {"re_tune": copy.deepcopy(re_tune)}
-    return stripped
+    return stripped, overrides
 
 
 def _drop_derived_direction(
@@ -897,6 +944,13 @@ def _drop_derived_direction(
     than Studio dropping it silently (DC1).
     """
     if overrides.direction is None:
+        return overrides
+    current = ws.tuning_overrides
+    if (
+        current is not None
+        and "direction" in current.model_fields_set
+        and current.direction == overrides.direction
+    ):
         return overrides
     without = TuningOverrides.model_validate(
         {

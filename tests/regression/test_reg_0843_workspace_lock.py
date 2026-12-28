@@ -233,7 +233,7 @@ def test_nothing_falls_between_the_checks_and_the_write(
 ) -> None:
     """A launch or a reset waits for a write that has passed its checks."""
     setter = {"overrides": "set_tuning_overrides", "path": "set_data"}.get(
-        kind, "set_config"
+        kind, "set_config_and_overrides"
     )
     gate = Gate()
     monkeypatch.setattr(env.ws, setter, gate.wrap(getattr(env.ws, setter)))
@@ -424,9 +424,9 @@ def test_two_patches_at_once_both_land(
         ops = [{"op": "set", "path": path, "value": value}]
         return env.client.patch("/api/workspace/config", json={"ops": ops})
 
-    real = env.ws.set_config
+    real = env.ws.set_config_and_overrides
     first_saves = Gate()
-    monkeypatch.setattr(env.ws, "set_config", first_saves.wrap(real))
+    monkeypatch.setattr(env.ws, "set_config_and_overrides", first_saves.wrap(real))
     gate.release.set()
     first = Call(lambda: patch("split.n_splits", 9))
     first_saves.wait_reached()  # it has read the config, and not written yet

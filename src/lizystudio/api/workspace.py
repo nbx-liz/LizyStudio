@@ -84,6 +84,7 @@ from lizystudio.services.training import (
 )
 from lizystudio.services.workspace import (
     WorkspaceState,
+    _same_json,
     absorb_legacy_tuning,
     apply_config_patch,
     get_backend_name,
@@ -92,6 +93,7 @@ from lizystudio.services.workspace import (
     get_legacy_config_view,
     get_tuning_snapshot,
     get_workspace,
+    legacy_config_from_view,
     load_config_from_file,
     materialize_tuning_for_job,
     relaunch_rule_errors,
@@ -475,7 +477,7 @@ def config_update(
     # consistent, then store the stripped config so the workspace
     # never holds two copies of the same intent.
     with workspace_write(ws, job_store, epoch=epoch):
-        ws.set_config(absorb_legacy_tuning(ws, body))
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, body))
     # P-0124 (INV-W1): answer with the stored view, the same function
     # GET /config uses, never the request body. ``validation_errors``
     # stays the result for the submitted body, computed before absorb.
@@ -510,10 +512,18 @@ def config_patch(
         if not isinstance(ops, list):
             raise InvalidPatchError("'ops' must be a list")
         try:
-            patched = apply_config_patch(ws.config, ops)
+            stored = get_legacy_config_view(ws)
+            patched = apply_config_patch(stored, ops)
         except ValueError as exc:
             raise InvalidPatchError(str(exc)) from exc
-        ws.set_config(patched)
+        # Presence and value both matter: absent and null are distinct.
+        if ("tuning" in stored) == ("tuning" in patched) and _same_json(
+            stored.get("tuning"), patched.get("tuning")
+        ):
+            patched.pop("tuning", None)
+        else:
+            patched.setdefault("tuning", None)
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, patched))
     # P-0124 (INV-W1): the stored view, as GET /config returns it.
     return {"config": get_legacy_config_view(ws)}
 
@@ -574,9 +584,15 @@ def config_validate(
 
     If no body is provided, validates the current workspace config.
     """
-    config = body if body is not None else ws.config
-    if not config:
-        raise WorkspaceNoConfigError()
+    if body is None:
+        ws = ws.launch_view()
+        if not ws.config:
+            raise WorkspaceNoConfigError()
+        config = legacy_config_from_view(ws)
+    else:
+        config = body
+        if not config:
+            raise WorkspaceNoConfigError()
     errors = validate_config(ws, config)
     return {"valid": len(_blocking_errors(errors)) == 0, "errors": errors}
 
@@ -613,7 +629,8 @@ async def config_upload(
     errors = validate_config(ws, config)
     _raise_if_blocking(errors)
     with workspace_write(ws, job_store, epoch=epoch):
-        ws.set_config(config)
+        config.setdefault("tuning", None)
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, config))
     # P-0124 (INV-W1): the stored view, as GET /config returns it;
     # ``validation_errors`` is the result for the file that was read.
     return {"config": get_legacy_config_view(ws), "validation_errors": errors}
@@ -624,9 +641,15 @@ def config_download(
     ws: WorkspaceState = Depends(get_workspace),
 ) -> Response:
     """Download the current config as YAML."""
-    if not ws.config:
+    view = ws.launch_view()
+    if not view.config:
         raise WorkspaceNoConfigError()
-    content = yaml.dump(ws.config, default_flow_style=False, allow_unicode=True)
+    content = yaml.dump(
+        legacy_config_from_view(view),
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
+    )
     return Response(
         content=content,
         media_type="application/x-yaml",
@@ -689,7 +712,7 @@ def workspace_fit(
         # the storage rename stays consistent through every config-set
         # entry point.
         with launch_write(ws, job_store, epoch=epoch):
-            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            ws.set_config_and_overrides(*absorb_legacy_tuning(ws, candidate))
             view = ws.launch_view()
     else:
         view = ws.launch_view()
@@ -775,7 +798,7 @@ def workspace_tune(
         # P-0109 PR-4b: divert any ``tuning`` block into
         # ``ws.tuning_overrides``; same compat shim as workspace_fit.
         with launch_write(ws, job_store, epoch=epoch):
-            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            ws.set_config_and_overrides(*absorb_legacy_tuning(ws, candidate))
             view = ws.launch_view()
     else:
         view = ws.launch_view()

@@ -254,3 +254,17 @@ class TestDeepNesting:
         )
         assert "c" not in result["a"]["b"]
         assert result["a"]["b"]["d"] == 2
+
+
+@pytest.mark.parametrize("config", [{}, {"a": 7}, {"a": {"b": 7}}])
+def test_unset_missing_or_scalar_parent_is_noop(config: dict[str, Any]) -> None:
+    assert apply_config_patch(config, [{"op": "unset", "path": "a.b.c"}]) == config
+
+
+@pytest.mark.parametrize("op", [{"op": [], "path": "a"}, {"op": "set", "path": 7}])
+def test_nonstring_op_or_path_returns_422(client: Any, op: dict[str, Any]) -> None:
+    _set_valid_config(client)
+    before = client.get("/api/workspace/config").json()
+    r = client.patch("/api/workspace/config", json={"ops": [op]})
+    assert (r.status_code, r.json()["code"]) == (422, "INVALID_PATCH")
+    assert client.get("/api/workspace/config").json() == before

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A deployment behind a proxy that ends TLS has to list its public origin (P-0138).** The README has always asked for it. Unless the proxy passes the scheme on, writes from the page now answer `403 ORIGIN_NOT_ALLOWED` without it.
 - **A `*`, or a value that is not an origin, in those two variables stops the server at its start (P-0138).** The message names the variable.
 - **Hidden files and folders can no longer be read by path or exported to (P-0138).** This includes a visible link whose target lies in a hidden folder, as git-annex makes them. To work in a hidden folder, make it the root: `LIZYSTUDIO_FILES_ROOT=~/.data`.
+- **Importing a config file now also sets the Tune settings (P-0139, #799).** A file without any restores the defaults of the Tune. Files that v0.13.0 or older exported usually lack what you had changed on the Tune tab, except Re-tune, so importing one resets those settings; export again with this version to keep them.
+- **Tune settings that the backend accepts but LizyStudio cannot use are ignored, with a warning (P-0139).** This includes `tuning.model_params` and `tuning.training`, which reached the next Tune in some cases before. Write them as `model.params` and `training`, which apply to a Fit as well. A setting that the backend refuses is still an error, and nothing is saved. `PATCH /api/workspace/config` ignores such settings as well, but its answer has no field for the warning.
+- **An API client that sets `direction` keeps it (P-0139).** A `direction` set through `PUT /api/workspace/config/tuning-overrides` no longer disappears when the config is saved again. When it disagrees with the metric that the Tune optimizes, the Tune fails, as a Tune started without a body already did.
 
 ### Security
 
@@ -25,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Exporting a config writes the Tune settings, and importing it applies them (P-0139, #799). Before, the file lacked the number of trials, the timeout, the metrics and the search space that you had set, and imported values were shown but not used by the Tune. The file keeps the order of the settings, because the first metric decides the direction of the Tune.
+- `PATCH /api/workspace/config` changes Tune settings, and a malformed `op` or `path` answers 422 instead of 500 (P-0139).
+- One Tune setting of the wrong type no longer erases all the others without a word (P-0139). The custom fields for the number of trials and the timeout accept whole numbers only.
+- `POST /api/workspace/config/validate` without a body checks the Tune settings that are in use (P-0139).
 - An export to a folder outside the allowed root answers `400 PATH_NOT_FOUND` instead of a 500, and the page shows the reason of a failed export (P-0138). The files that an export writes are checked as well, so a link in the target folder cannot lead the export elsewhere.
 - Inference by path opens the file that was checked, also when the submitted path is a link that changes in between (P-0138).
 
