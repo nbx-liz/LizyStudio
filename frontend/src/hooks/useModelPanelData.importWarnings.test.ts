@@ -31,7 +31,8 @@ vi.mock("@/api/workspace", () => ({
   validateConfig: vi.fn().mockResolvedValue({ errors: [] }),
 }));
 
-import { uploadConfig } from "@/api/workspace";
+import { updateConfig, uploadConfig } from "@/api/workspace";
+import { createControllableFunnel } from "@/test/fakeFunnel";
 
 function makeWrapper() {
   const queryClient = new QueryClient({
@@ -89,3 +90,77 @@ describe("import warning toast", () => {
     else expect(warning).toHaveBeenCalledWith(message);
   });
 });
+
+describe.each([false, true])(
+  "preset warning toast (funnel=%s)",
+  (viaFunnel) => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      localStorage.clear();
+    });
+
+    it.each([
+      { paths: [], message: null },
+      { paths: ["evaluation.metrics"], message: null },
+      {
+        paths: [
+          "tuning.model_params",
+          "evaluation.metrics",
+          "tuning.optuna.params.timeout",
+        ],
+        message:
+          'Preset "legacy" loaded. Not used: tuning.model_params, tuning.optuna.params.timeout',
+      },
+    ])(
+      "reports unused Tune settings for $paths",
+      async ({ paths, message }) => {
+        localStorage.setItem(
+          "lizystudio-config-presets",
+          JSON.stringify([
+            {
+              name: "legacy",
+              config: { model: { params: {} }, tuning: { model_params: {} } },
+              createdAt: "2026-12-28",
+            },
+          ]),
+        );
+        const success = vi.spyOn(toast, "success");
+        const warning = vi.spyOn(toast, "warning");
+        const saved = {
+          config: { model: { params: {} } },
+          validation_errors: paths.map((path) => ({
+            path,
+            severity: "warning" as const,
+            message: "Unused",
+            suggested_fix: null,
+          })),
+        };
+        const { funnel, enqueueWrite } = createControllableFunnel(() => ({
+          ok: true,
+          saved,
+        }));
+        if (!viaFunnel) vi.mocked(updateConfig).mockResolvedValueOnce(saved);
+        const { wrapper } = makeWrapper();
+        const { result } = renderHook(
+          () =>
+            useModelPanelData({
+              hasData: true,
+              writeFunnel: viaFunnel ? funnel : null,
+            }),
+          { wrapper },
+        );
+        await waitFor(() => expect(result.current.config).toBeDefined());
+        await act(async () => {
+          await result.current.handleLoadPreset("legacy");
+        });
+        expect(enqueueWrite).toHaveBeenCalledTimes(viaFunnel ? 1 : 0);
+        expect(updateConfig).toHaveBeenCalledTimes(viaFunnel ? 0 : 1);
+        expect(warning).toHaveBeenCalledTimes(message === null ? 0 : 1);
+        expect(success).toHaveBeenCalledTimes(message === null ? 1 : 0);
+        if (message === null)
+          expect(success).toHaveBeenCalledWith('Preset "legacy" loaded');
+        else expect(warning).toHaveBeenCalledWith(message);
+      },
+    );
+  },
+);

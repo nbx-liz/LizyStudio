@@ -244,6 +244,22 @@ def test_unchanged_tuning_keeps_intent(env: Env, path: str) -> None:
     )
 
 
+def test_patch_absent_to_null_clears_hidden_intent(env: Env) -> None:
+    put(env, ABSENT)
+    r = env.client.put(
+        f"{URL}/config/tuning-overrides", json={"space": {}, "evaluation_metrics": None}
+    )
+    assert r.status_code == 200, r.text
+    assert "tuning" not in view(env)
+    assert_stores(env, None, {"space": {}, "evaluation_metrics": None})
+
+    r = patch(env, {"op": "set", "path": "tuning", "value": None})
+    assert r.status_code == 200, r.text
+    assert "tuning" not in env.ws.config
+    assert env.ws.tuning_overrides is not None
+    assert env.ws.tuning_overrides.model_fields_set == set()
+
+
 def test_patch_merge_and_unset(env: Env) -> None:
     put(env, {**OLD_TUNING, "evaluation": {"metrics": ["auc"]}})
     for path, value, expected in [

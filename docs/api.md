@@ -70,9 +70,13 @@ note below:
 
 On `PUT /config` and `POST /config/upload`, `validation_errors` carries every
 entry, warnings included; only `severity: "error"` entries cause the 422.
-A Tune setting that LizyStudio cannot hold, such as `tuning.model_params`,
-`tuning.training`, an unknown key or a `timeout` of `1.5`, is a warning whose
-`path` names it: that setting is not used, and the others are saved (P-0139).
+The backend decides first. A Tune setting that it refuses, such as an unknown
+key under `tuning.optuna.params`, is an error: the answer is the `422` above and
+nothing is saved. A Tune setting that the backend accepts but LizyStudio cannot
+hold, such as `tuning.model_params`, `tuning.training` or a `timeout` of `1.5`,
+is a warning whose `path` names it: that setting is not used, and the others are
+saved (P-0139). `PATCH /config` drops such a setting too, but its answer has no
+`validation_errors`; `POST /config/validate` names what a body would lose.
 `POST /fit` and `POST /tune` list the blocking entries only.
 
 **Ordering on `POST /fit` and `POST /tune`.** An inline `{"config": ...}`

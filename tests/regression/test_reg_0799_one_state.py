@@ -42,18 +42,21 @@ def test_split_publication(
     capture_attempted = threading.Event()
     reader_progress = threading.Event()
     writer: int | None = None
+    assignment_owner: int | None = None
 
     class ObserveState(WorkspaceState):
         def __setattr__(self, name: str, value: Any) -> None:
-            nonlocal writer
+            nonlocal writer, assignment_owner
             super().__setattr__(name, value)
             if name in ("config", "tuning_overrides") and writer is None:
                 writer = threading.get_ident()
+                assignment_owner = observed_lock.owner
                 assignment.hold()
 
     class ObserveLock:
         def __init__(self) -> None:
             self.lock = threading.Lock()
+            self.owner: int | None = None
 
         def __enter__(self) -> None:
             # Signal before acquisition: the reader really reached the lock,
@@ -63,14 +66,17 @@ def test_split_publication(
                 capture_attempted.set()
                 reader_progress.set()
             self.lock.acquire()
+            self.owner = threading.get_ident()
 
         def __exit__(self, *_args: Any) -> None:
+            self.owner = None
             self.lock.release()
             if writer == threading.get_ident() and assignment.reached.is_set():
                 unlocked.hold()
 
+    observed_lock = ObserveLock()
     monkeypatch.setattr(env.ws, "__class__", ObserveState)
-    monkeypatch.setattr(env.ws, "_lock", ObserveLock())
+    monkeypatch.setattr(env.ws, "_lock", observed_lock)
     regression = env.client.get(
         f"{URL}/config/defaults?task=regression&target=target"
     ).json()
@@ -125,6 +131,7 @@ def test_split_publication(
     arrival.wait_reached()
     write = Call(lambda: env.client.put(f"{URL}/config", json=candidate))
     assignment.wait_reached()
+    assert assignment_owner == writer, "writer did not own the publication lock"
     arrival.release.set()
     assert reader_progress.wait(10), "reader neither reached the capture nor returned"
     assignment.release.set()
