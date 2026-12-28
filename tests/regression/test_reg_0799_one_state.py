@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import threading
+from contextlib import contextmanager
 from typing import Any
 
 import anyio.to_thread
@@ -220,18 +221,18 @@ def test_absorption_uses_state_inside_write_section(
     )
 
 
-def test_tune_job_uses_captured_inputs(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("route", ["fit", "tune"])
+@pytest.mark.parametrize("with_body", [False, True])
+def test_launch_job_uses_captured_inputs(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str, with_body: bool
 ) -> None:
     old = copy.deepcopy(env.config)
     old["training"]["seed"] = 7
     old["tuning"] = OLD
-    new = copy.deepcopy(old)
-    new["training"]["seed"] = 11
-    new["tuning"] = NEW
     assert write_config(env, "put", old).status_code == 200
     old_pair = stored_pair(env)
-    expected_job = job_config(env)
+    kwargs = {"json": {"config": old}} if with_body else {}
+    expected_job = job_config(env, route, **kwargs)
     captured = Gate()
     reserve_slot = Gate()
     original = env.ws.launch_view
@@ -241,16 +242,51 @@ def test_tune_job_uses_captured_inputs(
         captured.hold()
         return result
 
-    monkeypatch.setattr(env.ws, "launch_view", capture)
+    original_write = ws_api.launch_write
+
+    @contextmanager
+    def capture_after_write(*args: Any, **kwargs: Any):
+        with original_write(*args, **kwargs):
+            yield
+        captured.hold()
+
+    if with_body:
+        monkeypatch.setattr(ws_api, "launch_write", capture_after_write)
+    else:
+        monkeypatch.setattr(env.ws, "launch_view", capture)
     monkeypatch.setattr(
         env.store, "create_and_reserve", reserve_slot.wrap(env.store.create_and_reserve)
     )
-    call = Call(lambda: env.post(f"{URL}/tune"))
+    answered = threading.Event()
+
+    def launch() -> Any:
+        try:
+            return env.post(f"{URL}/{route}", **kwargs)
+        finally:
+            # Wake the test if validation refuses the request before reservation.
+            answered.set()
+            reserve_slot.reached.set()
+
+    call = Call(launch)
     captured.wait_reached()
-    assert write_config(env, "put", new).status_code == 200
+    response = env.client.patch(
+        f"{URL}/config",
+        json={
+            "ops": [
+                {"op": "set", "path": "training.seed", "value": 11},
+                {"op": "set", "path": "tuning", "value": NEW},
+                {"op": "set", "path": "split.n_splits", "value": "many"},
+            ]
+        },
+    )
+    assert response.status_code == 200, response.text
     assert stored_pair(env) != old_pair
     captured.release.set()
     reserve_slot.wait_reached()
+    if answered.is_set():
+        response = call.result()
+        assert response.status_code == 200, response.text
+        pytest.fail("launch returned without reserving a job")
     assert write_config(env, "put", old).status_code == 200
     assert stored_pair(env) == old_pair
     reserve_slot.release.set()

@@ -13,10 +13,12 @@ from tests.regression.p0119_harness import Env, env
 from tests.regression.test_reg_0799_one_tune_store import (
     URL,
     assert_stores,
+    download,
     job_config,
     put,
     stored_pair,
     upload,
+    view,
 )
 
 __all__ = ["env"]
@@ -137,6 +139,12 @@ def test_empty_forms(
     else:
         assert warning_paths(r.json()["validation_errors"]) == []
         assert_stores(env, raw, overrides)
+        expected = dict(raw or {})
+        if "evaluation_metrics" in overrides:
+            expected["evaluation"] = {"metrics": overrides["evaluation_metrics"]}
+        for config in (view(env), download(env)):
+            assert config.get("tuning") == (expected or None)
+            assert ("tuning" in config) == bool(expected)
 
 
 def test_validate_uses_view(env: Env) -> None:
@@ -245,6 +253,35 @@ def test_multiple_drops_use_the_same_extraction() -> None:
         "space": {"learning_rate": row},
         "evaluation_metrics": ["auc"],
     }
+
+
+@pytest.mark.parametrize(
+    ("tuning", "dropped_path", "expected"),
+    [
+        ("x", "tuning", {}),
+        (
+            {"optuna": 1, "evaluation": {"metrics": ["auc"]}},
+            "tuning.optuna",
+            {"evaluation_metrics": ["auc"]},
+        ),
+        (
+            {"optuna": {"params": 1}, "evaluation": {"metrics": ["auc"]}},
+            "tuning.optuna.params",
+            {"evaluation_metrics": ["auc"]},
+        ),
+        (
+            {"optuna": {"space": 1, "params": {"n_trials": 7}}},
+            "tuning.optuna.space",
+            {"n_trials": 7},
+        ),
+    ],
+)
+def test_malformed_container_is_named_once(
+    tuning: Any, dropped_path: str, expected: dict
+) -> None:
+    overrides, dropped = extract_overrides_from_legacy_tuning(tuning)
+    assert dropped == [dropped_path]
+    assert overrides.model_dump(exclude_unset=True) == expected
 
 
 def test_workspace_findings_do_not_suppress_drops(env: Env) -> None:
