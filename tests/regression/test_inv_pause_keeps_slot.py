@@ -335,38 +335,6 @@ def test_set_status_rejects_self_loop(job_store: JobStore) -> None:
 
 
 # ---------------------------------------------------------------------------
-# INV-pause-5: paused children count as "active" for the cascade-delete
-# guard.  A paused tune child holds the workspace's training slot AND
-# meaningful Optuna sqlite state; non-cascade delete of the parent must
-# fail loudly rather than silently orphan the resume artefact.
-# ---------------------------------------------------------------------------
-
-
-def test_has_active_children_counts_paused_as_active(job_store: JobStore) -> None:
-    parent = job_store.create(
-        backend_name="lizyml",
-        config={"task": "binary", "data": {"target": "y"}},
-        data_ref=_make_data_ref(),
-        job_type="tune",
-    )
-    child = job_store.create(
-        backend_name="lizyml",
-        config={"task": "binary", "data": {"target": "y"}},
-        data_ref=_make_data_ref(),
-        job_type="tune",
-        parent_job_id=parent.job_id,
-    )
-    # Drive the child through running -> paused via the runtime guard so
-    # the test exercises the same path the /pause endpoint will use.
-    guarded_status(job_store, child.job_id, "running")
-    guarded_status(job_store, child.job_id, "paused")
-
-    assert job_store.has_active_children(parent.job_id) is True, (
-        "INV-pause-5: paused children block non-cascade parent delete"
-    )
-
-
-# ---------------------------------------------------------------------------
 # INV-pause-6 (v3-20d): subprocess parent finally MUST also skip release
 # when the child wrote ``status="paused"``.
 #

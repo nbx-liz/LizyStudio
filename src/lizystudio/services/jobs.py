@@ -291,11 +291,6 @@ class JobStore(JobStoreLifecycle):
         (depth-guarded). See :meth:`JobLineage.get_lineage_tree`."""
         return self._lineage.get_lineage_tree(root_job_id)
 
-    def has_active_children(self, parent_job_id: str) -> bool:
-        """True when any direct child is pending/running/paused (H-0062,
-        P-0099 v3-20c). See :meth:`JobLineage.has_active_children`."""
-        return self._lineage.has_active_children(parent_job_id)
-
     def acquire_parent_lock(self, parent_job_id: str, child_job_id: str) -> bool:
         """Try to claim the Re-tune/Resume slot for *parent_job_id* (H-0062).
         See :meth:`JobLineage.acquire_parent_lock`."""
