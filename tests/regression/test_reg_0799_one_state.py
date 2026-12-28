@@ -33,6 +33,235 @@ OLD = {"optuna": {"params": {"n_trials": 7}}, "re_tune": {"n_rounds": 2}}
 NEW = {"optuna": {"params": {"n_trials": 11}}, "re_tune": {"n_rounds": 3}}
 
 
+def write_config(env: Env, route: str, body: dict) -> Any:
+    if route == "put":
+        return env.client.put(f"{URL}/config", json=body)
+    if route == "patch":
+        ops = [
+            {"op": "set", "path": "training.seed", "value": body["training"]["seed"]}
+        ]
+        if "tuning" in body:
+            ops.append({"op": "set", "path": "tuning", "value": body["tuning"]})
+        return env.client.patch(f"{URL}/config", json={"ops": ops})
+    if route == "upload":
+        return env.client.post(
+            f"{URL}/config/upload",
+            files={"file": ("config.yaml", yaml.safe_dump(body).encode())},
+        )
+    return env.post(f"{URL}/{route}", json={"config": body})
+
+
+@pytest.mark.parametrize("route", ["put", "patch", "upload", "fit", "tune"])
+def test_every_route_publishes_pair_under_one_lock(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    old = copy.deepcopy(env.config)
+    old["training"]["seed"] = 7
+    old["tuning"] = OLD
+    new = copy.deepcopy(old)
+    new["training"]["seed"] = 11
+    new["tuning"] = NEW
+
+    def write(body: dict) -> None:
+        response = write_config(env, route, body)
+        assert response.status_code == 200, response.text
+        join_worker(env.client)
+
+    write(old)
+    old_pair = stored_pair(env)
+    write(new)
+    new_pair = stored_pair(env)
+    assert old_pair[0] != new_pair[0]
+    assert old_pair[1] != new_pair[1]
+    write(old)
+    assert stored_pair(env) == old_pair
+    assignments = []
+    released_pairs = []
+
+    class ObserveState(WorkspaceState):
+        def __setattr__(self, name: str, value: Any) -> None:
+            if self is env.ws and name in ("config", "tuning_overrides"):
+                assignments.append((name, observed_lock.owner == threading.get_ident()))
+            super().__setattr__(name, value)
+
+    class ObserveLock:
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+            self.owner: int | None = None
+
+        def __enter__(self) -> None:
+            self.lock.acquire()
+            self.owner = threading.get_ident()
+
+        def __exit__(self, *_args: Any) -> None:
+            # Capture immediately before unlocking, while no competing
+            # writer can alter the pair visible at this release.
+            released_pairs.append(stored_pair(env))
+            self.owner = None
+            self.lock.release()
+
+    observed_lock = ObserveLock()
+    monkeypatch.setattr(env.ws, "__class__", ObserveState)
+    monkeypatch.setattr(env.ws, "_lock", observed_lock)
+    write(new)
+    assert assignments
+    assert all(owned for _, owned in assignments), assignments
+    for pair in released_pairs:
+        assert pair in (old_pair, new_pair), "mixed pair at lock release"
+    assert new_pair in released_pairs
+    assert stored_pair(env) == new_pair
+    assert sorted(name for name, _ in assignments) == ["config", "tuning_overrides"]
+
+
+@pytest.mark.parametrize("before_capture", [False, True])
+def test_snapshot_uses_one_capture(
+    env: Env, monkeypatch: pytest.MonkeyPatch, before_capture: bool
+) -> None:
+    old = {**env.config, "tuning": {**OLD, "evaluation": {"metrics": ["auc"]}}}
+    new = env.client.get(f"{URL}/config/defaults?task=regression&target=target").json()
+    new["evaluation"] = {"metrics": ["mae"]}
+    new["tuning"] = {**NEW, "evaluation": {"metrics": ["mae"]}}
+
+    def publish(body: dict) -> dict:
+        response = write_config(env, "put", body)
+        assert response.status_code == 200, response.text
+        return env.client.get(f"{URL}/config/tuning-snapshot").json()
+
+    expected_old = publish(old)
+    expected_new = publish(new)
+    assert expected_old != expected_new
+    assert publish(old) == expected_old
+    gate = Gate()
+    original = env.ws.launch_view
+
+    def capture() -> WorkspaceState:
+        if before_capture:
+            gate.hold()
+        result = original()
+        if not before_capture:
+            gate.hold()
+        return result
+
+    monkeypatch.setattr(env.ws, "launch_view", capture)
+    call = Call(lambda: env.client.get(f"{URL}/config/tuning-snapshot"))
+    gate.wait_reached()
+    assert publish(new) == expected_new
+    gate.release.set()
+    response = call.result()
+    assert response.status_code == 200, response.text
+    assert response.json() == (expected_new if before_capture else expected_old)
+
+
+@pytest.mark.parametrize(
+    ("route", "competing"),
+    [
+        (route, competing)
+        for route in ("put", "fit", "tune")
+        for competing in ("overrides", "retune", "direction")
+    ]
+    + [("upload", "direction"), ("patch", "retune")],
+)
+def test_absorption_uses_state_inside_write_section(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str, competing: str
+) -> None:
+    put(env, OLD)
+    body = copy.deepcopy(env.config)
+    body.pop("tuning", None)
+    body["training"]["seed"] = 11
+    if competing == "direction":
+        response = env.client.put(
+            f"{URL}/config/tuning-overrides",
+            json={"n_trials": 7, "direction": "maximize"},
+        )
+        assert response.status_code == 200, response.text
+        body["tuning"] = {
+            "optuna": {"params": {"n_trials": 11, "direction": "maximize"}},
+            "re_tune": NEW["re_tune"],
+        }
+
+    section = "launch_write" if route in ("fit", "tune") else "workspace_write"
+    gate = Gate()
+    monkeypatch.setattr(ws_api, section, gate.wrap(getattr(ws_api, section)))
+    call = Call(lambda: write_config(env, route, body))
+    gate.wait_reached()
+    if competing == "retune":
+        response = write_config(env, "put", {**env.config, "tuning": NEW})
+        assert response.status_code == 200, response.text
+        assert response.json()["config"]["tuning"] == NEW
+    elif route == "upload":
+        # Upload runs on the event loop. A direct call lets the competing
+        # writer enter its section while that loop is held.
+        ws_api.config_tuning_overrides_update(
+            ws_api.TuningOverrides(n_trials=13),
+            env.ws,
+            env.store,
+            env.ws.current_epoch(),
+        )
+        assert stored_pair(env)[1] == {"n_trials": 13}
+    else:
+        response = env.client.put(
+            f"{URL}/config/tuning-overrides", json={"n_trials": 13}
+        )
+        assert response.status_code == 200, response.text
+        assert stored_pair(env)[1] == {"n_trials": 13}
+    gate.release.set()
+    response = call.result()
+    assert response.status_code == 200, response.text
+    join_worker(env.client)
+    expected_tuning = OLD if competing == "overrides" else NEW
+    expected_trials = 13 if competing == "overrides" else 11
+    assert stored_pair(env) == (
+        {
+            **env.config,
+            "training": body["training"],
+            "tuning": {"re_tune": expected_tuning["re_tune"]},
+        },
+        {"n_trials": expected_trials},
+    )
+
+
+def test_tune_job_uses_captured_inputs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = copy.deepcopy(env.config)
+    old["training"]["seed"] = 7
+    old["tuning"] = OLD
+    new = copy.deepcopy(old)
+    new["training"]["seed"] = 11
+    new["tuning"] = NEW
+    assert write_config(env, "put", old).status_code == 200
+    old_pair = stored_pair(env)
+    expected_job = job_config(env)
+    captured = Gate()
+    reserve_slot = Gate()
+    original = env.ws.launch_view
+
+    def capture() -> WorkspaceState:
+        result = original()
+        captured.hold()
+        return result
+
+    monkeypatch.setattr(env.ws, "launch_view", capture)
+    monkeypatch.setattr(
+        env.store, "create_and_reserve", reserve_slot.wrap(env.store.create_and_reserve)
+    )
+    call = Call(lambda: env.post(f"{URL}/tune"))
+    captured.wait_reached()
+    assert write_config(env, "put", new).status_code == 200
+    assert stored_pair(env) != old_pair
+    captured.release.set()
+    reserve_slot.wait_reached()
+    assert write_config(env, "put", old).status_code == 200
+    assert stored_pair(env) == old_pair
+    reserve_slot.release.set()
+    response = call.result()
+    assert response.status_code == 200, response.text
+    job = env.store.get(response.json()["job_id"])
+    assert job is not None
+    assert job.config == expected_job
+    join_worker(env.client)
+
+
 @pytest.mark.parametrize("reader", ["get", "download", "validate", "snapshot", "tune"])
 def test_split_publication(
     env: Env, monkeypatch: pytest.MonkeyPatch, reader: str

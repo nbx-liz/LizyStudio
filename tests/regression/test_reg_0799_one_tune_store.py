@@ -608,3 +608,17 @@ def test_explicit_direction_and_lizyml_refusal(
         join_worker(client)
     assert failures[0] == failures[1]
     assert "direction" in failures[0].lower()
+
+
+def test_derived_direction_requires_same_explicit_value(env: Env) -> None:
+    for current, expected in [
+        ("minimize", {}),
+        ("maximize", {"direction": "maximize"}),
+    ]:
+        response = env.client.put(
+            f"{URL}/config/tuning-overrides", json={"direction": current}
+        )
+        assert response.status_code == 200, response.text
+        assert stored_pair(env)[1] == {"direction": current}
+        put(env, {"optuna": {"params": {"direction": "maximize"}}})
+        assert_stores(env, None, expected)
