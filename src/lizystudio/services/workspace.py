@@ -398,8 +398,11 @@ def validate_search_space_for_tune(
     Returns the same ``{path, message, severity, suggested_fix}``
     envelope as ``validate_config`` so the same frontend renderer can
     surface either source. Include Fixed marks for alias collision checks.
+    Skip backend validation when the merged space is empty.
     """
     space = {**config_search_space(config), **_fixed_space_rows(ws)}
+    if not space:
+        return []
     return ws.backend.validate_search_space(space)
 
 

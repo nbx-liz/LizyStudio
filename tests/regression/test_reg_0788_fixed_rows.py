@@ -168,12 +168,20 @@ def test_only_untouched_rows_follow_catalog_changes(
     assert job_config(env)["tuning"]["optuna"]["space"] == space
 
 
-def test_old_config_keeps_all_explicit_rows(env: Env) -> None:
+@pytest.mark.parametrize("route", ["put", "upload"])
+def test_old_config_keeps_all_explicit_rows(env: Env, route: str) -> None:
     old = LizyMLAdapter().get_tuning_defaults("binary").space
     assert set(old) == set(DEFAULT_KEYS)
     old["max_bin"]["choices"] = ["15", "63", "127", "255", "511"]
-    saved = put(env, {"optuna": {"space": old}})
-    edited = deepcopy(saved)
+    tuning = {"optuna": {"space": old}}
+    if route == "put":
+        put(env, tuning)
+    else:
+        response = upload(env, tuning)
+        assert response.status_code == 200, response.text
+        assert response.json()["validation_errors"] == []
+    edited = deepcopy(view(env))
+    assert edited["tuning"]["optuna"]["space"] == old
     edited["tuning"]["optuna"]["space"]["learning_rate"] = RATE
     response = env.client.put(f"{URL}/config", json=edited)
     assert response.status_code == 200, response.text

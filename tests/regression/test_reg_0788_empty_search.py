@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import pandas as pd
 import pytest
 
 from lizystudio.backends.base import BackendAdapter, BackendCore
+from lizystudio.backends.lizyml import LizyMLAdapter
 from lizystudio.backends.lizyml_ui_schema import _SEARCH_SPACE_CATALOG
 from lizystudio.backends.types import TuningDefaults, TuningOverrides
-from lizystudio.services.workspace import WorkspaceState
 from tests.lifecycle_seed import reserve_for_launch
 from tests.regression.p0119_harness import Env, join_worker, seed_persisted_job
 from tests.regression.test_reg_0799_one_tune_store import URL, env, job_config, put
@@ -36,7 +37,6 @@ def test_all_fixed_can_be_saved_but_cannot_launch(env: Env) -> None:
         "P-0123: the refusal does not name the empty search"
     )
     assert_empty_search(env, response)
-    assert env.store.active_job_id is None
 
     put(env, {"optuna": {"space": {**ALL_FIXED, "learning_rate": RATE}}})
     assert job_config(env)["tuning"]["optuna"]["space"] == {"learning_rate": RATE}
@@ -52,6 +52,7 @@ def assert_empty_search(env: Env, response: Any) -> None:
     assert "searches no row" in error["message"]
     assert "Range or Choice" in error["suggested_fix"]
     assert env.store.list() == []
+    assert env.store.active_job_id is None
 
 
 def test_launch_body_decides_which_rows_are_searched(env: Env) -> None:
@@ -118,17 +119,34 @@ def test_added_search_row_can_be_the_only_one(env: Env) -> None:
     assert job_config(env)["tuning"]["optuna"]["space"] == {"min_split_gain": RATE}
 
 
-def test_backend_with_no_catalog_can_launch_without_rows() -> None:
-    from lizystudio.services.workspace import validate_nonempty_search_for_tune
+class _NoCatalogBackend(BackendCore):
+    info = LizyMLAdapter().info
+    estimate_fit_memory = export_model = plot = tune = fit = None
 
-    class MinimalBackend(BackendCore):
-        pass
+    def __init__(self) -> None:
+        self.checked: list[dict[str, Any]] = []
 
-    backend = MinimalBackend()
-    space = backend.compute_effective_tuning("binary", TuningOverrides()).space
-    config = {"tuning": {"optuna": {"space": space}}}
-    ws = WorkspaceState(backend=cast(BackendAdapter, backend))
-    assert validate_nonempty_search_for_tune(ws, config) == []
+    def validate_config(self, config: dict[str, Any]) -> list[dict[str, Any]]:
+        return []
+
+    def create_model(self, config: dict[str, Any], dataframe: pd.DataFrame) -> object:
+        return object()
+
+    def validate_search_space(self, space: dict[str, Any]) -> list[dict[str, Any]]:
+        self.checked.append(space)
+        next(iter(space))
+        return []
+
+
+def test_backend_with_no_catalog_can_launch_without_rows(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _NoCatalogBackend()
+    env.trainer.install(monkeypatch, backend)
+    env.ws.backend = cast(BackendAdapter, backend)
+    config = job_config(env)
+    assert config["tuning"]["optuna"]["space"] == {}
+    assert backend.checked == []
 
 
 @pytest.mark.parametrize(
@@ -151,6 +169,7 @@ def test_mark_collides_with_a_searched_alias(
     assert error["path"].startswith("tuning.optuna.space.")
     assert "both set the lizyml parameter 'early_stopping_rounds'" in error["message"]
     assert env.store.list() == []
+    assert env.store.active_job_id is None
 
 
 def test_two_marks_for_one_setting_do_not_collide(env: Env) -> None:

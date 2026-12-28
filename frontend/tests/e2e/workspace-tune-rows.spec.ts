@@ -1,4 +1,10 @@
-import { expect, type Page, type Request, test } from "@playwright/test";
+import {
+  type APIRequestContext,
+  expect,
+  type Page,
+  type Request,
+  test,
+} from "@playwright/test";
 import * as fs from "node:fs";
 import { API } from "./helpers/api";
 import { e2eTmpPath } from "./helpers/temp-root";
@@ -35,6 +41,30 @@ async function storedConfig(page: Page) {
   const response = await page.request.get(`${API}/workspace/config`);
   expect(response.status()).toBe(200);
   return response.json();
+}
+
+async function putConfig(page: Page, config: Record<string, unknown>) {
+  const response = await page.request.put(`${API}/workspace/config`, {
+    data: config,
+  });
+  expect(response.status()).toBe(200);
+}
+
+async function runTune(page: Page, request: APIRequestContext) {
+  const started = page.waitForResponse(
+    (res) =>
+      new URL(res.url()).pathname === "/api/workspace/tune" &&
+      res.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Tune", exact: true }).click();
+  const response = await started;
+  expect(response.status()).toBe(200);
+  const { job_id: jobId } = await response.json();
+  const terminal = await pollJobUntilTerminal(request, jobId);
+  expect(terminal.status).toBe("completed");
+  const job = await request.get(`${API}/jobs/${jobId}/config`);
+  expect(job.ok()).toBe(true);
+  return job.json();
 }
 
 async function openTune(page: Page) {
@@ -175,20 +205,7 @@ test.describe("Touched Tune rows (P-0123)", () => {
       (req) => req.postDataJSON()?.tuning?.optuna?.params?.n_trials === 2,
     );
 
-    const started = page.waitForResponse(
-      (res) =>
-        new URL(res.url()).pathname === "/api/workspace/tune" &&
-        res.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: "Tune", exact: true }).click();
-    const response = await started;
-    expect(response.status()).toBe(200);
-    const { job_id: jobId } = await response.json();
-    const terminal = await pollJobUntilTerminal(request, jobId);
-    expect(terminal.status).toBe("completed");
-    const job = await request.get(`${API}/jobs/${jobId}/config`);
-    expect(job.ok()).toBe(true);
-    const config = await job.json();
+    const config = await runTune(page, request);
     expect(config.tuning.optuna.space).not.toHaveProperty("learning_rate");
     expect(config.model.params.learning_rate).toBe(0.02);
 
@@ -197,13 +214,14 @@ test.describe("Touched Tune rows (P-0123)", () => {
     await expect(mode(page, "learning_rate", "Fixed")).toBeChecked();
   });
 
-  test("leaving the Fixed seed untouched sends no PUT", async ({ page }) => {
+  test("leaving the Fixed seed untouched sends no PUT", async ({
+    page,
+    request,
+  }) => {
     const config = await storedConfig(page);
     config.training.seed = 5;
-    const saved = await page.request.put(`${API}/workspace/config`, {
-      data: config,
-    });
-    expect(saved.status()).toBe(200);
+    config.tuning = { optuna: { params: { n_trials: 2 } } };
+    await putConfig(page, config);
     await page.reload();
     await openTune(page);
 
@@ -220,7 +238,121 @@ test.describe("Touched Tune rows (P-0123)", () => {
     await page.waitForTimeout(800);
     expect(writes).toHaveLength(0);
     expect((await storedConfig(page)).training.seed).toBe(5);
+
+    const job = await runTune(page, request);
+    expect(job.training.seed).toBe(5);
+    expect(job.model.params).not.toHaveProperty("seed");
   });
+
+  test("a click on the displayed Fixed boolean reaches the next job", async ({
+    page,
+    request,
+  }) => {
+    const key = "early_stopping.enabled";
+    const config = await storedConfig(page);
+    config.training.early_stopping.enabled = false;
+    config.tuning = { optuna: { params: { n_trials: 2 } } };
+    await putConfig(page, config);
+    await page.reload();
+    await openTune(page);
+
+    const button = row(page, key).getByRole("button", {
+      name: "True",
+      exact: true,
+    });
+    await expect(button).toHaveAttribute("data-active", "true");
+    await page.waitForTimeout(800);
+    let writes = 0;
+    page.on("request", (req) => {
+      if (isConfigPut(req)) writes += 1;
+    });
+    await save(
+      page,
+      () => button.click(),
+      (req) => req.postDataJSON()?.model?.params?.[key] === true,
+    );
+    await page.waitForTimeout(800);
+    expect(writes).toBe(1);
+
+    const job = await runTune(page, request);
+    expect(job.model.params[key]).toBe(true);
+  });
+
+  test("rows marked through the API are shown as Fixed", async ({ page }) => {
+    const config = await storedConfig(page);
+    config.tuning ??= {};
+    config.tuning.optuna ??= {};
+    config.tuning.optuna.space = {
+      learning_rate: { type: "float", low: 0.01, high: 0.1 },
+      cat_smooth: fixed,
+    };
+    const uploaded = await page.request.post(`${API}/workspace/config/upload`, {
+      multipart: {
+        file: {
+          name: "config.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(JSON.stringify(config)),
+        },
+      },
+    });
+    expect(uploaded.status()).toBe(200);
+
+    const patched = await page.request.patch(`${API}/workspace/config`, {
+      data: {
+        ops: [
+          {
+            op: "merge",
+            path: "tuning.optuna.space.learning_rate",
+            value: fixed,
+          },
+        ],
+      },
+    });
+    expect(patched.status()).toBe(200);
+    expect((await storedConfig(page)).tuning.optuna.space).toEqual({
+      learning_rate: { type: "fixed", low: 0.01, high: 0.1 },
+      cat_smooth: fixed,
+    });
+
+    await page.reload();
+    await openTune(page);
+    for (const key of ["learning_rate", "cat_smooth"]) {
+      await expect(mode(page, key, "Fixed")).toBeChecked();
+      await expect(badge(page, key)).toBeVisible();
+    }
+  });
+
+  for (const value of [true, false]) {
+    test(`Fixed owner rows decide what is shown (${value})`, async ({
+      page,
+    }) => {
+      const config = await storedConfig(page);
+      config.model.params.auto_num_leaves = value;
+      config.model.params["early_stopping.enabled"] = value;
+      config.tuning = {
+        optuna: {
+          space: { auto_num_leaves: fixed, "early_stopping.enabled": fixed },
+        },
+      };
+      await putConfig(page, config);
+      await page.reload();
+      await openTune(page);
+
+      for (const key of ["auto_num_leaves", "early_stopping.enabled"]) {
+        await expect(mode(page, key, "Fixed")).toBeChecked();
+        await expect(badge(page, key)).toBeVisible();
+      }
+      for (const key of [
+        "num_leaves_ratio",
+        "early_stopping.rounds",
+        "validation_ratio",
+        "inner_valid",
+      ]) {
+        await expect(row(page, key)).toHaveCount(value ? 1 : 0);
+      }
+      await expect(row(page, "num_leaves")).toHaveCount(value ? 0 : 1);
+    });
+  }
 
   test("a preset, Undo and Redo restore the row mode", async ({ page }) => {
     const key = "learning_rate";
@@ -233,6 +365,8 @@ test.describe("Touched Tune rows (P-0123)", () => {
     await dialog.getByRole("button", { name: /^save$/i }).click();
     await expect(page.getByText('Preset "fixed-rate" saved')).toBeVisible();
     await setMode(page, key, "Range");
+    const range = (await storedConfig(page)).tuning.optuna.space[key];
+    expect(range).toMatchObject({ type: "float", low: 0.0001, high: 0.01 });
 
     await page.getByRole("button", { name: "Load preset" }).click();
     const preset = page.getByRole("menuitem", {
@@ -252,15 +386,15 @@ test.describe("Touched Tune rows (P-0123)", () => {
       ["Redo", "Range"],
       ["Redo", "Fixed"],
     ] as const) {
-      const type = name === "Fixed" ? "fixed" : "float";
+      const expected = name === "Fixed" ? fixed : range;
       const action = page.getByRole("button", { name: button, exact: true });
       await save(page, () => action.click(), (req) => {
         const space = req.postDataJSON()?.tuning?.optuna?.space;
-        return space?.[key]?.type === type;
+        return space?.[key]?.type === expected.type;
       });
       await expect(mode(page, key, name)).toBeChecked();
       const saved = await storedConfig(page);
-      expect(saved.tuning.optuna.space[key].type).toBe(type);
+      expect(saved.tuning.optuna.space[key]).toEqual(expected);
     }
   });
 });
