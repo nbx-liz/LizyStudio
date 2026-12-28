@@ -111,14 +111,14 @@ export function SearchSpaceRow({
             ))}
         </span>
 
-        <span className="flex-1 text-xs font-mono inline-flex items-center gap-1.5">
-          {param.key}
+        <span className="flex-1 text-xs inline-flex items-center gap-1.5">
+          <span className="font-mono">{param.key}</span>
           {/* The badge follows stored rows, including Fixed marks.
               The title explains the badge on hover and to screen readers. */}
           {isUserSet ? (
             <Badge
               variant="secondary"
-              className="text-[10px] px-1 py-0 leading-tight"
+              className="text-[10px] px-1 py-0 leading-tight font-mono"
               title="You have customised this parameter — catalog defaults are not in effect for this row."
               data-testid={`search-space-row-modified-${param.key}`}
             >

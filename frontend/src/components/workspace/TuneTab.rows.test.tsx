@@ -373,6 +373,18 @@ it("shows a Fixed mark immediately and restores catalog defaults", () => {
   expect(onChange).toHaveBeenCalledTimes(4);
 });
 
+it("keeps the row name in an element of its own", () => {
+  mount(configWith(), {
+    search_space_catalog: [metric],
+  } as never);
+  setMode("metric", "Choice");
+
+  expect(screen.getByTestId("search-space-row-modified-metric")).toBeVisible();
+  const spans = Array.from(row("metric").querySelectorAll("span"));
+  const count = spans.filter((span) => span.textContent === "metric").length;
+  expect(count, "P-0123: spans that hold only the row's name").toBe(1);
+});
+
 it("removes the stored row when it has no catalog search default", () => {
   const onChange = mount(configWith({ lambda_l1: explicit, extra: explicit }), {
     search_space_catalog: [
