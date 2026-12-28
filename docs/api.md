@@ -90,8 +90,8 @@ is saved (P-0129). A later refusal does not undo the save:
 settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`
 of the materialized Tune config and of the search-space run gate (an
-inverted Range or a log Range with `low <= 0`). The search-space gate runs
-only at Tune time, so the same config is saved without complaint by
+inverted Range, a log Range with `low <= 0`, or no row left to search,
+P-0123). The search-space gate runs only at Tune time, so the same config is saved without complaint by
 `PUT /config`.
 
 **Training memory budget on `POST /fit` (P-0118).** A Fit whose estimated
@@ -172,7 +172,7 @@ still answers `422` with the legacy envelope below, on every path.
 | POST | `/api/workspace/config/validate` | Validate config (dry run). Without a body: the stored view, with the data loaded at that moment (P-0139) |
 | POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). Its `tuning` replaces the Tune settings; a file without one restores the defaults (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
 | GET | `/api/workspace/config/download` | Download the stored view, the config of `GET /api/workspace/config`, as YAML. It includes the Tune settings (P-0139) |
-| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109) |
+| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109). A search-space row stored as `{"type": "fixed"}` is not searched: `tuning_effective.space` leaves it out, and `user_set_paths` names it (P-0123) |
 | PUT | `/api/workspace/config/tuning-overrides` | Replace everything the user set for the Tune. A setting that the body leaves out uses the default; one that it holds counts as set by the user, also when it equals the default or is `timeout: null`. An unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers `{tuning_effective}` (P-0109) |
 
 ### Workspace — Data
@@ -192,7 +192,7 @@ still answers `422` with the legacy envelope below, on every path.
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086). `422` when its estimated memory is over the budget, or cannot be estimated (P-0118) |
-| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118) |
+| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search (P-0123) |
 
 ### Jobs
 
