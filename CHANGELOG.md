@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Exporting a config writes the Tune settings, and importing it applies them (P-0139, #799). Before, the file lacked the number of trials, the timeout, the metrics and the search space that you had set, and imported values were shown but not used by the Tune.
+- Exporting a config writes the Tune settings, and importing it applies them (P-0139, #799). Before, the file lacked the number of trials, the timeout, the metrics and the search space that you had set, and imported values were shown but not used by the Tune. The file keeps the order of the settings, because the first metric decides the direction of the Tune.
 - `PATCH /api/workspace/config` changes Tune settings, and a malformed `op` or `path` answers 422 instead of 500 (P-0139).
 - One Tune setting of the wrong type no longer erases all the others without a word (P-0139). The custom fields for the number of trials and the timeout accept whole numbers only.
 - `POST /api/workspace/config/validate` without a body checks the Tune settings that are in use (P-0139).

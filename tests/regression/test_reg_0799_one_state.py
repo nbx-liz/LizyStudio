@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import threading
 from typing import Any
@@ -15,7 +16,14 @@ from fastapi import Request
 from lizystudio.api import workspace as ws_api
 from lizystudio.services.workspace import WorkspaceState
 from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
-from tests.regression.test_reg_0799_one_tune_store import URL, put, upload, view
+from tests.regression.test_reg_0799_one_tune_store import (
+    URL,
+    job_config,
+    put,
+    stored_pair,
+    upload,
+    view,
+)
 from tests.regression.test_reg_0843_workspace_lock import multipart, send_in_two_parts
 
 __all__ = ["env"]
@@ -25,17 +33,27 @@ OLD = {"optuna": {"params": {"n_trials": 7}}, "re_tune": {"n_rounds": 2}}
 NEW = {"optuna": {"params": {"n_trials": 11}}, "re_tune": {"n_rounds": 3}}
 
 
-def assert_pair(config: dict, tuning: dict) -> None:
-    expected = tuning["optuna"]["params"]["n_trials"]
-    assert config["tuning"]["optuna"]["params"]["n_trials"] == expected
-    assert config["tuning"]["re_tune"] == tuning["re_tune"]
-
-
 @pytest.mark.parametrize("reader", ["get", "download", "validate", "snapshot", "tune"])
 def test_split_publication(
     env: Env, monkeypatch: pytest.MonkeyPatch, reader: str
 ) -> None:
-    put(env, OLD)
+    regression = env.client.get(
+        f"{URL}/config/defaults?task=regression&target=target"
+    ).json()
+    regression["training"]["seed"] = 11
+    regression["split"]["n_splits"] = 4
+    # The task changes catalog metrics, so snapshot can detect a torn pair.
+    candidate = {**regression, "tuning": NEW}
+    response = env.client.put(f"{URL}/config", json=candidate)
+    assert response.status_code == 200, response.text
+    expected = view(env)
+    expected_snapshot = env.client.get(f"{URL}/config/tuning-snapshot").json()
+    expected_job = job_config(env) if reader == "tune" else None
+    old = copy.deepcopy(env.config)
+    old["training"]["seed"] = 7
+    old["split"]["n_splits"] = 3
+    response = env.client.put(f"{URL}/config", json={**old, "tuning": OLD})
+    assert response.status_code == 200, response.text
     arrival = Gate()
     assignment = Gate()
     unlocked = Gate()
@@ -77,11 +95,6 @@ def test_split_publication(
     observed_lock = ObserveLock()
     monkeypatch.setattr(env.ws, "__class__", ObserveState)
     monkeypatch.setattr(env.ws, "_lock", observed_lock)
-    regression = env.client.get(
-        f"{URL}/config/defaults?task=regression&target=target"
-    ).json()
-    # The task changes catalog metrics, so snapshot can detect a torn pair.
-    candidate = {**regression, "tuning": NEW}
 
     def workspace_after_arrival(request: Request) -> WorkspaceState:
         # FastAPI resolves this dependency after ArrivalEpochRoute has
@@ -145,11 +158,11 @@ def test_split_publication(
         unlocked.release.set()
         assert write.result().status_code == 200
         r = call.result()
-        assert_pair(captured[-1], NEW)
+        assert captured[-1] == expected_job
         assert r.status_code == 200, r.text
         job = env.store.get(r.json()["job_id"])
         assert job is not None
-        assert_pair(job.config, NEW)
+        assert job.config == expected_job
         join_worker(env.client)
     else:
         r = call.result()
@@ -157,16 +170,11 @@ def test_split_publication(
         assert write.result().status_code == 200
         assert r.status_code == 200, r.text
         if reader == "snapshot":
-            snap = r.json()
-            assert snap["tuning_effective"]["n_trials"] == 11
-            assert (
-                snap["tuning_defaults"]["evaluation_metrics"]
-                == env.ws.backend.get_tuning_defaults("regression").evaluation_metrics
-            )
+            assert r.json() == expected_snapshot
         elif reader == "validate":
-            assert_pair(captured[-1], NEW)
+            assert captured[-1] == expected
         else:
-            assert_pair(r.json() if reader == "get" else yaml.safe_load(r.text), NEW)
+            assert (r.json() if reader == "get" else yaml.safe_load(r.text)) == expected
     assert capture_attempted.is_set(), "reader did not acquire its own capture lock"
 
 
@@ -175,9 +183,44 @@ def test_split_publication(
 def test_answer_uses_one_capture(
     env: Env, monkeypatch: pytest.MonkeyPatch, route: str, before_capture: bool
 ) -> None:
-    ws_api.config_update(
-        {**env.config, "tuning": OLD}, env.ws, env.store, env.ws.current_epoch()
-    )
+    old = copy.deepcopy(env.config)
+    old["training"]["seed"] = 7
+    old["split"]["n_splits"] = 3
+    old["tuning"] = OLD
+    new = copy.deepcopy(old)
+    new["training"]["seed"] = 11
+    new["split"]["n_splits"] = 4
+    new["tuning"] = NEW
+
+    def write() -> Any:
+        if route == "put":
+            return env.client.put(f"{URL}/config", json=new)
+        if route == "patch":
+            return env.client.patch(
+                f"{URL}/config",
+                json={
+                    "ops": [
+                        {"op": "set", "path": "training.seed", "value": 11},
+                        {"op": "set", "path": "split.n_splits", "value": 4},
+                        {"op": "set", "path": "tuning", "value": NEW},
+                    ]
+                },
+            )
+        return env.client.post(
+            f"{URL}/config/upload",
+            files={"file": ("config.yaml", yaml.safe_dump(new).encode())},
+        )
+
+    def restore_old() -> dict:
+        response = env.client.put(f"{URL}/config", json=old)
+        assert response.status_code == 200, response.text
+        return view(env)
+
+    expected_old = restore_old()
+    response = write()
+    assert response.status_code == 200, response.text
+    expected_new = view(env)
+    assert restore_old() == expected_old
     gate = Gate()
     original = env.ws.launch_view
 
@@ -193,28 +236,17 @@ def test_answer_uses_one_capture(
         return result
 
     monkeypatch.setattr(env.ws, "launch_view", capture)
-    if route == "put":
-        call = Call(
-            lambda: env.client.put(f"{URL}/config", json={**env.config, "tuning": NEW})
-        )
-    elif route == "patch":
-        call = Call(
-            lambda: env.client.patch(
-                f"{URL}/config",
-                json={"ops": [{"op": "set", "path": "tuning", "value": NEW}]},
-            )
-        )
-    else:
-        call = Call(lambda: upload(env, NEW))
+    call = Call(write)
     gate.wait_reached()
-    ws_api.config_update(
-        {**env.config, "tuning": OLD}, env.ws, env.store, env.ws.current_epoch()
-    )
+    # Upload holds the event loop at the capture. Invoke the competing PUT
+    # handler directly so it can publish while that loop is suspended.
+    response = ws_api.config_update(old, env.ws, env.store, env.ws.current_epoch())
+    assert response["config"] == expected_old
     gate.release.set()
     r = call.result()
     assert r.status_code == 200, r.text
-    assert_pair(r.json()["config"], OLD if before_capture else NEW)
-    assert_pair(view(env), OLD)
+    assert r.json()["config"] == (expected_old if before_capture else expected_new)
+    assert view(env) == expected_old
 
 
 @pytest.mark.parametrize("reader", ["download", "validate"])
@@ -226,10 +258,12 @@ def test_reset_at_capture(
         f"{URL}/config/defaults?task=regression&target=target"
     ).json()
     regression["evaluation"] = {"metrics": ["mape"]}
+    regression["training"]["seed"] = 7
     assert (
         env.client.put(f"{URL}/config", json={**regression, "tuning": OLD}).status_code
         == 200
     )
+    expected = view(env)
     # Make the saved fold count invalid by loading fewer rows.
     env.ws.dataframe = pd.DataFrame({"target": [0, 1]})
     env.ws.data_ref = dataclasses.replace(env.ws.data_ref, shape=(2, 1))
@@ -260,7 +294,7 @@ def test_reset_at_capture(
         assert (r.status_code, r.json()["code"]) == (400, "WORKSPACE_NO_CONFIG")
     elif reader == "download":
         assert r.status_code == 200
-        assert_pair(yaml.safe_load(r.text), OLD)
+        assert yaml.safe_load(r.text) == expected
     else:
         assert r.status_code == 200
         assert [(e["path"], e["severity"]) for e in r.json()["errors"]] == [
@@ -308,28 +342,31 @@ def test_upload_overtaken_by_job(env: Env, monkeypatch: pytest.MonkeyPatch) -> N
         job_type="fit",
     )
     assert reserved is not None
-    before = (env.ws.config, env.ws.tuning_overrides)
+    before = stored_pair(env)
     gate.release.set()
     r = call.result()
     assert (r.status_code, r.json()["code"]) == (409, "WORKSPACE_LOCKED")
-    assert (env.ws.config, env.ws.tuning_overrides) == before
+    assert stored_pair(env) == before
 
 
 def test_upload_changes_only_overrides_before_slot(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(env, OLD)
+    expected = view(env)
+    expected["tuning"]["optuna"] = NEW["optuna"]
     gate = Gate()
     monkeypatch.setattr(
         env.store, "create_and_reserve", gate.wrap(env.store.create_and_reserve)
     )
     call = Call(lambda: env.post(f"{URL}/tune"))
     gate.wait_reached()
-    before = env.ws.config
+    before = copy.deepcopy(env.ws.config)
     assert upload(env, {**OLD, "optuna": NEW["optuna"]}).status_code == 200
-    assert env.ws.config == before
+    assert stored_pair(env) == (before, {"n_trials": 11})
     gate.release.set()
     r = call.result()
     assert (r.status_code, r.json()["code"]) == (409, "JOB_CONFLICT")
     assert env.store.list() == []
-    assert_pair(view(env), {**OLD, "optuna": NEW["optuna"]})
+    assert view(env) == expected
+    assert stored_pair(env) == (before, {"n_trials": 11})

@@ -645,7 +645,10 @@ def config_download(
     if not view.config:
         raise WorkspaceNoConfigError()
     content = yaml.dump(
-        legacy_config_from_view(view), default_flow_style=False, allow_unicode=True
+        legacy_config_from_view(view),
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
     )
     return Response(
         content=content,

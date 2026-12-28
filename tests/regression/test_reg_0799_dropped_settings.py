@@ -15,6 +15,7 @@ from tests.regression.test_reg_0799_one_tune_store import (
     assert_stores,
     job_config,
     put,
+    stored_pair,
     upload,
 )
 
@@ -120,7 +121,7 @@ def test_empty_forms(
     env: Env, tuning: Any, raw: Any, overrides: dict, route: str
 ) -> None:
     put(env, {"optuna": {"params": {"n_trials": 7}}})
-    before = (env.ws.config, env.ws.tuning_overrides)
+    before = stored_pair(env)
     body = {**env.config, "tuning": tuning}
     if route == "upload":
         r = upload(env, tuning)
@@ -132,7 +133,7 @@ def test_empty_forms(
     if route == "validate":
         assert r.json()["valid"]
         assert warning_paths(r.json()["errors"]) == []
-        assert (env.ws.config, env.ws.tuning_overrides) == before
+        assert stored_pair(env) == before
     else:
         assert warning_paths(r.json()["validation_errors"]) == []
         assert_stores(env, raw, overrides)
@@ -167,26 +168,41 @@ def test_validate_uses_view(env: Env) -> None:
         {"optuna": {"space_mode": "bad"}},
     ],
 )
-def test_backend_rejection_suppresses_drop_warnings(env: Env, tuning: Any) -> None:
-    put(env, {"optuna": {"params": {"n_trials": 7}}})
-    before = (env.ws.config, env.ws.tuning_overrides)
+@pytest.mark.parametrize("route", ["put", "upload", "fit", "tune"])
+def test_backend_rejection_suppresses_drop_warnings(
+    env: Env, tuning: Any, route: str
+) -> None:
+    put(
+        env,
+        {
+            "optuna": {"params": {"n_trials": 7}},
+            "re_tune": {"n_rounds": 2, "n_trials": 1},
+        },
+    )
+    before = stored_pair(env)
+    assert before[0]["tuning"] == {"re_tune": {"n_rounds": 2, "n_trials": 1}}
+    assert before[1] == {"n_trials": 7}
     body = {**env.config, "tuning": tuning}
     if isinstance(tuning, dict):
-        body["tuning"] = {**tuning, "model_params": {}}
+        body["tuning"] = {
+            **tuning,
+            "model_params": {},
+            "re_tune": {"n_rounds": 3, "n_trials": 2},
+        }
     r = env.post(f"{URL}/config/validate", json=body)
     assert r.status_code == 200 and not r.json()["valid"], r.text
     assert warning_paths(r.json()["errors"]) == []
     assert any(e["severity"] == "error" for e in r.json()["errors"])
-    for route in ("put", "upload", "fit", "tune"):
-        if route == "put":
-            r = env.client.put(f"{URL}/config", json=body)
-        elif route == "upload":
-            r = upload(env, body["tuning"])
-        else:
-            r = env.post(f"{URL}/{route}", json={"config": body})
-        assert r.status_code == 422, r.text
-        assert warning_paths(r.json()["validation_errors"]) == []
-        assert (env.ws.config, env.ws.tuning_overrides) == before
+    assert stored_pair(env) == before
+    if route == "put":
+        r = env.client.put(f"{URL}/config", json=body)
+    elif route == "upload":
+        r = upload(env, body["tuning"])
+    else:
+        r = env.post(f"{URL}/{route}", json={"config": body})
+    assert r.status_code == 422, r.text
+    assert warning_paths(r.json()["validation_errors"]) == []
+    assert stored_pair(env) == before
     assert env.store.list() == []
 
 

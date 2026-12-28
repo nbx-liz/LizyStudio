@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,12 @@ from lizystudio.services.workspace import (
     get_legacy_config_view,
     get_tuning_snapshot,
 )
-from tests.regression.p0119_harness import Env, env, join_worker
+from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
+from tests.regression.test_reg_0843_workspace_lock import (
+    multipart,
+    reserve,
+    send_in_two_parts,
+)
 from tests.regression.test_reg_734_retune_write_matrix import _wait_terminal
 
 __all__ = ["env"]
@@ -75,6 +81,16 @@ def assert_stores(env: Env, raw: Any, overrides: dict[str, Any]) -> None:
     assert env.ws.config.get("tuning") == raw
     assert env.ws.tuning_overrides is not None
     assert env.ws.tuning_overrides.model_dump(exclude_unset=True) == overrides
+
+
+def stored_pair(env: Env) -> tuple[dict, dict | None]:
+    overrides = env.ws.tuning_overrides
+    return copy.deepcopy(
+        (
+            env.ws.config,
+            overrides.model_dump(exclude_unset=True) if overrides is not None else None,
+        )
+    )
 
 
 @pytest.mark.parametrize(
@@ -334,8 +350,10 @@ def test_export_import(env: Env, inverted: bool) -> None:
             "re_tune": RE_TUNE,
         },
     )
-    exported = download(env)
-    assert exported == original
+    assert view(env) == original
+    exported = env.client.get(f"{URL}/config/download")
+    assert exported.status_code == 200, exported.text
+    assert yaml.safe_load(exported.content) == original
 
     def tune_result() -> Any:
         if not inverted:
@@ -365,37 +383,67 @@ def test_export_import(env: Env, inverted: bool) -> None:
     )
     r = env.client.post(
         f"{URL}/config/upload",
-        files={"file": ("config.yaml", yaml.safe_dump(exported).encode())},
+        files={"file": ("config.yaml", exported.content)},
     )
     assert r.status_code == 200, r.text
     assert view(env) == original
+    assert json.dumps(view(env)) == json.dumps(original)
     assert tune_result() == first
+
+
+def test_export_import_preserves_metric_key_order(env: Env) -> None:
+    csv = env.tmp_path / "regression.csv"
+    csv.write_text("x,target\n" + "".join(f"{i},{i * 2 + 1}\n" for i in range(60)))
+    assert env.post(f"{URL}/data/path", json={"path": str(csv)}).status_code == 200
+    body = env.client.get(f"{URL}/config/defaults?task=regression&target=target").json()
+    body["tuning"] = {
+        "optuna": {"params": {"n_trials": 7, "timeout": 30, "direction": "maximize"}},
+        "evaluation": {"metrics": [{"rmse": {}, "r2": {}}]},
+    }
+    r = env.client.put(f"{URL}/config", json=body)
+    assert r.status_code == 200, r.text
+    original = view(env)
+    assert original["tuning"] == body["tuning"]
+    exported = env.client.get(f"{URL}/config/download")
+    assert exported.status_code == 200, exported.text
+    body["tuning"] = {
+        "optuna": {"params": {"n_trials": 11, "timeout": 60}},
+        "evaluation": {"metrics": ["mae"]},
+    }
+    r = env.client.put(f"{URL}/config", json=body)
+    assert r.status_code == 200, r.text
+    assert view(env) != original
+    r = env.client.post(
+        f"{URL}/config/upload", files={"file": ("config.yaml", exported.content)}
+    )
+    assert r.status_code == 200, r.text
+    assert view(env) == original
+    assert json.dumps(view(env)) == json.dumps(original)
 
 
 def test_absorption_is_pure_and_view_is_defensive(env: Env) -> None:
     put(env, OLD_TUNING)
-    before = (env.ws.config, env.ws.tuning_overrides)
+    before = stored_pair(env)
     result = absorb_legacy_tuning(
         env.ws, {**env.config, "tuning": {"optuna": {"params": {"n_trials": 11}}}}
     )
-    assert (env.ws.config, env.ws.tuning_overrides) == before
+    assert stored_pair(env) == before
     raw, overrides = result
-    assert raw.get("tuning") is None
+    assert raw == {k: v for k, v in env.config.items() if k != "tuning"}
     assert overrides.model_dump(exclude_unset=True) == {"n_trials": 11}
     returned = get_legacy_config_view(env.ws)
     returned["training"]["seed"] = 999
     returned["tuning"]["re_tune"]["n_rounds"] = 999
-    assert env.ws.config["training"].get("seed") != 999
-    assert_stores(env, {"re_tune": RE_TUNE}, {"n_trials": 7})
+    assert stored_pair(env) == before
     body = {k: v for k, v in env.config.items() if k != "tuning"}
     raw, overrides = absorb_legacy_tuning(env.ws, body)
-    assert raw["tuning"] == {"re_tune": RE_TUNE}
+    assert raw == {**body, "tuning": {"re_tune": RE_TUNE}}
     assert overrides is env.ws.tuning_overrides
     env.reset()
     raw, overrides = absorb_legacy_tuning(env.ws, body)
     assert raw == body
     assert overrides is None
-    assert env.ws.config == {}
+    assert stored_pair(env) == ({}, None)
 
 
 def test_nested_view_and_snapshot_do_not_share_state(env: Env) -> None:
@@ -406,14 +454,14 @@ def test_nested_view_and_snapshot_do_not_share_state(env: Env) -> None:
         },
     }
     put(env, tuning)
-    before = env.ws.tuning_overrides.model_dump(exclude_unset=True)
+    before = stored_pair(env)
     response = get_legacy_config_view(env.ws)
     response["tuning"]["evaluation"]["metrics"][0]["precision_at_k"]["k"] = 999
     response["tuning"]["optuna"]["space"]["boosting"]["choices"].append("extra")
     snap = get_tuning_snapshot(env.ws)
     snap["tuning_overrides"]["evaluation_metrics"][0]["precision_at_k"]["k"] = 999
     snap["tuning_effective"]["space"]["boosting"]["choices"].append("extra")
-    assert env.ws.tuning_overrides.model_dump(exclude_unset=True) == before
+    assert stored_pair(env) == before
 
 
 def test_empty_metrics_are_stored_but_not_materialized_in_job(env: Env) -> None:
@@ -436,10 +484,68 @@ def test_empty_metrics_are_stored_but_not_materialized_in_job(env: Env) -> None:
 )
 def test_patch_refusal_keeps_pair(env: Env, op: dict) -> None:
     put(env, OLD_TUNING)
-    original = (env.ws.config, env.ws.tuning_overrides)
+    original = stored_pair(env)
     r = patch(env, {"op": "unset", "path": "tuning"}, op)
     assert (r.status_code, r.json()["code"]) == (422, "INVALID_PATCH")
-    assert (env.ws.config, env.ws.tuning_overrides) == original
+    assert stored_pair(env) == original
+
+
+@pytest.mark.parametrize(
+    "route", ["put", "patch", "upload", "overrides", "fit", "tune"]
+)
+@pytest.mark.parametrize("cause", ["locked", "reset"])
+def test_presave_conflict_keeps_pair(env: Env, route: str, cause: str) -> None:
+    put(env, OLD_TUNING)
+    before = stored_pair(env)
+    assert before[0]["tuning"] == {"re_tune": RE_TUNE}
+    assert before[1] == {"n_trials": 7}
+    tuning = {"optuna": {"params": {"n_trials": 11}}, "re_tune": {"n_rounds": 3}}
+    candidate = {**env.config, "tuning": tuning}
+    method, path, payload = {
+        "put": ("PUT", "config", candidate),
+        "patch": (
+            "PATCH",
+            "config",
+            {"ops": [{"op": "set", "path": "tuning", "value": tuning}]},
+        ),
+        "upload": ("POST", "config/upload", candidate),
+        "overrides": (
+            "PUT",
+            "config/tuning-overrides",
+            {"n_trials": 11, "timeout": 30},
+        ),
+        "fit": ("POST", "fit", {"config": candidate}),
+        "tune": ("POST", "tune", {"config": candidate}),
+    }[route]
+    content = json.dumps(payload).encode()
+    if route == "upload":
+        content_type, content = multipart("config.json", content)
+    else:
+        content_type = "application/json"
+    if cause == "locked":
+        reserve(env)
+        response = env.client.request(
+            method,
+            f"{URL}/{path}",
+            content=content,
+            headers={"content-type": content_type},
+        )
+        code = "JOB_CONFLICT" if route in ("fit", "tune") else "WORKSPACE_LOCKED"
+        assert (response.status_code, response.json()["code"]) == (409, code)
+        assert stored_pair(env) == before
+    else:
+        gate = Gate()
+        call = Call(
+            lambda: send_in_two_parts(
+                env, method, f"{URL}/{path}", content_type, content, gate
+            )
+        )
+        gate.wait_reached()
+        env.reset()
+        gate.release.set()
+        status, answer = call.result()
+        assert (status, answer["code"]) == (409, "WORKSPACE_RESET")
+        assert stored_pair(env) == ({}, None)
 
 
 @pytest.mark.parametrize("route", ["fit", "tune"])
@@ -460,7 +566,10 @@ def test_later_launch_refusal_keeps_accepted_pair(env: Env, route: str) -> None:
     assert (r.status_code, r.json()["code"]) == (
         (400, "WORKSPACE_NO_DATA") if route == "fit" else (422, "VALIDATION_ERROR")
     )
-    assert_stores(env, {"re_tune": {"n_rounds": 3}}, expected)
+    assert stored_pair(env) == (
+        {**env.config, "tuning": {"re_tune": {"n_rounds": 3}}},
+        expected,
+    )
     assert env.store.list() == []
 
 
