@@ -1,3 +1,5 @@
+import type { UiSchema } from "@/api/types";
+
 export const GROUP_LABELS: Record<string, string> = {
   model_params: "Model Params",
   smart_params: "Smart Params",
@@ -20,6 +22,50 @@ export function groupToCategory(group: string): string {
   if (group === "smart_params") return "smart";
   if (group === "training") return "training";
   return "model";
+}
+
+/** Derive the search rows the catalog enables by default. */
+export function getCatalogDefaultSpace(
+  uiSchema: UiSchema | undefined,
+): Record<string, unknown> {
+  const space: Record<string, unknown> = {};
+  for (const entry of uiSchema?.search_space_catalog ?? []) {
+    if (entry.default_mode === "range" && entry.default_range) {
+      space[entry.key] = {
+        type: entry.paramType === "integer" ? "int" : "float",
+        low: entry.default_range.low,
+        high: entry.default_range.high,
+        log: entry.default_range.log,
+        category: groupToCategory(entry.group ?? "model_params"),
+      };
+    } else if (entry.default_mode === "choice" && entry.default_choices) {
+      space[entry.key] = {
+        type: "categorical",
+        choices: entry.default_choices.map(String),
+        category: groupToCategory(entry.group ?? "model_params"),
+      };
+    }
+  }
+  return space;
+}
+
+/** Overlay the stored rows and hide rows explicitly set to Fixed. */
+export function getDisplayedSpace(
+  defaults: Record<string, unknown>,
+  stored: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const space = { ...defaults, ...stored };
+  for (const [key, row] of Object.entries(space)) {
+    if (
+      row &&
+      typeof row === "object" &&
+      "type" in row &&
+      row.type === "fixed"
+    ) {
+      delete space[key];
+    }
+  }
+  return space;
 }
 
 export function toSpaceEntry(raw: unknown): SpaceEntry | undefined {
@@ -96,6 +142,7 @@ export interface SearchSpaceRowProps {
     group: string;
     defaultRange: { low: number; high: number; log: boolean } | undefined;
   };
+  /** Displayed search rows, after applying catalog defaults and Fixed marks. */
   space: Record<string, unknown>;
   modelParams: Record<string, unknown>;
   isExpanded: boolean;
@@ -130,14 +177,6 @@ export interface SearchSpaceRowProps {
   onModelParamChange?: (key: string, value: unknown) => void;
   specialSearchSpaceFields?: Record<string, string>;
   columns?: string[];
-  /**
-   * P-0109 PR-6c: ``true`` when the user has explicitly customised
-   * ``space.<param.key>`` (i.e. ``"space.<key>"`` is present in the
-   * ``tuning_effective.user_set_paths`` list returned by
-   * ``GET /config/tuning-snapshot``). Renders a small "Modified"
-   * badge on the row so users can distinguish their explicit edits
-   * from catalog defaults. ``undefined`` is treated as ``false`` for
-   * compatibility with callers that have not yet wired the snapshot.
-   */
+  /** Show the Modified badge when this key is stored, including Fixed marks. */
   isUserSet?: boolean;
 }

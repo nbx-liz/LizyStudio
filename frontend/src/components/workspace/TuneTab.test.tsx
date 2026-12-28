@@ -22,7 +22,7 @@ const render = renderWithQuery;
 // Mock SearchSpaceTable to expose its props as callable test handles
 vi.mock("./SearchSpaceTable", () => ({
   SearchSpaceTable: (props: {
-    onChange?: (space: Record<string, unknown>) => void;
+    onChange?: (key: string, row: Record<string, unknown>) => void;
     onModelParamChange?: (key: string, value: unknown) => void;
   }) => (
     <div data-testid="search-space-table">
@@ -30,7 +30,7 @@ vi.mock("./SearchSpaceTable", () => ({
         type="button"
         data-testid="trigger-space-change"
         onClick={() =>
-          props.onChange?.({ new_param: { type: "float", low: 0, high: 1 } })
+          props.onChange?.("new_param", { type: "float", low: 0, high: 1 })
         }
       >
         change space

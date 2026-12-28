@@ -9,8 +9,10 @@ from typing import Any, Literal
 import pandas as pd
 import yaml
 
+from lizystudio.backends.base import config_search_space
 from lizystudio.backends.lizyml_metrics import get_metric_directions
 from lizystudio.backends.lizyml_ui_schema import _SEARCH_SPACE_CATALOG
+from lizystudio.backends.search_space import is_fixed_row, merge_space
 from lizystudio.backends.types import (
     BackendInfo,
     ConfigSchema,
@@ -25,7 +27,7 @@ from .config_compat import (
     strip_internal_keys,
     task_params_compat_errors,
 )
-from .space_wire import find_wire_name_collisions, to_wire_entry
+from .space_wire import find_wire_name_collisions, to_wire_config, to_wire_entry
 
 # Regression metrics whose value is undefined / degenerate for certain target
 # distributions. The Service layer used to hardcode this watchlist (Issue #394);
@@ -139,8 +141,9 @@ class ConfigMixin:
         :func:`_catalog_default_space` + :data:`_TASK_DEFAULT_METRICS` +
         ``lizyml_metrics.get_metric_directions``. ``ConfigMixin`` does
         not inherit from ``BackendCore`` (the adapter satisfies the
-        Protocol via duck typing), so the merge logic is inlined here
-        instead of delegating via ``super()``.
+        Protocol via duck typing), so the field merge is implemented here.
+        The shared space merge drops marked rows and keeps their keys in
+        ``user_set_paths``.
 
         Direction semantics (P-0109 PR-6b refinement, INV-T3): the
         ``direction`` field is now derived from the *effective* first
@@ -164,7 +167,7 @@ class ConfigMixin:
             if name in fields_set
         ]
         user_set.extend(f"space.{key}" for key in overrides.space)
-        merged_space = {**defaults.space, **overrides.space}
+        merged_space = merge_space(defaults.space, overrides.space)
         merged_metrics = (
             overrides.evaluation_metrics
             if overrides.evaluation_metrics is not None
@@ -271,6 +274,10 @@ class ConfigMixin:
         from pydantic import ValidationError
 
         clean = self._strip_internal_keys(config)
+        # Fixed marks are Studio intent, outside lizyml's config vocabulary.
+        space = config_search_space(clean)
+        for key in [key for key, row in space.items() if is_fixed_row(row)]:
+            del space[key]
         errors: list[dict[str, Any]] = []
         try:
             # A copy: lizyml's before-validators pop keys from the input dict
@@ -359,6 +366,10 @@ class ConfigMixin:
                 )
         return out
 
+    def searched_space(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Return the search rows that survive translation to lizyml."""
+        return config_search_space(to_wire_config(config))
+
     def validate_search_space(self, space: dict[str, Any]) -> list[dict[str, Any]]:
         """Structural validation of ``tuning.optuna.space`` for lizyml.
 
@@ -388,7 +399,7 @@ class ConfigMixin:
 
         out: list[dict[str, Any]] = []
         for name, raw in space.items():
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or is_fixed_row(raw):
                 continue
             # Filter out the frontend-owned empty-choices state. lizyml's
             # parse_space() would reject this, but the Studio gate must

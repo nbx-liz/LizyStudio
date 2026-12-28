@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SearchSpaceCatalogEntry } from "@/api/types";
 import { renderWithQuery } from "@/test/helpers";
 import { groupToCategory, SearchSpaceTable } from "./SearchSpaceTable";
+import type { SpaceEntry } from "./search-space-utils";
 
 afterEach(cleanup);
 
@@ -120,13 +121,14 @@ describe("SearchSpaceTable", () => {
     fireEvent.click(rangeButtons[0]);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const lastCall = onChange.mock.calls[onChange.mock.calls.length - 1][0];
+    const [key, row] = onChange.mock.calls[0];
     // learning_rate should now have a range entry
-    expect(lastCall.learning_rate).toBeDefined();
-    expect(lastCall.learning_rate.type).toBe("float");
+    expect(key).toBe("learning_rate");
+    expect(row).toBeDefined();
+    expect(row.type).toBe("float");
   });
 
-  it("clicking fixed mode removes the param from space", () => {
+  it("clicking fixed mode reports a null row", () => {
     const onChange = vi.fn();
     const space = {
       learning_rate: { type: "float", low: 0, high: 1, log: false },
@@ -140,8 +142,7 @@ describe("SearchSpaceTable", () => {
     fireEvent.click(fixedButtons[0]);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const lastCall = onChange.mock.calls[onChange.mock.calls.length - 1][0];
-    expect(lastCall.learning_rate).toBeUndefined();
+    expect(onChange).toHaveBeenCalledWith("learning_rate", null);
   });
 
   it("shows log distribution summary", () => {
@@ -178,8 +179,9 @@ describe("SearchSpaceTable", () => {
     fireEvent.click(rangeBtn);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const spaceArg = onChange.mock.calls[0][0];
-    expect(spaceArg.max_depth.type).toBe("int");
+    const [key, row] = onChange.mock.calls[0];
+    expect(key).toBe("max_depth");
+    expect(row.type).toBe("int");
   });
 
   it("expands row on click when in range mode", () => {
@@ -282,8 +284,9 @@ describe("SearchSpaceTable", () => {
     fireEvent.click(rangeBtn);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const spaceArg = onChange.mock.calls[0][0];
-    expect(spaceArg.learning_rate).toEqual({
+    const [key, row] = onChange.mock.calls[0];
+    expect(key).toBe("learning_rate");
+    expect(row).toEqual({
       type: "float",
       low: 0.01,
       high: 0.3,
@@ -316,11 +319,12 @@ describe("SearchSpaceTable", () => {
     fireEvent.click(rangeBtn);
 
     expect(onChange).toHaveBeenCalledTimes(1);
-    const spaceArg = onChange.mock.calls[0][0];
+    const [key, row] = onChange.mock.calls[0];
+    expect(key).toBe("max_bin");
     // Falls back to generic {low: 0, high: 1, log: false}
-    expect(spaceArg.max_bin.low).toBe(0);
-    expect(spaceArg.max_bin.high).toBe(1);
-    expect(spaceArg.max_bin.log).toBe(false);
+    expect(row.low).toBe(0);
+    expect(row.high).toBe(1);
+    expect(row.log).toBe(false);
   });
 
   it("renders FixedValueEditor when onModelParamChange is provided", () => {
@@ -906,11 +910,12 @@ describe("SearchSpaceTable", () => {
       fireEvent.click(choiceBtn);
 
       expect(onChange).toHaveBeenCalledTimes(1);
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.objective.type).toBe("categorical");
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("objective");
+      expect(row.type).toBe("categorical");
       // No current Fixed value -> choices stays empty (the only path
       // that still produces `[]`; user must add at least one choice).
-      expect(spaceArg.objective.choices).toEqual([]);
+      expect(row.choices).toEqual([]);
     });
 
     it("seeds choices with the current scalar Fixed value (Issue #337)", () => {
@@ -938,9 +943,10 @@ describe("SearchSpaceTable", () => {
       );
       fireEvent.click(screen.getByRole("radio", { name: /choice/i }));
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.objective.type).toBe("categorical");
-      expect(spaceArg.objective.choices).toEqual(["binary"]);
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("objective");
+      expect(row.type).toBe("categorical");
+      expect(row.choices).toEqual(["binary"]);
     });
 
     it("seeds choices with array Fixed value as-is (Issue #337)", () => {
@@ -967,8 +973,9 @@ describe("SearchSpaceTable", () => {
       );
       fireEvent.click(screen.getByRole("radio", { name: /choice/i }));
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.metric.choices).toEqual(["auc", "binary_logloss"]);
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("metric");
+      expect(row.choices).toEqual(["auc", "binary_logloss"]);
     });
 
     it("defaultChoices from catalog still wins over Fixed value seed", () => {
@@ -996,15 +1003,9 @@ describe("SearchSpaceTable", () => {
       );
       fireEvent.click(screen.getByRole("radio", { name: /choice/i }));
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.max_bin.choices).toEqual([
-        "15",
-        "63",
-        "127",
-        "255",
-        "511",
-        "1023",
-      ]);
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("max_bin");
+      expect(row.choices).toEqual(["15", "63", "127", "255", "511", "1023"]);
     });
 
     it("initializes boolean params with ['true','false'] choices in choice mode", () => {
@@ -1030,9 +1031,10 @@ describe("SearchSpaceTable", () => {
       fireEvent.click(choiceBtn);
 
       expect(onChange).toHaveBeenCalledTimes(1);
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.auto_num_leaves.type).toBe("categorical");
-      expect(spaceArg.auto_num_leaves.choices).toEqual(["true", "false"]);
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("auto_num_leaves");
+      expect(row.type).toBe("categorical");
+      expect(row.choices).toEqual(["true", "false"]);
     });
 
     it("choice mode assigns correct category from group", () => {
@@ -1057,8 +1059,9 @@ describe("SearchSpaceTable", () => {
       const choiceBtn = screen.getByRole("radio", { name: /choice/i });
       fireEvent.click(choiceBtn);
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.num_boost_round.category).toBe("smart");
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("num_boost_round");
+      expect(row.category).toBe("smart");
     });
 
     it("range mode assigns 'training' category for training group params", () => {
@@ -1083,9 +1086,10 @@ describe("SearchSpaceTable", () => {
       const rangeBtn = screen.getByRole("radio", { name: /range/i });
       fireEvent.click(rangeBtn);
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.early_stopping.category).toBe("training");
-      expect(spaceArg.early_stopping.type).toBe("int");
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("early_stopping");
+      expect(row.category).toBe("training");
+      expect(row.type).toBe("int");
     });
 
     it("expands row when switching to choice mode", () => {
@@ -1486,8 +1490,9 @@ describe("SearchSpaceTable", () => {
       const rangeButtons = screen.getAllByRole("radio", { name: /range/i });
       fireEvent.click(rangeButtons[0]);
 
-      const spaceArg = onChange.mock.calls[0][0];
-      expect(spaceArg.learning_rate.step).toBe(0.001);
+      const [key, row] = onChange.mock.calls[0];
+      expect(key).toBe("learning_rate");
+      expect(row.step).toBe(0.001);
     });
   });
 
@@ -1525,8 +1530,9 @@ describe("SearchSpaceTable", () => {
       fireEvent.change(maxInput, { target: { value: "999999" } });
       onChange.mockClear();
       fireEvent.blur(maxInput);
-      const spaceArg = onChange.mock.calls.at(-1)?.[0];
-      expect(spaceArg.n_estimators.high).toBe(10000);
+      const [key, editedRow] = onChange.mock.calls.at(-1) ?? [];
+      expect(key).toBe("n_estimators");
+      expect(editedRow.high).toBe(10000);
     });
 
     it("resolves the dotted catalog key onto the underscored bound key", () => {
@@ -1566,8 +1572,9 @@ describe("SearchSpaceTable", () => {
       fireEvent.change(maxInput, { target: { value: "99999" } });
       onChange.mockClear();
       fireEvent.blur(maxInput);
-      const spaceArg = onChange.mock.calls.at(-1)?.[0];
-      expect(spaceArg["early_stopping.rounds"].high).toBe(5000);
+      const [key, editedRow] = onChange.mock.calls.at(-1) ?? [];
+      expect(key).toBe("early_stopping.rounds");
+      expect(editedRow.high).toBe(5000);
     });
 
     // P-0117 D5: lizyml 0.21 bounds max_depth by ``{min: -1}`` only (the
@@ -1584,7 +1591,9 @@ describe("SearchSpaceTable", () => {
         },
       ];
 
-      function renderDepth(onChange: (space: Record<string, unknown>) => void) {
+      function renderDepth(
+        onChange: (key: string, row: SpaceEntry | null) => void,
+      ) {
         render(
           <SearchSpaceTable
             space={{ max_depth: { type: "int", low: 3, high: 9, log: false } }}
@@ -1608,8 +1617,9 @@ describe("SearchSpaceTable", () => {
         onChange.mockClear();
         fireEvent.blur(maxInput);
         expect(onChange).toHaveBeenCalledTimes(1);
-        const spaceArg = onChange.mock.calls.at(-1)?.[0];
-        expect(spaceArg.max_depth.high).toBe(64);
+        const [key, row] = onChange.mock.calls.at(-1) ?? [];
+        expect(key).toBe("max_depth");
+        expect(row.high).toBe(64);
       });
 
       it("still clamps a Range Min below -1", () => {
@@ -1622,18 +1632,14 @@ describe("SearchSpaceTable", () => {
         onChange.mockClear();
         fireEvent.blur(minInput);
         expect(onChange).toHaveBeenCalledTimes(1);
-        const spaceArg = onChange.mock.calls.at(-1)?.[0];
-        expect(spaceArg.max_depth.low).toBe(-1);
+        const [key, row] = onChange.mock.calls.at(-1) ?? [];
+        expect(key).toBe("max_depth");
+        expect(row.low).toBe(-1);
       });
     });
   });
 
-  // P-0109 PR-6c: ``userSetSpaceKeys`` drives a "Modified" badge that
-  // surfaces per-row whether the user explicitly customised the
-  // search-space entry. The set originates from
-  // ``tuning_effective.user_set_paths`` returned by the
-  // ``useTuningSnapshot`` query — entries prefixed with ``"space."``
-  // stripped to the bare param name (handled in ``TuneTab``).
+  // userSetSpaceKeys carries the stored rows that get a Modified badge.
   describe("userSetSpaceKeys → Modified badge", () => {
     const lrCatalog: SearchSpaceCatalogEntry[] = [
       {

@@ -58,6 +58,17 @@ export function SearchSpaceRow({
   const isExpandable = isRange || isChoice;
   const isInteger = param.type === "integer";
   const availableModes = param.modes ?? ["fixed", "range"];
+  const fixedValue =
+    modelParams[param.key] ?? resolveCatalogDefault(param.catalogDefault, task);
+
+  const handleFixedValueChange = (value: unknown) => {
+    if (param.paramType === "number" || param.paramType === "integer") {
+      const numericValue = fixedValue == null ? undefined : Number(fixedValue);
+      const shown = Number.isNaN(numericValue) ? undefined : numericValue;
+      if (value === shown) return;
+    }
+    onModelParamChange?.(param.key, value);
+  };
 
   // P-0116 child 5b: cue under the Fixed-mode inner_valid picker saying
   // whether the split is the user's choice or follows the CV split.
@@ -102,11 +113,8 @@ export function SearchSpaceRow({
 
         <span className="flex-1 text-xs font-mono inline-flex items-center gap-1.5">
           {param.key}
-          {/* P-0109 PR-6c: per-row "Modified" badge derived from
-              ``tuning_effective.user_set_paths``. Only rows the user
-              has explicitly customised render the badge — catalog
-              defaults stay un-badged. Tooltip text via ``title`` so
-              screen readers and hover both surface the rationale. */}
+          {/* The badge follows stored rows, including Fixed marks.
+              The title explains the badge on hover and to screen readers. */}
           {isUserSet ? (
             <Badge
               variant="secondary"
@@ -247,11 +255,8 @@ export function SearchSpaceRow({
           ) : onModelParamChange ? (
             <FixedValueEditor
               paramType={param.paramType}
-              value={
-                modelParams[param.key] ??
-                resolveCatalogDefault(param.catalogDefault, task)
-              }
-              onChange={(v) => onModelParamChange(param.key, v)}
+              value={fixedValue}
+              onChange={handleFixedValueChange}
               step={stepMap?.[param.key]}
               options={getChoiceOptions(param.key)}
               ariaLabel={param.key}
@@ -374,9 +379,12 @@ export function SearchSpaceRow({
               </span>
               <NumberInput
                 value={kVal}
-                onChange={(v) =>
-                  onModelParamChange("_precision_at_k_k", v ?? 10)
-                }
+                onChange={(v) => {
+                  const next = v ?? 10;
+                  if (next !== Number(kVal)) {
+                    onModelParamChange("_precision_at_k_k", next);
+                  }
+                }}
                 min={1}
                 max={100}
                 step={1}
