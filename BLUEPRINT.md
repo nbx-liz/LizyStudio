@@ -195,6 +195,13 @@ class BackendCore(Protocol):
         # (task, overrides) → effective TuningConfig の純関数 merge。GET /workspace/config 応答組み立てと
         # POST /workspace/tune 起動時の effective snapshot 凍結 (INV-T6) で呼ばれる。
         # direction は本メソッドが SSOT (INV-T3) — services 層に hardcoded maximize-metric set を置かない
+        # {"type": "fixed"} の行は space から外し、user_set_paths には残す (P-0123)。
+    def searched_space(self, config: dict[str, Any]) -> dict[str, Any]: ...          # P-0123
+        # config の Tune が実際に探索する行。空なら POST /workspace/tune が 422 で断る。
+        # ただし config に行も fixed の印も無いとき (catalog の無い backend など) は断らない。
+    def validate_re_tune(self, re_tune: dict[str, Any]) -> list[dict[str, Any]]: ...  # P-0140
+        # 保存済みの tuning.re_tune のうち使えない設定。空でなければ POST /workspace/tune が 422 で断る。
+        # デフォルトは [] (断らない)。lizyml は worker の parse_re_tune と同じ規則を使う。
     def get_default_config(self, task: str, target: str) -> dict[str, Any]: ...  # H-0025
     def load_config_from_file(self, content: bytes, filename: str) -> dict[str, Any]: ...
 
@@ -982,7 +989,7 @@ Task が変わったとき、選択中に新しい Task で使えないメトリ
 
 Fit タブと Tune タブは**同一の Config オブジェクト**の異なるセクションを編集する。Tune タブは `tuning` セクションを担当し、`model` / `training` は Fit タブの値を共有する。
 
-**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
+**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。Task ごとの既定の指標は、regression が `rmse`、binary が `auc`, `auc_pr`, `brier`, `logloss`、multiclass が `auc` である（P-0141。向きは Tune Evaluation セクションの表）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。探索範囲も、触った行だけを持つ。catalog が既定で探索する行を Fixed にしたときは、印 `{"type": "fixed"}` を置く（P-0123）。merge は印の行を effective state から外し、`user_set_paths` には残す。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
 
 - `GET /api/workspace/config/tuning-snapshot` → `{tuning_effective: dict, tuning_defaults: dict}`（PR-4a #519）
 - `PUT /api/workspace/config/tuning-overrides` body は sparse `TuningOverrides`、`ws.tuning_overrides` を outright replace、新 effective を echo（PR-4a #519）
@@ -1037,7 +1044,7 @@ Fit タブと Tune タブは**同一の Config オブジェクト**の異なる�
 
 SegmentedControl: プリセット値をボタン群で表示し、「カスタム」を選ぶと NumberInput が出現する。
 
-> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存されたものは job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。config（PUT、PATCH、取り込み、Fit と Tune の body）で新しく送られた向きは、Tune の指標（なければ既定の指標）から決まる向きと同じなら保存しない。同じ向きがすでに保存されていれば残る。`PUT /config/tuning-overrides` は、送られた向きをそのまま保存する。
 
 **Re-tune Settings セクション（config.tuning.re_tune, H-0061 Phase A）:**
 
@@ -1052,6 +1059,10 @@ LizyML 0.9.0 (H-0068) の **Study Resume + Boundary Expansion** を GUI から�
 | boundary_threshold | NumberInput (float) | `tuning.re_tune.boundary_threshold` | (0, 0.5) | 0.05 |
 
 > **DoS ガード**: バックエンドは `n_rounds <= 20` および `n_trials <= 10,000` を強制する (H-0061)。GUI 側は n_rounds 10 で上限、実際の API は 20 まで許容するが通常利用はしない。
+
+> **使えない値（P-0140）**: 使えるのは、`n_rounds` が 1〜20 の整数、`n_trials` が 1〜10,000 の整数か `null`、`boundary_threshold` が 0 より大きく 0.5 より小さい数か `null` のとき。保存（PUT、PATCH、取り込み）は断らず、`POST /api/workspace/tune` が job を作る前に 422（`path` は `tuning.re_tune.<欄>`）で断る。worker も同じ規則で確かめる。保存済みの job から始める Re-tune / Resume / unpause は、この検査を通らない。
+
+> **表示（P-0140）**: 保存の `n_rounds` が 1〜20 の整数でないときは、Switch の下に、その値と使えないことを 1 行で出す（accordion を閉じていても見える。キーが無いときは出さない）。Switch は `n_rounds` が 1 より大きい数のときだけ ON。ON で `boundary_threshold` が `null` か無いときは、欄を空にする（既定を使う意味）。
 
 > **書き込み経路（P-0122 / P-0124）**: Re-tune の Switch は他の Tune タブの編集と同じく `PUT /api/workspace/config` で config 全体を書く。`re_tune` は `TuningOverrides` の外にあり、dict のときだけ保存の config に `{"tuning": {"re_tune": …}}` として残り、`GET /config` に出る。`tuning` key の無い body（Apply to Fit）は `re_tune` を保つ。frontend は、どの `PUT /config` の書き込みでも答え（保存の view）を cache に入れる。undo 履歴に答えを積むのは、履歴を持つ書き手（フォームの編集、preset の読み込み、undo / redo）だけである。Apply to Fit、CV の同期、target の選択は cache だけを更新し、履歴には積まない。preset の読み込みと undo / redo は、`tuning` key の無い entry に `tuning: null` を足して送るので、Re-tune を含む Tune 設定は OFF に戻る。
 
@@ -1077,9 +1088,11 @@ tuning:
       boosting_type:
         type: categorical
         choices: [gbdt, dart] # Choice: 選択肢リスト
-      n_estimators:           # Fixed = space に含めない（model.params の値を使用）
-        # (エントリなし = Fixed)
+      n_estimators:           # catalog が既定で探索する行を Fixed にした印（P-0123）
+        type: fixed           # 探索せず、model.params の値を使用
 ```
+
+エントリの無い行は、catalog の既定に従う（既定が Range / Choice なら探索し、Fixed なら探索しない。P-0123）。印は保存の config と書き出しにだけ現れ、job の config と lizyml には渡らない。
 
 **パラメータ一覧の生成ルール:**
 
@@ -1088,9 +1101,9 @@ Search Space テーブルに表示するパラメータは `ui_schema.search_spa
 | ステップ | 処理 |
 |---------|------|
 | 1 | `search_space_catalog` の全エントリをテーブル行として表示。`group` でグループ分離（── Model Params ──, ── Smart Params ──, ── Training ──） |
-| 2 | 各行の初期 Mode は `Fixed`。**Fixed 値は Tune タブ初回遷移時に Fit config から取り込む**（以後は独立して編集可能） |
-| 3 | ユーザーが Mode を `Range` / `Choice` に変更すると `tuning.optuna.space` にエントリを追加 |
-| 4 | Mode を `Fixed` に戻すと `space` からエントリを削除 |
+| 2 | エントリの無い行の Mode は catalog の `default_mode`。Fixed の値は `model.params` の値で、無ければ catalog の既定（P-0109、P-0123） |
+| 3 | 行を編集すると、その行のエントリだけを `tuning.optuna.space` に書く。ほかの行は変えない。値を変えずに欄を離れたときは何も送らない（P-0123） |
+| 4 | Mode を `Fixed` にすると、catalog が既定で探索する行には印 `{"type": "fixed"}` を置き、ほかの行はエントリを削除する。エントリか印のある行に `Modified` が付く（P-0123） |
 | 5 | `[+ Add]` ボタンで `ui_schema.additional_params` から追加パラメータを Search Space に追加可能 |
 
 **Mode 選択肢（パラメータ型で決まる）:**
@@ -1107,7 +1120,7 @@ Search Space テーブルに表示するパラメータは `ui_schema.search_spa
 |------|-------------|------|
 | 値表示 | テキスト（読み取り専用） | `model.params` の現在値を表示。Fit タブで編集する |
 
-Fixed パラメータは `space` に含めず、`model.params` の値がそのまま使われる。行は折りたたみ状態で表示。
+Fixed パラメータは探索せず、`model.params` の値がそのまま使われる。行は折りたたみ状態で表示。
 
 **Mode = Range（float / integer）:**
 
@@ -1161,7 +1174,7 @@ Range / Choice / Fixed のデフォルト初期値（P-0104 Wave 2.2 / Issue #45
 | `validation_ratio` | Range | 0.1 | 0.3 | false | — |
 | `inner_valid` | Fixed | CV strategy 推奨値 | — | — | Wave 2.3 で `cv-state.ts::recommendedInnerValid(strategy)` 経由のピッカー化 |
 
-> **凡例 default_mode** — Fixed: `tuning.optuna.space` に出さず `model.params` 値で固定。Range: float / integer の探索範囲、log=true で log-uniform。Choice: 列挙からマルチ選択。step は integer の Range で `step_map` から供給。
+> **凡例 default_mode** — Fixed: 探索せず `model.params` 値で固定。Range: float / integer の探索範囲、log=true で log-uniform。Choice: 列挙からマルチ選択。step は integer の Range で `step_map` から供給。
 
 > **Range Min/Max の妥当性検証（P-0104 Wave 2.4 + 3.1a）** — Range の Min/Max NumberInput は (1) `paramType="integer"` のとき小数入力を拒否（Wave 2.4）、(2) `ui_schema.parameter_bounds[task][param]` の `min`/`max` でクランプ（Wave 3.1a）。さらに backend の `validate_config` が `tuning.optuna.space` を LizyML `parse_space()` に通し、`low >= high` / log-distribution で `low <= 0` の場合は `search_space_invalid` エラーとして「Fix validation errors first」バナーに表示する。
 
@@ -1180,6 +1193,16 @@ Tune 時の評価メトリクスを Fit の `evaluation.metrics` とは独立し
 | Optimization Metric | Segment buttons（single select） | `tuning.evaluation.metrics[0]` | Optuna の objective として使用されるメトリクス。`ui_schema.option_sets.eval_metric[task]` から選択肢生成。`direction` は `metric_direction[task][metric]` から自動判定 |
 | Additional Metrics | Chip buttons（multi-select） | `tuning.evaluation.metrics[1..]` | Optuna が全メトリクスを計算するが objective は metrics[0] のみ。Optimization Metric は候補から除外 |
 
+metrics を保存していないとき、画面、`tuning-snapshot`、job は、同じ Task ごとの既定を使う（P-0141）。
+
+| Task | 既定の metrics（先頭が objective） | 向き |
+|---|---|---|
+| regression | `rmse` | minimize |
+| binary | `auc`, `auc_pr`, `brier`, `logloss` | maximize |
+| multiclass | `auc` | maximize |
+
+API か取り込みで `metrics: []` を保存したときだけは、job は Fit の `evaluation.metrics` を使い（P-0139 INV-TS2 の例外）、画面は上の既定を示す。
+
 config に metrics がなく、その Task の既定の metrics もまだ手元にない間は、読み込みが終わるか失敗するまで、どちらの欄も無効（P-0131）。編集は一覧全体を保存するので、その前の編集は既定の metrics を落とす。
 
 **Tune ボタン有効条件:**
@@ -1190,7 +1213,9 @@ config に metrics がなく、その Task の既定の metrics もまだ手元�
 | Config 設定済み | `model.name` が選択されている |
 | 実行中でない | `running = false` |
 
-> 注: 「探索パラメータあり」の条件は廃止（H-0031）。全 Fixed（empty space）でも Tune 可能。`capabilities.tune.allow_empty_space = true` の場合、LizyML がデフォルトの探索空間を自動生成する。
+> 注: 「探索パラメータあり」の条件は、`capabilities.tune.allow_empty_space = true` のときは無い（H-0031）。false のときは、表に見える探索の行（既定を含む）が 1 つ以上あること（P-0123）。
+>
+> 探索する行が 1 つも残らない Tune は、`POST /tune` が job を作る前に 422（`tuning.optuna.space`）で断る。全行を Fixed にしたときと、残った行が設定によって lizyml に渡す前に外れるとき（`auto_num_leaves` が false のときの `num_leaves_ratio` など）である。保存は断らない。catalog の既定も印も無い backend は断らない（P-0123）。
 
 ##### フォーム動的生成
 
@@ -1459,7 +1484,7 @@ Model Panel 全体のコンポーネントスタイルを定義する。shadcn/u
 └──────────────────────────────────────┘
 ```
 
-> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存されたものは job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。config（PUT、PATCH、取り込み、Fit と Tune の body）で新しく送られた向きは、Tune の指標（なければ既定の指標）から決まる向きと同じなら保存しない。同じ向きがすでに保存されていれば残る。`PUT /config/tuning-overrides` は、送られた向きをそのまま保存する。
 
 | 要素 | コンポーネント | Tailwind | 備考 |
 |------|-------------|----------|------|
@@ -2589,7 +2614,7 @@ Workspace の揮発状態を管理する。
 | メソッド | パス | 説明 |
 |---------|------|------|
 | POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118）。予算があるとき、範囲外の seed の Fit も同じ 422 で拒否し、`path` はその seed の項目になる（P-0135） |
-| POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行 |
+| POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行。使えない `tuning.re_tune` は、job を作る前に 422 `VALIDATION_ERROR` で断る。使えない設定が複数あれば、すべて返す（P-0140） |
 
 レスポンス（共通）: `{ "job_id": "job_042" }`
 Workspace の `workspace_result` は完了時に自動更新される。
@@ -2944,7 +2969,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | `calibration_methods` | Calibration method の選択肢 |
 | `inner_valid_options` | Inner Validation method の選択肢 |
 | `additional_params` | Additional Params セクションで追加可能なパラメータ名リスト |
-| `capabilities` | バックエンドの動的機能判定。`cv_strategies`: 利用可能な CV strategy、`tune.allow_empty_space`: 全 Fixed での Tune 可否 |
+| `capabilities` | バックエンドの動的機能判定。`cv_strategies`: 利用可能な CV strategy、`tune.allow_empty_space`: 探索の行が 1 つも見えないときに、画面が Tune ボタンを有効にするか（server の拒否は別。P-0123） |
 
 **`search_space_catalog` エントリ仕様:**
 
@@ -3152,7 +3177,7 @@ lizystudio_active_jobs 0.0
 - `/api/workspace/**` が 2xx を返したら、副作用（config の保存など）は確定している（INV-API-1）。本文に `saved` は無い。
 - Problem Details の member は常にすべて送る: `type`（常に `"about:blank"`）、`title`（HTTP の reason phrase）、`status`、`detail`（旧 `message`）、`code`（§6.1 のコード）、`details`（旧 `details`。`job_id`、`recovery_hint` など）、`validation_errors`（`VALIDATION_ERROR` では entry の配列、それ以外は `null`）。OpenAPI の component は `ProblemDetails`。
 - blocking な validation（`severity == "error"` の entry が 1 つ以上）は 422 `VALIDATION_ERROR`。`PUT /api/workspace/config`、`POST /api/workspace/config/upload`、`POST /api/workspace/fit`、`POST /api/workspace/tune` が返す。warning / info だけなら 200 で、entry は 200 本文の `validation_errors` に入る（P-0100 の severity 契約は変えない）。entry の型は OpenAPI の `ValidationEntry`（`path` / `message` / `severity` / `suggested_fix`）。
-- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
+- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config、`tuning.re_tune`（P-0140）、search-space run gate の 422）は、この保存を取り消さない。
 - 409 `WORKSPACE_LOCKED` も Problem Details で、`details.job_id` を持つ。
 - request body が parse できない（FastAPI の `RequestValidationError`）422 は、`/api/workspace/**` でも従来の envelope のまま（INV-API-4 の「別途 422」）。OpenAPI では、変換した 4 route の 422 に `application/problem+json`（`ProblemDetails`）と `application/json`（`LegacyErrorEnvelope`）の両方を載せる。
 - 同じ `ValidationError` でも、job の relaunch gate（`POST /api/jobs/{id}/unpause`、retune / resume。P-0116 D5）が返すものは `/api/jobs/**` なので従来の envelope（`error.details.errors`）のまま。
@@ -3203,6 +3228,7 @@ lizystudio_active_jobs 0.0
 
 - API エラーは Toast（sonner）で画面上部に表示
 - バリデーションエラーはフォームフィールドにインラインで表示
+- Tune が 422 で断られたら、toast に加えて、Tune の tab の先頭の枠に `path`、理由、直し方を出す（P-0140）。枠は、画面が送った config の結果で、画面の config がそれと同じ間だけ出す。編集、Import、preset、Undo / Redo、データの読み直し、reset、次の Fit / Tune の開始で消え、config が元に戻っても出さない。config を送らずに始めた Tune では出さない。errors state には入れないので、Fit / Tune のボタンは止めない
 - config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする
 - `validation_errors` を Model Panel の errors state（inline 表示と Fit / Tune の可否）に入れるのは、Model Panel 自身の書き込み（form の編集、Import、undo / redo、preset の load）だけ。Data Panel の書き込み（target の変更、CV の同期）、form の auto-reset、Apply to Fit は、toast だけで errors state に入れない。errors state は Model Panel の hook が持っていて、ほかの writer から届かないため
 - target の変更、preset の load、undo / redo、Import、Apply to Fit は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中、または始まろうとしている間は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断、Import と Apply to Fit は P-0131。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す

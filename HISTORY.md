@@ -7804,3 +7804,378 @@ Firing rate の行は置かない。仕事を省く、選ぶ、通す条件を�
 
 - Codex critique: 5 round。最後の round の重大 2 件と軽微 1 件は、直してから承認を受けた。そのあと、owner の依頼で Codex が全部の指摘の重さと確認の状況を分析し、承認の前に直すべき点はないとした（APPROVE）。
 - 2026-12-28 **Accepted**（owner、[#799 comment 8126668213](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-8126668213)）。
+
+### P-0123: 探索範囲は、利用者が触った行だけを保存する（Change Gate: 保存の形・共有状態の不変条件・API、Issue #788）
+
+- **Date**: 2026-12-28
+- **Status**: Accepted
+- **Related**: Issue #788、P-0109（`tuning_overrides`、INV-T2 / INV-T5 / INV-T6）、P-0116 D1（`space_mode: replace`）、P-0131（`Modified` の印）、P-0139（Tune の設定の置き場所）、#896（既定の metric）
+
+Gate-category: shared-state-invariant
+
+#### Purpose
+
+Tune の tab の探索範囲には 25 行あり、そのうち 13 行は、catalog の既定が範囲または選択肢である（以下「既定で探索する行」）。画面は、この 13 行に保存済みの行を重ねた表を作り、1 行を変えるたびに**表の全体**を保存する。そのため、触っていない行も利用者の設定として残り、`Modified` の印が付き、catalog の既定が変わっても追わなくなる。
+
+同じ原因で、**既定で探索する行は Fixed にできない**。画面はその行を抜いた残りを送るが、server は「行がない」を「触っていない」と読み、既定の範囲を戻す。
+
+原因は、「触っていない」と「探索しない」を、どちらも「行がない」で表していることにある。本案は、触った行だけを保存し、「探索しない」には専用の値を持たせる。
+
+owner の決定（2026-11-27、[#788](https://github.com/nbx-liz/LizyStudio/issues/788)）: 触った行だけを保存する。触っていない行は `overrides.space` に入れず、catalog に従わせる。既定で探索する行を Fixed にしたときは、「この行を探索しない」を明示して保存する。
+
+owner の決定（2026-12-28、[#788](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8149948844)）: 探索する行が 1 つもない Tune は、始める前に断る。その config の保存は断らない。[続きの決定](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8150049202)で、残った行が lizyml に渡す前に外れて 0 行になる場合も、断る対象に入れた。
+
+#### 測定（`2d41b23`、TestClient。binary の既定の config）
+
+| 操作 | いまの結果 |
+|---|---|
+| `learning_rate` を Fixed にする（画面と同じく、残りの 12 行を PUT する） | `learning_rate` は 0.0001〜0.01 の範囲に戻り、job もそれを探索する。触っていない 12 行に、明示の設定の印が付く |
+| `learning_rate` に `{"type": "fixed"}` を PUT する | 保存は 200。Tune は 422（`Unknown search space type 'fixed'`） |
+| `learning_rate` に `null` を PUT する | 200 と警告。行は保存されず、既定の範囲で Tune する |
+| 空の `space` で Tune する（試作で全部を Fixed にして始めたときの job） | `to_wire_config` は空の `space` に `space_mode` を付けないので、lizyml 0.27 は `merge` で読み、自分の既定の範囲（`learning_rate` は 0.0001〜0.1 など。`resolve_space`）で探索する |
+
+#### 設計
+
+1. **保存の形。** `tuning.optuna.space` の行に、値 `{"type": "fixed"}` を加える（以下「Fixed の印」）。意味は「この行を探索しない」である。`type` が `"fixed"` なら、ほかの欄は読まない。`TuningOverrides.space` の型（`dict[str, dict[str, Any]]`）は変わらない。
+2. **server の合成。** `compute_effective_tuning` は、既定と保存済みの行を重ねたあと、Fixed の印の行を除く。`BackendCore` の既定の実装と lizyml の adapter は、同じ 1 つの関数を使う。
+   - 除いた行は、`tuning_effective.space`、job の `tuning.optuna.space`、lizyml に渡る範囲のどれにも入らない。lizyml には印を渡さない。
+   - `user_set_paths` には `space.<key>` が残る。利用者が決めたことだからである。
+   - **別名の行。** `early_stopping.rounds` に Fixed の印があり、同じ lizyml の設定を別名 `early_stopping_rounds` で探索する行もあるとき、印を先に除くと、別名の探索だけが通る。起動の確認（`validate_search_space_for_tune`）には、合成した `space` に Fixed の印の行を戻したものを渡す。lizyml の `validate_search_space` は、印の行を範囲としては確かめず、名前の衝突（`find_wire_name_collisions`）には数える。衝突は、いまと同じ 422 になる。ただし、2 つとも Fixed の印なら、どちらも探索しないので断らない。
+   - Fixed の値は、いまの Fixed の行と同じく `model.params` から取る。なければ lizyml の既定になる。
+3. **画面の保存。** `SearchSpaceTable` は、表の全体ではなく、変えた 1 行（key と新しい行、または「Fixed にした」）を親に返す。`TuneTab` は、それを保存済みの `space` にだけ重ねる。
+   - Range / Choice への変更と、範囲や選択肢の編集: その行だけを置く。
+   - Fixed への変更: 既定で探索する行なら Fixed の印を置く。それ以外の行は、いまと同じく消す。
+   - 範囲、分布、step、選択肢の編集で、新しい行が表示中の行と同じなら、何も送らない。Fixed の行の数値の欄も、値を変えずに離れただけなら、何も送らない。数値の入力欄（`NumberInput`）は、値を変えずに離れただけでも `onChange` を呼ぶので、送ると、触っただけの行が明示の設定になる。Fixed の行では、表示中の catalog の既定が `model.params` に入り、Fit の設定（`training.seed` など）より優先されてしまう。この決まりは、Fixed の行のほかの欄がいま送る変更を止めない。たとえば True / False のボタンは、表示中と同じ値を押しても、いまと同じく変更として親に渡す（config が保存済みと同じになるときは、いまと同じく PUT しない）。表示が使われる値と違うことがあり（下の「覆えない範囲」）、押した値は利用者の選択だからである。`objective` と `inner_valid` の選択肢（`SegmentGroup`）は、選択中のものを押しても渡さない。これもいまと同じである。
+   - ほかの行には触れない。画面が送る config は、表示中の config と、その key だけが違う。
+4. **画面の表示。** 表は、既定の行に保存済みの行を重ね、Fixed の印の行を除いて作る。モードの表示、条件で隠れる行の判定、選択肢の候補は、この表を見る。
+   - 「Add parameter」で足した行（`additional_params`）を見つけるときだけは、保存済みの行の名前を見る。Fixed の印がある足した行も、消えずに Fixed で出る。
+   - `Modified` の印は、保存済みの `space` の key から作る。いまは `tuning-snapshot` の `user_set_paths` を先に見るので、ふつうの編集のあと、読み直すまで古い（P-0139 の「覆えない範囲」）。server は保存済みの行のすべてに印を付けるので、2 つの中身は同じである。
+   - Tune のボタンの `allow_empty_space` の判定は、保存済みの行の数ではなく、画面の表（既定の行に保存済みの行を重ね、Fixed の印の行を除いたもの）の行の数を見る。lizyml は `allow_empty_space` が true なので、変わらない。
+5. **探索する行が 1 つもない Tune。** `POST /tune` は、次の 2 つがどちらも成り立つとき、job を作る前に 422 `VALIDATION_ERROR` で断る。`path` は `tuning.optuna.space`、文面は「この設定では、どの行も探索しない」と、設定が使う行を Range か Choice にすることを伝える。
+   - その起動が使う組（body があれば取り込んだあとの `launch_view`）に Fixed の印があるか、合成した `space` に行がある。
+   - その job の config で、backend が実際に探索する行が 0 である。
+   - 2 つ目は、`BackendCore` に足す `searched_space(config)` で調べる。既定の実装は、config の `tuning.optuna.space` をそのまま返す。lizyml の adapter は、`to_wire_config` を通したあとの `space` を返す。これで、`auto_num_leaves` が false のときの `num_leaves_ratio` と、early stopping が無効のときの `early_stopping.rounds` と `validation_ratio` が外れたあとの行を見る（P-0116 の外す規則を写さない）。
+   - 行の検査と名前の衝突の検査（`validate_search_space_for_tune`）のあとに行う。
+   - 断らないと、全部 Fixed のときは lizyml が自分の範囲で探索し、外れて 0 行になったときは同じ設定の学習を試行回数だけ繰り返す。
+   - Fixed の印がなく、合成した `space` も空のとき（catalog のない backend など）は、いまと同じく通す。保存（PUT、PATCH、import）では断らない。
+
+#### 不変条件
+
+- **INV-SP1（触った行だけ）:** 画面で 1 行を変えたときに送る `space` は、画面が持つ保存済みの `space` と、その key だけが違う。
+- **INV-SP2（Fixed は探索しない）:** Fixed の印がある行は、`tuning_effective.space` にも job の `space` にもない。画面では Fixed に見える。Studio の対応表（`WIRE_TABLE`）で同じ設定になる別の行が探索するときは、起動を断る。
+- **INV-SP3（従い続ける）:** 保存していない行は、いつも catalog の既定と同じである（P-0109 INV-T2）。
+- P-0139 の INV-TS1〜3 は変わらない。Fixed の印も、`GET /config`、書き出し、取り込みで残る。
+
+#### 覆えない範囲
+
+- **前の版で保存された写し。** 触っていない行が、すでに明示の設定として Preset や書き出したファイルにあるとき、利用者が選んだものと見分けられない。そのまま明示の設定として扱う。
+- **既定に戻す操作。** 一度触った行の印を消す操作は、いまもなく、足さない。Undo、Preset、import では戻せる。
+- **Fixed の行が示す値。** 画面は `model.params` の値を示し、なければ catalog の既定を示す。Fit の tab で変えた値の置き場所が `model.params` の外の行（`num_leaves_ratio`、`min_data_in_leaf_ratio`、`min_data_in_bin_ratio`、`early_stopping.rounds`、`validation_ratio`、いまも Fixed の `seed` など）では、示す値と、使われる値が違うことがある。いまある Fixed の行にも同じ問題があるので、別の Issue で直す（#907）。
+- **外れる行の表示。** `num_leaves_ratio`、`early_stopping.rounds`、`validation_ratio` は、相手の設定が無効だと、lizyml に渡す前に外れる（P-0116）。画面の表の判定は `model.params` と catalog の既定だけを見るので、外れる行が Range と表示されたままのことがある。いまと同じである。ほかに探索する行があれば、Tune は通る。
+- **続けて素早く変えたとき。** 1 つ目の保存の答えが届く前に別の行を変えると、2 つ目の保存は、1 つ目を含まない config 全体を送り、1 つ目が消える。探索範囲に限らず、Tune の tab のほかの設定も同じ組み方である。Fit の tab は直前の編集を ref に持つが、描画し直すと、保存済みの config に戻る。本案では変えず、別の Issue で直す（#906）。
+- **LightGBM の別名。** `bagging_fraction` が Fixed で、「Add parameter」で足した `subsample` が Range のときは、画面に出ているとおり `subsample` を探索する。API か import で `learning_rate` に Fixed の印、`eta` に範囲を置いたときも `eta` を探索するが、`eta` は「Add parameter」の候補にないので、画面の表には出ない（表に出ない名前があることは、いまと同じ）。同じ設定を 2 行で探索するときは、いまと同じく lizyml が断る。Studio は、lizyml の別名の規則を写さない（P-0116 D1）。設計 2 が断るのは、Studio 自身の対応表にある名前だけである。
+- 保存済みの job から始めるもの（Re-tune、Resume、unpause）は、job の config と保存済みの study を使い、Workspace の印を見ない。変えない。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 画面で 1 行を変える | その行だけに `Modified` が付く。ほかの行は catalog に従う |
+| 画面で、既定で探索する行を Fixed にする | Fixed のまま残り、Tune はその値を探索しない（いまは元に戻る） |
+| 触っていない `max_bin` | 探索範囲の行を 1 つでも変えると、いまは選択肢が文字列（`"255"`）で保存される。これからは server の既定の整数のまま lizyml に渡る |
+| API で、行を抜いた `space` に置き換える client | 意味は同じ（その行は既定に従う）。PATCH の `merge` は、いまと同じく、書かなかった行を残す。探索しないことを伝えるには `{"type": "fixed"}` を送る。`tuning` の key ごと省いたときの意味（PUT は保存済みを保つ、upload は既定に戻す）も変わらない |
+| Fixed の印が入ったファイルや Preset を v0.13.0 までで読む | 保存はできるが、Tune は 422 で断られる。ファイルからその行を消すと動く（古い画面は印の行を Range と読むので、Range を押しても変わらない） |
+| 探索する行が 0 になる設定で Tune を始める | 422 で断られる。いまは、既定で探索する行が Fixed にならないので、画面からはこの状態を作れない |
+
+`BackendCore` に `searched_space` を足す。既定の実装は、`BackendCore` を継承した adapter だけが受け継ぐ。継承せずに登録した外部の adapter は、この method を足す必要がある（`get_tuning_defaults`、`compute_effective_tuning` と同じ扱い。この repository の adapter は lizyml だけである）。`compute_effective_tuning` か `validate_search_space` を自分で実装している外部の adapter は、設計 2 の決まりにも合わせる必要がある。前者は Fixed の印の行を除き、`user_set_paths` には残す。後者は、印の行を範囲や選択肢として確かめない。Studio の対応表のように、2 つの名前が同じ設定になる adapter は、名前の衝突の確認に印の行を残し、印と、範囲か選択肢の組は断り、2 つとも印の組は通す。合わせないと、印が job の `space` に入るか、起動が断られるか、Fixed にした設定が別名で探索される。API の型、status の種類、`STUDIO_FORMAT_VERSION`、依存は変わらない。版は次の minor（v0.14.0）。
+
+BLUEPRINT は、探索範囲の節の「エントリなし = Fixed」、表の手順 2〜4、「Fixed パラメータは `space` に含めず」、「全 Fixed でも Tune 可能」の注、`allow_empty_space` の説明を、本案に合わせて書き直す。P-0116 D1 の「`space_mode` は常に `replace`」は、空の `space` には当たらない（`to_wire_config`）。設計 5 は、その場合に Fixed の印を持つ Tune が進むことを防ぐ。
+
+#### 発火率
+
+設計 5 の断りは、条件を満たす入力だけを通す（`allow`）ものに当たる。
+
+Firing rate: unmeasurable before implementation (the share of evaluations of this check that pass; no record of Tune requests with their search space exists, and today's page cannot make the refused state; measurable when the pass and refuse decisions of the check are counted in a release)
+
+断るのは、下の 2 つがどちらも成り立つときだけである。ほかはすべて通す。母集団は、この確認が行われた回数である。下の表は、断る条件の 2 つを示す。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| Fixed の印が 1 つ以上あるか、合成した `space` に行がある | no | not measured: 印は今も PUT で送れるが（上の測定）、実際の利用でどれだけあるかの記録がない | — | — |
+| backend が探索する行が 0 | no | not measured: lizyml の 3 つの task では、既定の 13 行のうち、外れうるのは 3 行だけなので、いまは 0 行にならない | — | — |
+
+#### 試作で確かめたこと
+
+設計 2 の合成と設計 5 を `2d41b23` に当てた。
+
+- Fixed の印の行は合成と job から消え、印は `user_set_paths` に残り、書き出しと取り込みのあとも合成が同じになった。
+- 設計 5 は、受け入れ条件 7 の組（全部 Fixed、`num_leaves_ratio` だけ、early stopping の 2 行だけ、`learning_rate` を足したもの。相手の設定は有効と無効の両方）で、書いたとおりに断り、通した。
+- Tune に関わる test 57 ファイルは、test を変えずに通った。設定が一度も保存されていないとき `tuning_overrides` は `None` なので、印の有無を見る前に確かめる必要がある。
+- 設計 2 の別名の扱いと、設計 3、4 は試作していない。
+
+#### Test の扱い
+
+- `SearchSpaceTable.test.tsx` の「clicking fixed mode removes the param from space」など、`onChange` に表の全体が渡ることを見ている test は、渡す形に合わせて書き換える。確かめる内容（その行の新しい値）は変えない。`TuneTab.test.tsx` の `SearchSpaceTable` の代役と、それを使う test も、渡す形だけを合わせ、保存される config の確認は変えない。
+- `frontend/tests/e2e/workspace-tune-export-import.spec.ts` の「usable Tune page writes produce no Tune warnings」は、`learning_rate` を Fixed にした PUT と、保存した Preset に、その行が**ない**ことを見ている。どちらも、その行が `{"type": "fixed"}` であることに変える。警告が出ないことの確認は変えない。
+- ほかの test は変えない。
+
+#### Alternatives considered
+
+- **`null` を「探索しない」とする。** P-0139 は、dict でない行を「扱えない項目」として警告し、捨てる。`TuningOverrides.space` の型も変わる。
+- **Fixed にした行の名前を、別の list に持つ。** 1 つの行の状態が 2 か所に分かれ、P-0139 でなくした食い違いと同じ形になる。
+- **全部 Fixed のとき、空の範囲を `replace` で渡す。** 同じ値の trial を試行回数だけ繰り返す。待つだけで、得るものがない。
+- **合成した `space` が空のときだけ断る。** adapter に method を足さずに済むが、外れて 0 行になる Tune が、何も探索しないまま通る。
+- **保存のときに、catalog の既定と同じ行を捨てる。** 利用者が既定と同じ値を選んだことを消し、catalog が変わったときに値が動く。
+
+#### 受け入れ条件
+
+1. 保存済みの明示の行が 1 つ、触っていない既定の行が残り、という状態から、行を変える操作のそれぞれ（モードの変更、範囲の下限と上限、分布、整数の step、選択肢）で、送られる `space` は、その key だけが変わる。値も、決めた値と比べる。既定のままの行の数値欄に入って、値を変えずに離れると、PUT は 0 回で、`Modified` も付かない。`training.seed` を 5 にして、Fixed の `seed` の欄（表示は 1120）に入って離れたときも PUT は 0 回で、次の job の seed は 5 のままである。Fit で early stopping を無効にしたあと、Tune の Fixed の `early_stopping.enabled`（表示は True）で True を押すと、PUT は 1 回で、次の job の early stopping は有効になる。値を変えてから既定と同じ値に戻したときは、明示の行として残る。「Add parameter」は、足しただけでは何も送らず、Range にすると、その key だけが加わる。
+2. 新しい Workspace で、印が 1 つもない `tuning-snapshot` の答えが届くのを待ってから、`learning_rate` の範囲を変え、続けて `max_depth` を変えると、保存済みの `space` はその 2 行だけになる。どちらの保存のあとも、読み直さず、snapshot が古いままでも、`Modified` は変えた行にだけ付く。続けて、触っていない `max_bin` を Fixed にすると、その行は、保存の直後と読み直したあとの両方で、Fixed が選ばれていて `Modified` が付く（browser test）。
+3. 既定で探索する 13 行のそれぞれについて、Fixed にすると、保存済みの行が `{"type": "fixed"}` になり、`tuning_effective.space` と、次の Tune の job の `space` に、その行がない。残りの 12 行は既定のまま入る。`user_set_paths` に加わるのは、その行だけである。触っていない `max_bin` の選択肢は、別の行を変えたあとも、job で整数のままである。
+4. `learning_rate` を Fixed にし、値を 0.02 にして Tune する。lizyml を実際に動かし、成功した trial が 1 つ以上あり、どの trial の params にも `learning_rate` がなく、完了した trial で lizyml が学習に使った estimator の `learning_rate` が 0.02 である（`create_model` に渡す config だけでは足りない）。画面を読み直しても Fixed のままである（browser test）。
+5. Fixed の印の行を Range に戻すと、既定の範囲が入った明示の行になる。`max_bin` を Fixed から Choice に戻すと、既定の選択肢が入る。既定で探索しない行（`auto_num_leaves` を false にして出した `num_leaves`）を Range にして Fixed に戻すと、行が消え、Fixed の印は置かれない。足した行に Fixed の印がある config を取り込むと、その行は Fixed で表示される。
+6. Fixed の印は、書く経路のそれぞれで残る。
+   - PUT、`PUT /config/tuning-overrides`、upload、body を持つ Tune、body を持つ Fit のそれぞれで、保存済みの範囲の行を印に置き換えると、`GET /config` に印が出る。取り込みに警告は出ない。Fit の job の config には印がない。
+   - PATCH で `tuning.optuna.space` に `{"early_stopping.rounds": {"type": "fixed"}}` を merge すると印が置かれ、別の欄（`training.seed`）を変える PATCH では残る。明示の範囲がある `learning_rate` の行へ `{"type": "fixed"}` を merge すると、`low` と `high` が残った行になる。この行も画面では Fixed で、`tuning_effective.space` にも job の `space` にもない。
+   - 書き出し、同じ行を Range に変えてから取り込むと、`GET /config` と次の job の `tuning` が、書き出す前と等しい。
+   - 印を持つ Preset を保存し、その行を Range に変えてから読み込むと、印に戻る。Undo と Redo は、印のある状態とない状態の間を、両方の向きに、決めた値どおりに動く。
+7. 設計 5:
+   - 13 行すべてを Fixed にした config は保存できる。body のない Tune は 422 で、`path` は `tuning.optuna.space`、job は作られず、slot も空いている。1 行を Range にすると始められる。
+   - 保存済みに探索する行があり、body が全部 Fixed なら、body のないときと同じ 422 と `path` で断り、job は作られず、slot も空いている。保存済みが全部 Fixed で、body が 12 行を Fixed、1 行を Range にしていれば始められ、作られた job の `space` は、body のその 1 行だけである。
+   - 探索する行が `num_leaves_ratio` だけで `auto_num_leaves` が false のとき（`model.auto_num_leaves` と `model.params.auto_num_leaves` のそれぞれ）、また `early_stopping.rounds` と `validation_ratio` だけで `training.early_stopping.enabled` が false のときは、同じ 422 と `path` で断り、job は作られず、slot も空いている。`auto_num_leaves` と `early_stopping.enabled` が true なら始められる。1 行（`learning_rate`）を Range に足せば、false のままでも始められる。catalog の既定で探索する行が `num_leaves_ratio` だけなら、Fixed の印がなくても、`auto_num_leaves` が false のときは同じく断る。
+   - 13 行すべてが Fixed でも、足した行が Range なら始められる。
+   - `allow_empty_space` が false で、既定で探索する行が 1 つだけの catalog では、何も保存していなければ Tune のボタンが押せ、その行に Fixed の印を置くと押せない。
+   - Fixed の印がなく、合成した `space` が空の backend（catalog のない `BackendCore` の既定）では断らない。
+   - Workspace が全部 Fixed でも、完了した job の Re-tune と、失敗した job の Resume は、いまと同じく始められる。unpause は、pause 中に config を変えられないので、pause した job と全部 Fixed の Workspace を test の中で直接用意して、同じことを見る。
+8. 別名: `early_stopping.rounds` に Fixed の印、`early_stopping_rounds` に範囲がある config の Tune は、名前の衝突として 422 になり、job は作られない。逆に、`early_stopping_rounds` に Fixed の印だけを置き、`early_stopping.rounds` が既定の範囲のままのときも、同じ 422 になる。2 つとも Fixed の印で、ほかの行が既定のままなら始められ、job の `space` にはどちらもない。
+9. 保存した行と保存していない行の両方について、catalog の既定を test の中で変える。`tuning_effective` は、保存していない行だけが新しい値になる。
+10. 前の版の形（13 行すべてを明示で持ち、`max_bin` の選択肢が文字列の config）を取り込み、1 行を変えると、ほかの 12 行の値は、変える前と等しい。13 行とも明示の設定のままである。
+11. 条件で表示される行: `auto_num_leaves` と `early_stopping.enabled` に API で Fixed の印を置き、それぞれの値を true と false にする。`num_leaves` と `num_leaves_ratio` は逆に、`early_stopping.rounds`、`validation_ratio`、`inner_valid` は同じ向きに、表示が切り替わる（印の行を「探索する行」と読む実装では切り替わらない）。
+12. BLUEPRINT、`docs/api.md`、CHANGELOG（Fixed が効くこと、古い版で Tune できないこと）が、実装と同じことを書いている。
+
+#### Decision
+
+- Codex critique: 9 round。最後の round で APPROVE（軽微 2 件は、言葉だけを直した）。
+- 2026-12-28 **Accepted**（owner、[#788 comment 8154030247](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8154030247)）。
+
+### P-0140: 使えない Re-tune の設定を、Tune を始める前に断る（Change Gate: API の拒否・Protocol、Issue #804）
+
+- **Date**: 2026-12-29
+- **Status**: Accepted
+- **Related**: Issue #804、P-0122（`tuning.re_tune` の保存）、P-0108（Tune の起動前の検査）、P-0123（探索する行のない Tune の拒否）、P-0139（Tune の設定の置き場所）
+
+Gate-category: none
+
+#### Purpose
+
+`tuning.re_tune` に使えない値（round 数 0、threshold 0 など）があっても、`POST /tune` は 200 と job の id を返し、その job が後から失敗する。値を確かめるのが worker の `parse_re_tune` だけだからである。画面の入力欄も、1.5 round や threshold 0 を保存できる。
+
+本案は、同じ規則を起動の前にも当て、どの設定がなぜ使えないかを 422 で返す。P-0122 の 2026-11-29 の決定（plan A）のうち、「それ以外は受け付けられる Tune は job id を返し、その job が worker のメッセージで失敗する」と「値の検証は Tune の worker に任せる」、Q3 の「検証は Tune の worker の中で行う」を、`POST /tune` で新しく始める Tune について置き換える。plan A も、起動時の 422 を後続の課題としていた。値を送られたとおりに保存すること、preset が値をそのまま再現すること、worker の検査は、変えない。
+
+#### 測定（`f9673b2`、TestClient と試作）
+
+22 個の `re_tune` を PUT してから、body のない Tune を始めた。
+
+| | いま | 試作 |
+|---|---|---|
+| worker が断る 15 個 | すべて 200。job が 1 つ作られる | すべて 422。job は 0、slot は空き |
+| worker が受け入れる 7 個（`n_rounds` 1 と 20、`n_rounds` なし、`null` の `n_trials` と threshold など） | 200 | 200 |
+
+YAML だけが持てる値は、upload してから測った。
+
+| `re_tune` の値 | いま | 試作 |
+|---|---|---|
+| threshold が無限大、または `10**400` | 200。job が失敗する（`10**400` は `ValueError` ではなく `OverflowError`） | 422 |
+| threshold が NaN | 409 `JOB_CONFLICT`（起動中に設定が変わったかの比較で、NaN が自分と等しくないため） | 422 |
+| `expand_boundary` が NaN | 同じ 409 | 同じ 409（変えない） |
+| 10 進で 4,300 桁を超える 16 進の整数（round 数、試行回数、threshold） | 500（数を文字に直せない） | 422 |
+
+#### 設計
+
+1. **規則は 1 か所。** `config_compat.py` の検査を、使えない設定を `(欄, 理由)` の list で返す関数 `re_tune_errors` に分ける。`parse_re_tune` はその先頭を、いまと同じ文面の `ValueError` にする。起動前と worker が同じ関数を使うので、断る集合はいつも同じである。threshold は `float()` に変える前に比べ、巨大な整数も範囲外として断る。文面の中の値は、いまと同じ形で書く（整数の 0 は `0.0`）。文字に直せない値（桁の多すぎる整数と、それを含む list や dict）は、値の代わりに、大きすぎて表示できないことを書く。型が違うときの文も同じである。どの値でも、文面を作る途中で例外を出さない。
+2. **backend の境界。** `BackendCore` に `validate_re_tune(re_tune)` を足す。既定は空の list（断らない）。lizyml の adapter は、`re_tune_errors` を `{path, message, severity: "error", suggested_fix: null}` の形で返す。`path` は `tuning.re_tune.<欄>` で、使える範囲は `message` に入る。`BackendCore` を継承しない外部の adapter は、この method を足す必要がある（P-0123 の `searched_space` と同じ扱い）。
+3. **起動。** `POST /tune` は、job の config を作り、`validate_config` を通したあと、`re_tune` が dict なら 2 を呼び、結果があれば 422 `VALIDATION_ERROR` で断る。job を作る前なので、job も slot も残らない。使えない設定が 2 つあれば、2 つとも返す。
+   - **body がある Tune を断ったとき、body の設定は保存されたままになる。** body の config が通常の検証を通っていれば、使えない `re_tune` も、ほかの設定も残る。探索範囲の検査（P-0108）と、探索する行のない Tune（P-0123）と同じである。画面が送る body は、保存済みの設定に Data 欄の値を重ねたものなので、断られた設定が画面と食い違わない。試作で、向きの明示、空の list、探索範囲、`calibration: null` を含む 6 通りの config を送って断らせ、`GET /config` が送った config と等しいことを確かめた。
+   - 保存（PUT、PATCH、upload）と `POST /config/validate` では断らない。入力の途中の値も、いまと同じく保存できる。
+4. **画面: 断られた理由を残す。** Tune が 422 で断られたとき、いまは toast だけが出る。Tune の tab の config の欄の先頭に、`path` と理由、あれば直し方を、赤い枠で出す。
+   - 探索範囲と探索する行の拒否も同じ経路なので、同じ枠に出る。
+   - **消えるとき。** 枠は、断られた Tune が使った config の結果である。画面が送った config を、その config とする。画面が config を取れずに body なしで始めたとき（いまも warning の toast が出る）は、server が何を使ったか画面には分からないので、枠を出さず、toast だけにする。断られたあと、画面は、操作できるようになる前に、保存済みの config を読み直す（P-0129）。読み直した config と、そのあとの画面の config が、断られた Tune の config と同じ間だけ、枠を出す（key の順は見ない）。違うものになったら消す。1 度消した枠は、Undo などで config が元に戻っても出さず、次に Tune が断られたときに新しく出す。
+     - 断られた Tune 自身が書いた変更（たとえば Data 欄が足す `calibration: null`）は、送った config に入っているので、枠を消さない。
+     - 読み直す前に別の tab が設定を直していれば、読み直したときに消える。
+     - 使う人の編集、Undo / Redo、Import、preset、データの読み直し、reset でも消える。次の Fit か Tune を始めたときも消える。
+   - **ボタンは止めない。** いまの検証エラーの list には入れない。その list は Fit と Tune の両方を止めるからである。断られて操作できるようになったあとは、Tune の tab で Tune、Fit の tab で Fit が、いまと同じ条件で押せる。
+5. **画面: 入力欄の表示を 2 か所直す。**
+   - 保存されている `re_tune` に `n_rounds` があり、画面から見て 1 から 20 の整数でないとき、Switch の下に、保存されている値と、使えないことを 1 行で出す。accordion を閉じていても見える。`n_rounds` がなければ 1 の意味なので、出さない。`2.0` は、画面では 2 と区別できないので出ない。
+   - Switch は、いまと同じく、`n_rounds` が 1 より大きい数のときだけ ON である。OFF から ON にすると、この画面で最後に ON だった値があればそれを、なければ既定の値（3 round、`expand_boundary` が true、threshold 0.05）を保存する（P-0104 の決定）。1.5 は、OFF にして ON に戻すと 1.5 に戻り、行も残るので、入力欄で直す。
+   - ON のときに round 数の欄を 1 にすると、Switch は OFF になる。もう 1 度 ON にすると、1 にする前の round 数と、ほかの値に戻る（browser で確かめた、いまの動き）。使えない threshold があっても、ON に戻せば欄で直せる。
+   - Switch が ON で、threshold が `null` か無いときは、欄を空で出す（既定を使う意味）。
+   - threshold の説明「0–0.49」は、0 を使えるように読めるので、「0 より大きく 0.5 より小さい」（画面は英語）に直す。入力の丸め方は変えない。
+
+#### 覆えない範囲
+
+- `expand_boundary` は、いまと同じく真偽に読み替え、断らない。dict でない `re_tune` は、保存のときに警告つきで捨てる（P-0139）。
+- **画面が読むと変わる値。** 画面は config を JSON の数として読み、Tune のときに送り直す。取り込んだ `n_rounds: 2.0` は 2 に変わるので、断られず 2 round で動く。NaN、無限大、`10**400` のような大きすぎる整数は `null` に変わる。`null` は、`n_trials` と threshold では未設定の意味なので Tune は動き、`n_rounds` では使えない値なので断られる。値が変わること自体はいまと同じで、変えない。body のない Tune を API で始めると、保存した値で断られる。
+- `re_tune.n_trials` の入力欄は画面にない。取り込んだ値が断られたときは、config を取り込み直すか、Re-tune を OFF にする（`re_tune` ごと消える）。`n_rounds` が 1 のとき（Switch は OFF）の使えない threshold は、Switch を ON にすると、欄が出て直せるか、既定の値で書き直される。
+- 入力欄が使えない値を保存できることは変えない。#803 で試した入力欄の中での拒否は、owner の決定で戻した（#734 comment 7250766811）。
+- 保存済みの job から始めるものは変えず、本案の検査を通さない。Re-tune は、request の欄を自分で検査して、新しい `re_tune` を作る。Resume は親から引き継いだ config、unpause は元の job の config をそのまま使い、worker の検査を受ける。
+- 断る前の版で作られた、使えない値を持つ job は、いまと同じく失敗のまま残る。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 使えない `re_tune` で Tune を始める | 200 のあとに失敗する job ではなく、422 と `validation_errors` が返る。job の一覧に残らない。NaN の threshold は 409 から、桁の多すぎる整数は 500 から、422 に変わる |
+| 使える値 | 変わらない。lizyml に渡る値も同じ |
+| `parse_re_tune` の文面 | 変わらない。巨大な整数だけ、`OverflowError` や、桁数の `ValueError` ではなく、範囲外の `ValueError` になる |
+
+API の型、status の種類、保存の形、依存は変わらない。版は次の minor（v0.14.0）。BLUEPRINT は、`BackendCore`、Re-tune Settings、§5.2 の `POST /api/workspace/tune` の行、§6.1.1 の「保存を取り消さない拒否」の一覧、§6.3 のエラーの表示を合わせる。`docs/api.md` の `POST /tune` と CHANGELOG も合わせる。
+
+#### 発火率
+
+起動前の検査は、条件を満たす入力だけを通す（`allow`）ものに当たる。
+
+Firing rate: unmeasurable before implementation (the share of the lizyml checks of a `re_tune` block that pass; the 22 synthetic values above pass 7 times, which says nothing about use, and no record of Tune requests with their settings exists; measurable when the pass and refuse decisions of the check are counted in a release)
+
+母集団は、lizyml の backend で、dict の `re_tune` を持つ Tune がこの検査に届いた回数である。`BackendCore` の既定はどれも通すので、入れない。通すのは、下の 3 つがすべて成り立つときである。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| `n_rounds` がないか、1 から 20 の整数 | no | not measured: 実際の利用の記録がない | — | — |
+| `n_trials` がないか、`null` か、1 から 10,000 の整数 | no | not measured: 同じ | — | — |
+| threshold がないか、`null` か、0 より大きく 0.5 より小さい数 | no | not measured: 同じ | — | — |
+
+#### Test の扱い
+
+- `frontend/tests/e2e/workspace-tune-retune-settings.spec.ts` の「a Re-tune boundary threshold of 0 is stored, the Tune starts, and the job fails with the worker's message」は、0 が保存されることの確認を残し、起動の期待を 422 と画面の枠に変え、値を直すと Tune が終わることを足す。
+- ほかの test は変えない。server の全 test（4,390 件）を、本案と P-0141 の両方の試作で動かした。本案のために落ちた test はない。
+
+#### Alternatives considered
+
+- **`validate_config` に入れる。** 保存も断るようになり、入力の途中の値が消える（P-0108 で避けたのと同じ）。
+- **断ったら body の設定を戻す。** 探索範囲の拒否とは違う動きになり、画面の表示と保存がずれる。
+- **入力欄だけで防ぐ。** PATCH、取り込み、API の値を防げない。
+- **`path` を画面の欄に結び付けて、欄ごとに出す。** 画面にない欄（`n_trials`）と、閉じた accordion では見えない。
+
+#### 受け入れ条件
+
+1. 次の値を、body のない Tune で始める。期待は値ごとに固定で書き、`parse_re_tune` の結果とも比べる。断るときは 422、`path` は `tuning.re_tune.<欄>`、`message` は下の文である。`parse_re_tune` は、`re_tune.<欄> ` に同じ文を続けた `ValueError` を出す。
+
+   | 欄 | 通す値 | 断る値と文 |
+   |---|---|---|
+   | `n_rounds` | なし、1、20 | 0 → `must be >= 1, got 0`、21 → `must be <= 20, got 21`、`1.5` / `2.0` / `true` / `null` / `"3"` → `must be an integer, got …` |
+   | `n_trials`（`n_rounds` は 1 と 2） | なし、`null`、1、10000 | 0、10001、`5.0`、`true`、`"5"` → 同じ形の文（上限は 10000） |
+   | threshold（`n_rounds` は 1 と 3、`expand_boundary` は true と false） | なし、`null`、0.05、0.49 | 0 → `must be in (0.0, 0.5), got 0.0`、0.5、-0.1、NaN、正負の無限大、`10**400` → 同じ形の文、`"0.1"` / `true` → `must be a number, got …` |
+
+   - NaN、無限大、桁の多い数は、YAML の upload で保存する。保存できたことは、JSON に直された upload の答えではなく、workspace の値で見る。10 進で 4,300 桁を超える 16 進の整数は、3 つのどの欄でも 422 になる（`n_rounds` と `n_trials` では正と負の両方を使い、正は上限、負は下限の文になる）。その文は、大きすぎて表示できないことを書き、その整数の数字の列を含まない。その整数を持つ list と dict を 3 つの欄のそれぞれに置くと、型の違いの文で断り、同じように表示する。
+   - 使えない値が 2 つあれば、`n_rounds`、`n_trials`、threshold の順に 2 件が返り、worker の例外は先頭のものである。`n_rounds` が 0 で、`n_trials` が桁の多すぎる整数か、それを持つ list のときも同じ。
+   - `expand_boundary: "no"` は通る。
+2. 次の 3 つの経路のそれぞれで、同じ 422 になる。予約（`create_and_reserve`）も起動（`launch_reserved`）も 1 度も呼ばれず、job の一覧と slot は変わらない。正しい値に直すと始められる。
+   - body の config に使えない `re_tune` がある。
+   - body の config に `tuning` がなく、保存済みの使えない `re_tune` を引き継ぐ。
+   - body がない。
+3. PUT、PATCH、YAML の upload、JSON の upload のそれぞれで、先に threshold の 0.2 を保存してから 0 を書く。どれも 200 を返し、`GET /config` の値が 0.2 から 0 に変わる。ほかに誤りのない同じ config の `POST /config/validate` は 200 と `valid: true` を返し、`re_tune` のエラーはない。そのあとの body のない Tune は、4 つとも 422 になる。
+4. 保存済みの `re_tune` が正しい値（2 round）のとき、body で 0 round と別の試行回数を送って断られると、`GET /config` は、送った 0 round と試行回数の両方を返す。
+5. `validate_re_tune` が空を返す backend（`BackendCore` の既定）では、同じ値でも断らない。lizyml の backend で threshold が 0 の config の Fit は、いまと同じく始められる。
+6. 画面（browser test）: threshold を 0 にして Tune を押すと、Tune の tab に `tuning.re_tune.boundary_threshold` と理由の枠が出る。操作できるようになったあと、枠は残り、Tune の tab の Tune と、Fit の tab の Fit が押せる。0.05 に直すと、Tune を押す前に枠が消え、Tune が終わる。
+7. 画面（Vitest）:
+   - `calibration` のない config で Tune が断られ、送った config と読み直した config に `calibration: null` が増えていても、枠は出たままである。そのあとの編集、Import、次の Tune の開始のそれぞれで消える。別のところで reset された workspace を画面が読み直したときも消える。threshold を 0 から 0.05 に直して消えたあと、Undo で 0 に戻しても出ない。もう 1 度 Tune が断られると出る。
+   - 枠が出ているとき、config を変えずに Fit を始め、終わってから Tune の tab に戻ると、枠はない。
+   - 画面が config を取れずに Tune を始め、request に body がなく、server が保存済みの threshold 0 を断ったら、toast だけが出る。読み直した config の threshold が 0.05 でも、操作できるようになったあとに枠はない。
+   - threshold 0 の Tune が断られ、読み直した config の threshold が別の tab で 0.05 に直されていたら、操作できるようになったとき、枠はない。
+   - 探索範囲の上下が逆の行と、すべて Fixed の Tune の拒否も、同じ枠に `path`、理由、直し方が出る。実際の Model Panel を使い、読み直しが済んで操作できるようになったあとに、枠が残っていることと、Tune と Fit のボタンが押せることを見る。
+   - toast はいまと同じく 1 回だけ出る。Fit の拒否では枠は出ない。
+8. 画面（Vitest）: 保存済みの `n_rounds` が 0、1.5、21、`null` のとき、使えないことが値とともに 1 行出る。4 つとも、accordion を閉じた状態で見えることを確かめる。`n_rounds` がないとき、1、2、20 では出ない。Switch は、0 と `null` では OFF、1.5 と 21 では ON である。画面を開いたとき 0 だった設定を ON にすると、既定の値が保存されて行が消える。1.5 で OFF、ON とすると、1.5 が保存され、行はまた出る。2 round、threshold 0 で round 数を 1 にすると Switch は OFF になり、ON にすると 2 round と threshold 0 が保存されて、threshold の欄が出る。Switch が ON で threshold が `null` なら、欄は空である。
+9. BLUEPRINT、`docs/api.md`、CHANGELOG が、上の互換性の表と起動時の拒否を、実装と同じに書いている。
+
+#### Decision
+
+- Codex critique: 4 round。最後の round は CHANGES_REQUESTED で、狭い指摘 5 件を直した。
+- 2026-12-29 **Accepted**（owner）。承認のあと、画面の動きについての誤った記述（1 度 1 round にすると ON に戻せない）が見つかり、その修正案を外した訂正版を owner が改めて承認した（[#804 comment 8180226417](https://github.com/nbx-liz/LizyStudio/issues/804#issuecomment-8180226417)）。
+
+### P-0141: Tune は、画面に出ている指標を最適化する（Change Gate: 既定の値、Issue #896）
+
+- **Date**: 2026-12-29
+- **Status**: Accepted
+- **Related**: Issue #896、P-0104（回帰と多クラスの既定を後に回した）、P-0109（`TuningDefaults`、INV-T3 / INV-T5 / INV-T6）、P-0116 D5（明示の向き）、P-0139（INV-TS2 / INV-TS3、変えない）
+
+Gate-category: none
+
+#### Purpose
+
+Tune の tab で指標を選んでいないとき、画面は最初の選択肢（回帰は `rmse`、多クラスは `auc`）を選ばれたものとして示す。ところが server には 2 値分類の既定しかなく、job は Fit の指標の先頭を最適化する。Fit の指標を変えると、示した指標と違う指標で最良の試行を選ぶ。向き（最大化か最小化か）まで逆になることもある。
+
+owner の決定（2026-12-29、[#896](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8176878196)）: job を画面の表示に合わせる。回帰と多クラスにも Tune の既定の指標を持たせ、先頭を `rmse` と `auc` にする。
+
+#### 測定（`f9673b2` と試作、Tune を実際に動かした）
+
+Tune の指標を保存していないとき:
+
+| Task | Fit の指標 | 画面 | いまの job | 試作の job |
+|---|---|---|---|---|
+| 回帰 | mae | rmse | **mae**（最小化） | rmse（最小化） |
+| 回帰 | r2 | rmse | **r2**（最大化） | rmse（最小化） |
+| 多クラス | accuracy | auc | **accuracy**（最大化） | auc（最大化） |
+| 多クラス | logloss | auc | **logloss**（最小化） | auc（最大化） |
+| 2 値 | accuracy | auc | auc（最大化） | auc（最大化） |
+
+#### 設計
+
+`_TASK_DEFAULT_METRICS` に、`regression: ["rmse"]` と `multiclass: ["auc"]` を足す。ほかの処理は変えない。
+
+- どちらも 1 つだけにする。いまの画面は、この 2 つの task で追加の指標（Additional Metrics）を 1 つも選んでいないので、見た目は変わらない。次の編集で書く内容も変わらない（示しているのと違う先頭の指標を選ぶと、それだけの list を書き、明示の向きを消す。同じものを押しても何も書かない。追加の指標を選ぶと、示している先頭と、選んだものを書き、向きは残す）。2 値分類の 4 つは変えない。
+- 指標を保存していないとき、`tuning-snapshot`、job の config、画面は、すべてこの既定を読む。job の `tuning.evaluation` には、2 値分類と同じく、補った指標が入る。指標の list を保存しているときは、いまと同じく、その list がそのまま使われる。
+- 既定の向きは、いまと同じく先頭の指標から決まる（回帰は最小化、多クラスは最大化）。
+
+#### 覆えない範囲
+
+- **空の list。** `tuning.evaluation.metrics` に `[]` を保存した config では、いまと同じく job は Fit の指標を使い（P-0139 の INV-TS2 の例外）、画面は既定の指標を示す。`tuning-snapshot` の `tuning_effective` は `[]` と、保存した向きがあればそれを、なければ既定の向き（多クラスは最大化に変わる）を返す。画面から `[]` が保存されることはなく（編集はいつも先頭の指標を書く）、API か取り込みだけで起きる。P-0139 で承認された決まりなので、本案では変えない。
+- 選択肢にない指標の名前を API で保存したときや、向きと指標が合わない config では、画面の表示と job はいまと同じくずれるか、job が失敗する。
+- 作成済みの job と、そこから始める Re-tune、Resume、unpause は、変えない。`_prepare_tune_config` の、`tuning.evaluation` がない job のための補いも残す。
+- Fit の指標は変えない。Tune で指標を選んだ人の設定も変えない。config の書き出しは、保存した設定だけを書く。Tune の指標がない YAML は、取り込んだ先の版の既定で動く。コードの書き出しは、終わった job のモデルから作る。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 回帰か多クラスで、Fit の指標だけを変え、Tune の指標を選んでいない | Tune が最適化する指標が、Fit の先頭から `rmse` か `auc` に変わる。試行ごとに計算する指標も、その 1 つになる。最良の試行が変わりうる |
+| 同じ状態で、向き（`tuning.optuna.params.direction`）を明示している。回帰の `maximize` と、多クラスの `minimize` | その向きが保存されていると、いまは Fit の先頭の指標がその向きなら終わる Tune が、始まったあとに失敗する（回帰の例: `metric 'rmse' requires 'minimize', not 'maximize'`）。2 値分類の `minimize` は、いまも同じ失敗になる。向きを消すか、向きの合う Tune の指標を選べば直る |
+| 多クラスで、Tune の指標を選んでいないか `[]` のとき、向きを明示した config を保存する（PUT、取り込み、`tuning` を変える PATCH、Fit と Tune の body）。同じ向きがまだ保存されていない場合だけ | 既定と同じ向きは保存しないという決まり（P-0116 D5）の「既定」が、最小化から最大化に変わる。`maximize` は保存されなくなり、`minimize` は保存されるようになる。Tune の指標の先頭があり、その向きが分かっているときは、いまと同じくその指標の向きと比べる。向きの分からない名前なら、既定と比べる。`PUT /config/tuning-overrides` は、いまと同じく、送られた向きをそのまま保存する。`[]` と `minimize` で Fit の先頭が accuracy なら、いまは終わる Tune が失敗する |
+
+P-0139 の INV-TS3 の例（回帰の `r2` に明示の `minimize` は、書き出す前は lizyml が断り、取り込んだあとは自動の向きで動く）は、本案の前の動きである。変更のあとは、`rmse` と合うので、どちらも `rmse` で動く。
+
+画面は向きを新しく書かず、先頭の指標を変えると消す。向きを明示した config は、API か取り込みだけで作られる。
+
+`GET /config/tuning-snapshot` の `tuning_defaults` と `tuning_effective` が、回帰と多クラスで変わる。`tuning_defaults` は、`evaluation_metrics` が空でなくなり、`direction` が `null` でなくなる。`tuning_effective.evaluation_metrics` は、保存した値がないか `null` のときだけ、この既定になる（`null` を `PUT /config/tuning-overrides` で置くと、いまと同じく `user_set_paths` には入る）。型は変わらない。版は次の minor（v0.14.0）。
+
+文書: CHANGELOG に、最適化する指標が変わることと、向きを明示した config の直し方を書く。BLUEPRINT の §Tune の既定（989 行の節）と指標・向きの表（1186 行の辺り）に、3 つの task の既定を書く。向きの注（1044 行と 1470 行）は、画面が示す向きは指標から決まること、明示した向きのうち、保存のときに残ったものは job に渡り、指標と合わなければ job が失敗することを書く。`_TASK_DEFAULT_METRICS` と `get_tuning_defaults` の「binary だけ」という注釈を直す。
+
+#### Test の扱い
+
+空の list も補う広い試作で、server の全 test を動かすと 4 件が落ちた（4,390 件は通った）。本案の範囲に戻して関係する test を動かし直すと、落ちるのは次の 3 件である。
+
+- `tests/test_backends_lizyml.py::TestGetTuningDefaults` の `test_regression_has_catalog_space_but_no_canonical_metric_default` と `test_multiclass_has_…`: 既定が空であることの確認を、`["rmse"]` と最小化、`["auc"]` と最大化に変える。catalog の探索範囲の確認は残す。
+- `tests/regression/test_reg_0799_one_tune_store.py::test_explicit_direction_and_lizyml_refusal`: Fit の r2 と、明示した `minimize` の食い違いを lizyml が断ることを見ている。変更のあとは `rmse` と `minimize` が合う。最初の PUT の `minimize`（既定と同じ向きは保存されない）は残し、そのあとに明示して保存する向きを `maximize` にする。明示した向きが往復で残ることと、lizyml が断ることの確認も残る。
+
+画面の test では、`TuneTab.test.tsx` の 3 つの task の表が、回帰と多クラスの既定を空と置いている。新しい既定に合わせ、既定が空のときに最初の選択肢を示すことは、別の行で残す。落ちる test はないが、いまの server と違う値になるためである。
+
+#### Alternatives considered
+
+- **画面を job に合わせ、Fit の先頭を示す。** Fit の指標を変えると Tune の目的が黙って変わる。owner は採らなかった。
+- **2 値分類のように複数の指標を既定にする。** 画面の追加の指標が、選んでいないのに選ばれた状態に変わる。
+- **明示した向きが既定の指標と合わないとき、向きを無視する。** 利用者が書いた値を黙って捨てることになり、2 値分類とも違う動きになる。
+- **空の list も既定で補う。** 試作では動くが、P-0139 の決まりを変えることになり、画面からは起きない状態のために範囲が広がる。
+
+#### 受け入れ条件
+
+1. Tune の指標を保存せずに Tune を実際に動かす。Fit の指標は、回帰で `r2, mae`、多クラスで `logloss, accuracy`、2 値で `accuracy` とする。保存された job の config の `tuning.evaluation.metrics` は、`["rmse"]`、`["auc"]`、`["auc", "auc_pr", "brier", "logloss"]` にちょうど等しく、`tune_result` の `metric_name` と `direction` は、`rmse` と最小化、`auc` と最大化、`auc` と最大化である。
+2. 1 と同じ 3 つの状態で、`tuning-snapshot` の `tuning_effective` と `tuning_defaults` の両方の `evaluation_metrics` が、1 の list にちょうど等しく、両方の `direction` が 1 の向きである。`user_set_paths` に `evaluation_metrics` は入らない。
+3. 画面で、回帰の Fit の指標を `mae` にし、Tune の指標に触れずに Tune すると、Optimization Metric は `rmse` が選ばれ、追加の指標は 1 つも選ばれておらず、終わった job の指標は `rmse` である（browser test）。3 つの task の表示は Vitest の表で見る。
+4. Tune の指標を保存しているときは、それを使う。Fit の先頭とも既定とも違う指標で確かめる: 回帰で Fit が `r2`、Tune が `mae, huber` なら `mae`。2 値で Fit が `accuracy`、Tune が `{"precision_at_k": {"k": 5}}, f1` なら `precision_at_k`。どちらも、`tuning_effective` と job の config の list が、保存した list と、順と中身（`k: 5` を含む）までちょうど等しい。
+5. 回帰で Fit が `r2`、向きの `maximize` を明示し、Tune の指標を保存していないとき、Tune は受け付けられ、job は `metric 'rmse' requires 'minimize'` を含む理由で失敗する。向きを消すと、`rmse` と最小化で終わる。
+6. `[]` を保存した config は、向きの明示がなければ、いまと同じである: job の config に `tuning.evaluation` はなく、Fit の先頭の指標を最適化する（多クラス、Fit が `accuracy`）。向きを明示すると、PUT と YAML の取り込みのそれぞれで、reset した workspace から始めて、どちらの向きでも `GET /config` に `metrics: []` が残り、job の config に `tuning.evaluation` はない。`maximize` は `GET /config` に残らず、Tune は `accuracy` を最適化して終わる。`minimize` は残り、受け付けられた job が、`accuracy` の名前を含む向きの食い違いで失敗する。
+7. CHANGELOG と BLUEPRINT が、上の互換性の 3 行と 3 つの task の既定を、実装と同じに書いている。
+
+#### Decision
+
+- Codex critique: 4 round。最後の round で APPROVE（軽微 1 件は、言葉だけを直した）。
+- 2026-12-29 **Accepted**（owner、[#896 comment 8178095168](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8178095168)）。

@@ -15,7 +15,8 @@ import pandas as pd
 from fastapi import Request
 from pydantic import ValidationError
 
-from lizystudio.backends.base import BackendAdapter
+from lizystudio.backends.base import BackendAdapter, config_search_space
+from lizystudio.backends.search_space import is_fixed_row
 from lizystudio.backends.types import (
     DataRef,
     FitSummary,
@@ -371,12 +372,20 @@ def relaunch_rule_errors(
     ]
 
 
+def _fixed_space_rows(ws: WorkspaceState) -> dict[str, dict[str, Any]]:
+    if ws.tuning_overrides is None:
+        return {}
+    return {
+        key: row for key, row in ws.tuning_overrides.space.items() if is_fixed_row(row)
+    }
+
+
 def validate_search_space_for_tune(
     ws: WorkspaceState, config: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Run-gate check for ``tuning.optuna.space`` (P-0108, Issue #474).
 
-    Called from ``POST /api/workspace/tune`` (and retune) AFTER
+    Called from ``POST /api/workspace/tune`` AFTER
     ``validate_config`` so structurally-broken search spaces are
     rejected with a clear 422 *before* the tune job launches.
 
@@ -388,20 +397,30 @@ def validate_search_space_for_tune(
 
     Returns the same ``{path, message, severity, suggested_fix}``
     envelope as ``validate_config`` so the same frontend renderer can
-    surface either source.
+    surface either source. Include Fixed marks for alias collision checks.
+    Skip backend validation when the merged space is empty.
     """
-    if not isinstance(config, dict):
-        return []
-    tuning = config.get("tuning")
-    if not isinstance(tuning, dict):
-        return []
-    optuna = tuning.get("optuna")
-    if not isinstance(optuna, dict):
-        return []
-    space = optuna.get("space")
-    if not isinstance(space, dict) or not space:
+    space = {**config_search_space(config), **_fixed_space_rows(ws)}
+    if not space:
         return []
     return ws.backend.validate_search_space(space)
+
+
+def validate_nonempty_search_for_tune(
+    ws: WorkspaceState, config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Refuse a Tune when its catalog and overrides leave no searched rows."""
+    has_rows = bool(config_search_space(config) or _fixed_space_rows(ws))
+    if has_rows and not ws.backend.searched_space(config):
+        return [
+            {
+                "path": "tuning.optuna.space",
+                "message": "This config searches no row.",
+                "severity": "error",
+                "suggested_fix": "Set a row that this config uses to Range or Choice.",
+            }
+        ]
+    return []
 
 
 def _workspace_split_errors(
@@ -773,11 +792,8 @@ def get_tuning_snapshot(ws: WorkspaceState) -> dict[str, Any]:
 
     PR-6c adds ``tuning_overrides`` to the payload so the frontend can
     compute a future write body without round-tripping through the
-    legacy ``GET/PUT /config`` shim. ``user_set_paths`` on the
-    effective config is also consumed by the Tune-tab "modified"
-    badge — both sides live on the same payload so a single
-    ``useTuningSnapshot`` subscription drives both the read view and
-    the badge state.
+    legacy ``GET/PUT /config`` shim. ``user_set_paths`` on the effective
+    config records which settings came from stored overrides.
     """
     view = ws.launch_view()
     task = _current_task(view)

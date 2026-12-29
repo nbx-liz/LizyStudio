@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from lizystudio.backends.lizyml_ui_schema import _SEARCH_SPACE_CATALOG
+from lizystudio.backends.search_space import is_fixed_row
 
 Category = Literal["model", "smart", "training"]
 
@@ -147,7 +148,7 @@ def _can_be_true(space: dict[str, Any], dim_key: str, fixed_value: Any) -> bool:
     value counts as on: lizyml defaults both owners to true.
     """
     dim = space.get(dim_key)
-    if isinstance(dim, dict):
+    if isinstance(dim, dict) and not is_fixed_row(dim):
         choices = _coerce_boolean_choices(dim).get("choices")
         return isinstance(choices, list) and True in choices
     return fixed_value is not False
@@ -196,6 +197,8 @@ def to_wire_space(space: dict[str, Any], config: dict[str, Any]) -> dict[str, An
     out: dict[str, Any] = {}
     sources: dict[str, str] = {}
     for key, raw in space.items():
+        if is_fixed_row(raw):
+            continue
         if not isinstance(raw, dict):
             wire_name, entry = key, copy.deepcopy(raw)
         elif (
@@ -229,16 +232,19 @@ def catalog_key_for_wire_name(name: str) -> str:
 
 
 def find_wire_name_collisions(space: dict[str, Any]) -> list[WireNameCollisionError]:
-    """Every entry of *space* whose wire name an earlier entry already took."""
-    sources: dict[str, str] = {}
+    """Find shared wire names where at least one of the rows is searched."""
+    sources: dict[str, tuple[str, bool]] = {}
     found: list[WireNameCollisionError] = []
-    for key in space:
+    for key, raw in space.items():
         row = WIRE_TABLE.get(key)
         wire_name = row.wire_name if row is not None else key
-        if wire_name in sources:
-            found.append(WireNameCollisionError(sources[wire_name], key, wire_name))
+        fixed = is_fixed_row(raw)
+        if (source := sources.get(wire_name)) is not None:
+            first_key, first_fixed = source
+            if not (fixed and first_fixed):
+                found.append(WireNameCollisionError(first_key, key, wire_name))
         else:
-            sources[wire_name] = key
+            sources[wire_name] = (key, fixed)
     return found
 
 

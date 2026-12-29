@@ -91,7 +91,8 @@ class TuningOverrides(BaseModel):
     """Per-key overrides. A key absent from this dict falls back to the
     matching ``TuningDefaults.space[key]`` (or is simply absent in
     effective if the catalog also has nothing). A key present here wins
-    outright over any catalog default for the same key."""
+    outright over any catalog default for the same key. A row marked
+    ``{"type": "fixed"}`` removes the key from the effective space."""
 
     evaluation_metrics: list[Any] | None = None
 
@@ -107,8 +108,8 @@ class TuningConfig(BaseModel):
     must remain stable even as the catalog evolves).
 
     All fields are required: effective state is complete by
-    construction. ``user_set_paths`` carries provenance so the UI can
-    render a "modified" badge per row / field.
+    construction. ``user_set_paths`` records the stored overrides, including
+    Fixed marks that were dropped from the effective space.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
