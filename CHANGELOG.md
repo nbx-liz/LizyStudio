@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Tune tab shows why a Tune was refused until the config changes or the next Fit or Tune starts, not only in a passing toast (P-0140, #804). This also covers the refusals of the search space.
 - The Re-tune section says so when the stored number of rounds cannot be used, and states that the boundary threshold has to be greater than 0 and less than 0.5 (P-0140).
-- A Tune with a Re-tune setting that is NaN or a very large integer from a YAML file is refused with `422` as well; before, it answered `409` or `500` or started a job that failed (P-0140).
+- A Tune whose number of rounds, trials per round or boundary threshold for Re-tune is NaN, infinite or a very large integer from a YAML file is refused with `422` as well; before, it answered `409` or `500` or started a job that failed (P-0140). A NaN as `expand_boundary` still answers `409`.
 - The metric that the Tune tab shows and the one that the job optimizes are the same when none was chosen (P-0141, #896). `GET /api/workspace/config/tuning-snapshot` now reports these defaults for regression and multiclass, where it had an empty list and no direction.
 - A search-space row that is searched by default can be set to Fixed (P-0123, #788). Before, it came back as a range and the Tune searched it. It is stored as `{"type": "fixed"}`, which also works through the API and in a config file.
 - Editing one search-space row stores that row only (P-0123). The other rows keep following the defaults and get no `Modified` badge, which now appears right after the edit. Leaving a number field without a change stores nothing.
