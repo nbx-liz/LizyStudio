@@ -19,10 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Tune that would search nothing is refused (P-0123, #788).** `POST /api/workspace/tune` answers `422` with the path `tuning.optuna.space` when every search-space row is Fixed, or when the rows that are left do not apply to the config, such as `num_leaves_ratio` with `auto_num_leaves` off. Before, the backend searched ranges of its own instead. Saving such a config still works.
 - **Search-space rows saved by an older version stay as they are (P-0123).** One edit used to store the whole table, so a config or a preset from before can hold rows that you never touched. They keep their values and the `Modified` badge, and do not follow later defaults.
 - **A config or a preset with a Fixed row of this kind does not run in v0.13.0 or older (P-0123).** Those versions save it but refuse the Tune with `422`; remove the rows with `type: fixed` from the file first.
-
 - **A regression or multiclass Tune without a chosen metric now optimizes the metric that the Tune tab shows (P-0141, #896).** That is `rmse` for regression and `auc` for multiclass. Before, the job took the first metric of the Fit, so after a change of the Fit metrics the best trial can now be another one. To keep the old target, choose the metric on the Tune tab.
 - **Such a Tune fails when a stored `direction` disagrees with that metric (P-0141).** This concerns `maximize` for regression and `minimize` for multiclass, which only the API or an imported file can set. Remove `tuning.optuna.params.direction`, or choose a Tune metric with that direction.
 - **For multiclass without a Tune metric, a config that brings a new `direction: maximize` no longer stores it, and `minimize` is stored (P-0141).** A new direction that equals the default is dropped, and the default is now `maximize`. This applies to `PUT` and `PATCH /api/workspace/config`, an imported file, and the body of a Fit or a Tune. A direction that is stored already stays when the same value is sent again, and `PUT /api/workspace/config/tuning-overrides` still stores what it gets. The same holds for an empty metric list, which still makes the Tune use the Fit metrics: with `minimize` and a first Fit metric such as `accuracy`, the Tune now fails.
+- **A Tune with an unusable Re-tune setting is refused (P-0140, #804).** `POST /api/workspace/tune` answers `422` with a path such as `tuning.re_tune.boundary_threshold` and creates no job. Before, it returned a job id, and that job failed. Saving such a value still works.
+- **A backend of your own needs the new method `validate_re_tune` if it does not inherit from `BackendCore` (P-0140).** The inherited one refuses nothing.
 
 ### Security
 
@@ -35,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Tune tab shows why a Tune was refused until the config changes or the next Fit or Tune starts, not only in a passing toast (P-0140, #804). This also covers the refusals of the search space.
+- The Re-tune section says so when the stored number of rounds cannot be used, and states that the boundary threshold has to be greater than 0 and less than 0.5 (P-0140).
+- A Tune with a Re-tune setting that is NaN or a very large integer from a YAML file is refused with `422` as well; before, it answered `409` or `500` or started a job that failed (P-0140).
 - The metric that the Tune tab shows and the one that the job optimizes are the same when none was chosen (P-0141, #896). `GET /api/workspace/config/tuning-snapshot` now reports these defaults for regression and multiclass, where it had an empty list and no direction.
 - A search-space row that is searched by default can be set to Fixed (P-0123, #788). Before, it came back as a range and the Tune searched it. It is stored as `{"type": "fixed"}`, which also works through the API and in a config file.
 - Editing one search-space row stores that row only (P-0123). The other rows keep following the defaults and get no `Modified` badge, which now appears right after the edit. Leaving a number field without a change stores nothing.

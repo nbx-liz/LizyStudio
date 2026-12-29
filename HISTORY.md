@@ -7958,6 +7958,140 @@ Firing rate: unmeasurable before implementation (the share of evaluations of thi
 - Codex critique: 9 round。最後の round で APPROVE（軽微 2 件は、言葉だけを直した）。
 - 2026-12-28 **Accepted**（owner、[#788 comment 8154030247](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8154030247)）。
 
+### P-0140: 使えない Re-tune の設定を、Tune を始める前に断る（Change Gate: API の拒否・Protocol、Issue #804）
+
+- **Date**: 2026-12-29
+- **Status**: Accepted
+- **Related**: Issue #804、P-0122（`tuning.re_tune` の保存）、P-0108（Tune の起動前の検査）、P-0123（探索する行のない Tune の拒否）、P-0139（Tune の設定の置き場所）
+
+Gate-category: none
+
+#### Purpose
+
+`tuning.re_tune` に使えない値（round 数 0、threshold 0 など）があっても、`POST /tune` は 200 と job の id を返し、その job が後から失敗する。値を確かめるのが worker の `parse_re_tune` だけだからである。画面の入力欄も、1.5 round や threshold 0 を保存できる。
+
+本案は、同じ規則を起動の前にも当て、どの設定がなぜ使えないかを 422 で返す。P-0122 の 2026-11-29 の決定（plan A）のうち、「それ以外は受け付けられる Tune は job id を返し、その job が worker のメッセージで失敗する」と「値の検証は Tune の worker に任せる」、Q3 の「検証は Tune の worker の中で行う」を、`POST /tune` で新しく始める Tune について置き換える。plan A も、起動時の 422 を後続の課題としていた。値を送られたとおりに保存すること、preset が値をそのまま再現すること、worker の検査は、変えない。
+
+#### 測定（`f9673b2`、TestClient と試作）
+
+22 個の `re_tune` を PUT してから、body のない Tune を始めた。
+
+| | いま | 試作 |
+|---|---|---|
+| worker が断る 15 個 | すべて 200。job が 1 つ作られる | すべて 422。job は 0、slot は空き |
+| worker が受け入れる 7 個（`n_rounds` 1 と 20、`n_rounds` なし、`null` の `n_trials` と threshold など） | 200 | 200 |
+
+YAML だけが持てる値は、upload してから測った。
+
+| `re_tune` の値 | いま | 試作 |
+|---|---|---|
+| threshold が無限大、または `10**400` | 200。job が失敗する（`10**400` は `ValueError` ではなく `OverflowError`） | 422 |
+| threshold が NaN | 409 `JOB_CONFLICT`（起動中に設定が変わったかの比較で、NaN が自分と等しくないため） | 422 |
+| `expand_boundary` が NaN | 同じ 409 | 同じ 409（変えない） |
+| 10 進で 4,300 桁を超える 16 進の整数（round 数、試行回数、threshold） | 500（数を文字に直せない） | 422 |
+
+#### 設計
+
+1. **規則は 1 か所。** `config_compat.py` の検査を、使えない設定を `(欄, 理由)` の list で返す関数 `re_tune_errors` に分ける。`parse_re_tune` はその先頭を、いまと同じ文面の `ValueError` にする。起動前と worker が同じ関数を使うので、断る集合はいつも同じである。threshold は `float()` に変える前に比べ、巨大な整数も範囲外として断る。文面の中の値は、いまと同じ形で書く（整数の 0 は `0.0`）。文字に直せない値（桁の多すぎる整数と、それを含む list や dict）は、値の代わりに、大きすぎて表示できないことを書く。型が違うときの文も同じである。どの値でも、文面を作る途中で例外を出さない。
+2. **backend の境界。** `BackendCore` に `validate_re_tune(re_tune)` を足す。既定は空の list（断らない）。lizyml の adapter は、`re_tune_errors` を `{path, message, severity: "error", suggested_fix: null}` の形で返す。`path` は `tuning.re_tune.<欄>` で、使える範囲は `message` に入る。`BackendCore` を継承しない外部の adapter は、この method を足す必要がある（P-0123 の `searched_space` と同じ扱い）。
+3. **起動。** `POST /tune` は、job の config を作り、`validate_config` を通したあと、`re_tune` が dict なら 2 を呼び、結果があれば 422 `VALIDATION_ERROR` で断る。job を作る前なので、job も slot も残らない。使えない設定が 2 つあれば、2 つとも返す。
+   - **body がある Tune を断ったとき、body の設定は保存されたままになる。** body の config が通常の検証を通っていれば、使えない `re_tune` も、ほかの設定も残る。探索範囲の検査（P-0108）と、探索する行のない Tune（P-0123）と同じである。画面が送る body は、保存済みの設定に Data 欄の値を重ねたものなので、断られた設定が画面と食い違わない。試作で、向きの明示、空の list、探索範囲、`calibration: null` を含む 6 通りの config を送って断らせ、`GET /config` が送った config と等しいことを確かめた。
+   - 保存（PUT、PATCH、upload）と `POST /config/validate` では断らない。入力の途中の値も、いまと同じく保存できる。
+4. **画面: 断られた理由を残す。** Tune が 422 で断られたとき、いまは toast だけが出る。Tune の tab の config の欄の先頭に、`path` と理由、あれば直し方を、赤い枠で出す。
+   - 探索範囲と探索する行の拒否も同じ経路なので、同じ枠に出る。
+   - **消えるとき。** 枠は、断られた Tune が使った config の結果である。画面が送った config を、その config とする。画面が config を取れずに body なしで始めたとき（いまも warning の toast が出る）は、server が何を使ったか画面には分からないので、枠を出さず、toast だけにする。断られたあと、画面は、操作できるようになる前に、保存済みの config を読み直す（P-0129）。読み直した config と、そのあとの画面の config が、断られた Tune の config と同じ間だけ、枠を出す（key の順は見ない）。違うものになったら消す。1 度消した枠は、Undo などで config が元に戻っても出さず、次に Tune が断られたときに新しく出す。
+     - 断られた Tune 自身が書いた変更（たとえば Data 欄が足す `calibration: null`）は、送った config に入っているので、枠を消さない。
+     - 読み直す前に別の tab が設定を直していれば、読み直したときに消える。
+     - 使う人の編集、Undo / Redo、Import、preset、データの読み直し、reset でも消える。次の Fit か Tune を始めたときも消える。
+   - **ボタンは止めない。** いまの検証エラーの list には入れない。その list は Fit と Tune の両方を止めるからである。断られて操作できるようになったあとは、Tune の tab で Tune、Fit の tab で Fit が、いまと同じ条件で押せる。
+5. **画面: 入力欄の表示を 2 か所直す。**
+   - 保存されている `re_tune` に `n_rounds` があり、画面から見て 1 から 20 の整数でないとき、Switch の下に、保存されている値と、使えないことを 1 行で出す。accordion を閉じていても見える。`n_rounds` がなければ 1 の意味なので、出さない。`2.0` は、画面では 2 と区別できないので出ない。
+   - Switch は、いまと同じく、`n_rounds` が 1 より大きい数のときだけ ON である。OFF から ON にすると、この画面で最後に ON だった値があればそれを、なければ既定の値（3 round、`expand_boundary` が true、threshold 0.05）を保存する（P-0104 の決定）。1.5 は、OFF にして ON に戻すと 1.5 に戻り、行も残るので、入力欄で直す。
+   - ON のときに round 数の欄を 1 にすると、Switch は OFF になる。もう 1 度 ON にすると、1 にする前の round 数と、ほかの値に戻る（browser で確かめた、いまの動き）。使えない threshold があっても、ON に戻せば欄で直せる。
+   - Switch が ON で、threshold が `null` か無いときは、欄を空で出す（既定を使う意味）。
+   - threshold の説明「0–0.49」は、0 を使えるように読めるので、「0 より大きく 0.5 より小さい」（画面は英語）に直す。入力の丸め方は変えない。
+
+#### 覆えない範囲
+
+- `expand_boundary` は、いまと同じく真偽に読み替え、断らない。dict でない `re_tune` は、保存のときに警告つきで捨てる（P-0139）。
+- **画面が読むと変わる値。** 画面は config を JSON の数として読み、Tune のときに送り直す。取り込んだ `n_rounds: 2.0` は 2 に変わるので、断られず 2 round で動く。NaN、無限大、`10**400` のような大きすぎる整数は `null` に変わる。`null` は、`n_trials` と threshold では未設定の意味なので Tune は動き、`n_rounds` では使えない値なので断られる。値が変わること自体はいまと同じで、変えない。body のない Tune を API で始めると、保存した値で断られる。
+- `re_tune.n_trials` の入力欄は画面にない。取り込んだ値が断られたときは、config を取り込み直すか、Re-tune を OFF にする（`re_tune` ごと消える）。`n_rounds` が 1 のとき（Switch は OFF）の使えない threshold は、Switch を ON にすると、欄が出て直せるか、既定の値で書き直される。
+- 入力欄が使えない値を保存できることは変えない。#803 で試した入力欄の中での拒否は、owner の決定で戻した（#734 comment 7250766811）。
+- 保存済みの job から始めるものは変えず、本案の検査を通さない。Re-tune は、request の欄を自分で検査して、新しい `re_tune` を作る。Resume は親から引き継いだ config、unpause は元の job の config をそのまま使い、worker の検査を受ける。
+- 断る前の版で作られた、使えない値を持つ job は、いまと同じく失敗のまま残る。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 使えない `re_tune` で Tune を始める | 200 のあとに失敗する job ではなく、422 と `validation_errors` が返る。job の一覧に残らない。NaN の threshold は 409 から、桁の多すぎる整数は 500 から、422 に変わる |
+| 使える値 | 変わらない。lizyml に渡る値も同じ |
+| `parse_re_tune` の文面 | 変わらない。巨大な整数だけ、`OverflowError` や、桁数の `ValueError` ではなく、範囲外の `ValueError` になる |
+
+API の型、status の種類、保存の形、依存は変わらない。版は次の minor（v0.14.0）。BLUEPRINT は、`BackendCore`、Re-tune Settings、§5.2 の `POST /api/workspace/tune` の行、§6.1.1 の「保存を取り消さない拒否」の一覧、§6.3 のエラーの表示を合わせる。`docs/api.md` の `POST /tune` と CHANGELOG も合わせる。
+
+#### 発火率
+
+起動前の検査は、条件を満たす入力だけを通す（`allow`）ものに当たる。
+
+Firing rate: unmeasurable before implementation (the share of the lizyml checks of a `re_tune` block that pass; the 22 synthetic values above pass 7 times, which says nothing about use, and no record of Tune requests with their settings exists; measurable when the pass and refuse decisions of the check are counted in a release)
+
+母集団は、lizyml の backend で、dict の `re_tune` を持つ Tune がこの検査に届いた回数である。`BackendCore` の既定はどれも通すので、入れない。通すのは、下の 3 つがすべて成り立つときである。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| `n_rounds` がないか、1 から 20 の整数 | no | not measured: 実際の利用の記録がない | — | — |
+| `n_trials` がないか、`null` か、1 から 10,000 の整数 | no | not measured: 同じ | — | — |
+| threshold がないか、`null` か、0 より大きく 0.5 より小さい数 | no | not measured: 同じ | — | — |
+
+#### Test の扱い
+
+- `frontend/tests/e2e/workspace-tune-retune-settings.spec.ts` の「a Re-tune boundary threshold of 0 is stored, the Tune starts, and the job fails with the worker's message」は、0 が保存されることの確認を残し、起動の期待を 422 と画面の枠に変え、値を直すと Tune が終わることを足す。
+- ほかの test は変えない。server の全 test（4,390 件）を、本案と P-0141 の両方の試作で動かした。本案のために落ちた test はない。
+
+#### Alternatives considered
+
+- **`validate_config` に入れる。** 保存も断るようになり、入力の途中の値が消える（P-0108 で避けたのと同じ）。
+- **断ったら body の設定を戻す。** 探索範囲の拒否とは違う動きになり、画面の表示と保存がずれる。
+- **入力欄だけで防ぐ。** PATCH、取り込み、API の値を防げない。
+- **`path` を画面の欄に結び付けて、欄ごとに出す。** 画面にない欄（`n_trials`）と、閉じた accordion では見えない。
+
+#### 受け入れ条件
+
+1. 次の値を、body のない Tune で始める。期待は値ごとに固定で書き、`parse_re_tune` の結果とも比べる。断るときは 422、`path` は `tuning.re_tune.<欄>`、`message` は下の文である。`parse_re_tune` は、`re_tune.<欄> ` に同じ文を続けた `ValueError` を出す。
+
+   | 欄 | 通す値 | 断る値と文 |
+   |---|---|---|
+   | `n_rounds` | なし、1、20 | 0 → `must be >= 1, got 0`、21 → `must be <= 20, got 21`、`1.5` / `2.0` / `true` / `null` / `"3"` → `must be an integer, got …` |
+   | `n_trials`（`n_rounds` は 1 と 2） | なし、`null`、1、10000 | 0、10001、`5.0`、`true`、`"5"` → 同じ形の文（上限は 10000） |
+   | threshold（`n_rounds` は 1 と 3、`expand_boundary` は true と false） | なし、`null`、0.05、0.49 | 0 → `must be in (0.0, 0.5), got 0.0`、0.5、-0.1、NaN、正負の無限大、`10**400` → 同じ形の文、`"0.1"` / `true` → `must be a number, got …` |
+
+   - NaN、無限大、桁の多い数は、YAML の upload で保存する。保存できたことは、JSON に直された upload の答えではなく、workspace の値で見る。10 進で 4,300 桁を超える 16 進の整数は、3 つのどの欄でも 422 になる（`n_rounds` と `n_trials` では正と負の両方を使い、正は上限、負は下限の文になる）。その文は、大きすぎて表示できないことを書き、その整数の数字の列を含まない。その整数を持つ list と dict を 3 つの欄のそれぞれに置くと、型の違いの文で断り、同じように表示する。
+   - 使えない値が 2 つあれば、`n_rounds`、`n_trials`、threshold の順に 2 件が返り、worker の例外は先頭のものである。`n_rounds` が 0 で、`n_trials` が桁の多すぎる整数か、それを持つ list のときも同じ。
+   - `expand_boundary: "no"` は通る。
+2. 次の 3 つの経路のそれぞれで、同じ 422 になる。予約（`create_and_reserve`）も起動（`launch_reserved`）も 1 度も呼ばれず、job の一覧と slot は変わらない。正しい値に直すと始められる。
+   - body の config に使えない `re_tune` がある。
+   - body の config に `tuning` がなく、保存済みの使えない `re_tune` を引き継ぐ。
+   - body がない。
+3. PUT、PATCH、YAML の upload、JSON の upload のそれぞれで、先に threshold の 0.2 を保存してから 0 を書く。どれも 200 を返し、`GET /config` の値が 0.2 から 0 に変わる。ほかに誤りのない同じ config の `POST /config/validate` は 200 と `valid: true` を返し、`re_tune` のエラーはない。そのあとの body のない Tune は、4 つとも 422 になる。
+4. 保存済みの `re_tune` が正しい値（2 round）のとき、body で 0 round と別の試行回数を送って断られると、`GET /config` は、送った 0 round と試行回数の両方を返す。
+5. `validate_re_tune` が空を返す backend（`BackendCore` の既定）では、同じ値でも断らない。lizyml の backend で threshold が 0 の config の Fit は、いまと同じく始められる。
+6. 画面（browser test）: threshold を 0 にして Tune を押すと、Tune の tab に `tuning.re_tune.boundary_threshold` と理由の枠が出る。操作できるようになったあと、枠は残り、Tune の tab の Tune と、Fit の tab の Fit が押せる。0.05 に直すと、Tune を押す前に枠が消え、Tune が終わる。
+7. 画面（Vitest）:
+   - `calibration` のない config で Tune が断られ、送った config と読み直した config に `calibration: null` が増えていても、枠は出たままである。そのあとの編集、Import、次の Tune の開始のそれぞれで消える。別のところで reset された workspace を画面が読み直したときも消える。threshold を 0 から 0.05 に直して消えたあと、Undo で 0 に戻しても出ない。もう 1 度 Tune が断られると出る。
+   - 枠が出ているとき、config を変えずに Fit を始め、終わってから Tune の tab に戻ると、枠はない。
+   - 画面が config を取れずに Tune を始め、request に body がなく、server が保存済みの threshold 0 を断ったら、toast だけが出る。読み直した config の threshold が 0.05 でも、操作できるようになったあとに枠はない。
+   - threshold 0 の Tune が断られ、読み直した config の threshold が別の tab で 0.05 に直されていたら、操作できるようになったとき、枠はない。
+   - 探索範囲の上下が逆の行と、すべて Fixed の Tune の拒否も、同じ枠に `path`、理由、直し方が出る。実際の Model Panel を使い、読み直しが済んで操作できるようになったあとに、枠が残っていることと、Tune と Fit のボタンが押せることを見る。
+   - toast はいまと同じく 1 回だけ出る。Fit の拒否では枠は出ない。
+8. 画面（Vitest）: 保存済みの `n_rounds` が 0、1.5、21、`null` のとき、使えないことが値とともに 1 行出る。4 つとも、accordion を閉じた状態で見えることを確かめる。`n_rounds` がないとき、1、2、20 では出ない。Switch は、0 と `null` では OFF、1.5 と 21 では ON である。画面を開いたとき 0 だった設定を ON にすると、既定の値が保存されて行が消える。1.5 で OFF、ON とすると、1.5 が保存され、行はまた出る。2 round、threshold 0 で round 数を 1 にすると Switch は OFF になり、ON にすると 2 round と threshold 0 が保存されて、threshold の欄が出る。Switch が ON で threshold が `null` なら、欄は空である。
+9. BLUEPRINT、`docs/api.md`、CHANGELOG が、上の互換性の表と起動時の拒否を、実装と同じに書いている。
+
+#### Decision
+
+- Codex critique: 4 round。最後の round は CHANGES_REQUESTED で、狭い指摘 5 件を直した。
+- 2026-12-29 **Accepted**（owner）。承認のあと、画面の動きについての誤った記述（1 度 1 round にすると ON に戻せない）が見つかり、その修正案を外した訂正版を owner が改めて承認した（[#804 comment 8180226417](https://github.com/nbx-liz/LizyStudio/issues/804#issuecomment-8180226417)）。
+
 ### P-0141: Tune は、画面に出ている指標を最適化する（Change Gate: 既定の値、Issue #896）
 
 - **Date**: 2026-12-29
