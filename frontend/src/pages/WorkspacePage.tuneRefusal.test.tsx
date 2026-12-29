@@ -13,6 +13,7 @@ import {
   perform,
   sent,
   settle,
+  slowRead,
 } from "@/test/replacementPage";
 import { copy, hold, RUNNING, server } from "@/test/workspaceServer";
 
@@ -318,6 +319,45 @@ it("stays cleared when the first read equals the config from before the Tune", a
   server.afterRefusal = null;
   await refuseTune();
   expect(banner()).toBeInTheDocument();
+});
+
+it("keeps a new refusal when an answer from before the Tune arrives late", async () => {
+  await openTune();
+  expect(server.config).not.toHaveProperty("calibration");
+  const early = await slowRead("config");
+  server.refusal = [THRESHOLD_ERROR];
+  const status = hold("status");
+  fireEvent.click(button("Tune"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+  early();
+  await settle();
+  expect(page.locked).toBe(true);
+
+  status();
+  await waitFor(() => expect(page.locked).toBe(false));
+  await settle();
+  expect(
+    screen.queryByTestId("tune-refusal-banner") !== null,
+    "P-0140: an answer from before the Tune does not count",
+  ).toBe(true);
+});
+
+it("counts a read during a later lock before the unlock begins", async () => {
+  await openTune();
+  await refuseTune();
+  expect(banner()).toBeInTheDocument();
+  const bad = copy(server.config);
+
+  server.active = RUNNING;
+  await act(async () => (page.results.onJobDone as () => void)());
+  await waitFor(() => expect(page.locked).toBe(true));
+  server.config = { ...bad, tuning: GOOD.tuning };
+  (await slowRead("config"))();
+  await settle();
+
+  server.config = bad;
+  await endLock();
+  expect(banner()).not.toBeInTheDocument();
 });
 
 it.each([

@@ -1,5 +1,5 @@
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { queryKeys } from "@/api/queryKeys";
 import type { ValidationEntry } from "@/api/types";
 
@@ -23,16 +23,23 @@ export function useTuneRefusal(
     entries: ValidationEntry[];
     sentJson: string;
   } | null>(null);
+  const readAfterRefusal = useRef(false);
 
   useEffect(() => {
     const configHash = hashKey(queryKeys.config());
     // The cache keeps its object for an equal answer, and two answers can
-    // share a render. Compare each successful cache update as it arrives.
+    // share a render. Compare successful cache updates as they arrive.
     return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== configHash) {
+        return;
+      }
+      if (event.action.type === "fetch") {
+        readAfterRefusal.current = true;
+      }
+      // A read sent before the refusal can still return the pre-Tune config.
       if (
-        event.type === "updated" &&
         event.action.type === "success" &&
-        event.query.queryHash === configHash
+        (event.action.manual || readAfterRefusal.current)
       ) {
         const cached = event.query.state.data as Record<string, unknown>;
         const json = configJson(cached);
@@ -43,6 +50,7 @@ export function useTuneRefusal(
 
   const refuse = useCallback(
     (entries: ValidationEntry[], sent: Record<string, unknown>) => {
+      readAfterRefusal.current = false;
       setRefusal({ entries, sentJson: configJson(sent) });
     },
     [],
