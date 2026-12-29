@@ -102,6 +102,16 @@ class BackendCore(Protocol):
         """
         return []
 
+    def validate_re_tune(self, re_tune: dict[str, Any]) -> list[dict[str, Any]]:
+        """Validate a stored ``tuning.re_tune`` dict for ``POST /tune``.
+
+        Uses the worker's rules and returns blocking ``validate_config``-style
+        entries with a ``tuning.re_tune.<field>`` path, a message, severity
+        ``"error"``, and a suggested_fix. A backend with no Re-tune restrictions
+        returns ``[]``.
+        """
+        return []
+
     def validate_search_space(self, space: dict[str, Any]) -> list[dict[str, Any]]:
         """Structural validation of an Optuna ``tuning.optuna.space`` dict.
 

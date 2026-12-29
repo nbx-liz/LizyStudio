@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ValidationEntry } from "@/api/types";
 import { useModelPanelData } from "@/hooks/useModelPanelData";
 import { ConfigEditorBody } from "./ConfigEditorBody";
 import { ModelPanelActions } from "./ModelPanelActions";
@@ -14,6 +15,7 @@ interface ModelPanelProps {
   activeTab?: "fit" | "tune";
   onActiveTabChange?: (tab: "fit" | "tune") => void;
   appliedConfigs?: number;
+  tuneRefusal?: ValidationEntry[] | null;
 }
 
 export function ModelPanel({
@@ -25,6 +27,7 @@ export function ModelPanel({
   activeTab: controlledTab,
   onActiveTabChange,
   appliedConfigs,
+  tuneRefusal,
 }: ModelPanelProps) {
   const [internalTab, setInternalTab] = useState<"fit" | "tune">("fit");
   const activeTab = controlledTab ?? internalTab;
@@ -88,6 +91,7 @@ export function ModelPanel({
         locked={locked || replacing}
         paused={paused}
         errors={errors}
+        tuneRefusal={tuneRefusal}
         emptyChoiceKeys={emptyChoiceKeys}
         schema={schema}
         config={config}

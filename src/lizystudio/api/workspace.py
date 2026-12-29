@@ -820,6 +820,11 @@ def workspace_tune(
     blocking = _blocking_errors(errors)
     if blocking:
         raise ValidationError(blocking)
+    re_tune = job_config["tuning"].get("re_tune")
+    if isinstance(re_tune, dict):
+        re_tune_errors = view.backend.validate_re_tune(re_tune)
+        if re_tune_errors:
+            raise ValidationError(re_tune_errors)
     # P-0108 / Issue #474: run-gate-only check for structurally-broken
     # tuning.optuna.space entries (inverted Range, log+low<=0). Kept out
     # of ``validate_config`` so the save gate (``PUT /config``) stays

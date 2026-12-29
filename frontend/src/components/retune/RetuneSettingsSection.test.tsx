@@ -239,3 +239,85 @@ describe("RetuneSettingsSection", () => {
     });
   });
 });
+
+describe("stored Re-tune settings", () => {
+  const toggle = () =>
+    screen.getByRole("switch", { name: "Enable Re-tune (multi-round)" });
+  const storedMessage = (rounds: number | null) =>
+    `Stored number of rounds ${JSON.stringify(rounds)} cannot be used: it must be a whole number from 1 to 20.`;
+
+  it.each([
+    { rounds: 0, checked: false },
+    { rounds: 1.5, checked: true },
+    { rounds: 21, checked: true },
+    { rounds: null, checked: false },
+  ])("shows unusable rounds ($rounds) while closed", ({ rounds, checked }) => {
+    render(
+      <Accordion type="multiple">
+        <RetuneSettingsSection
+          config={{ tuning: { re_tune: { n_rounds: rounds } } }}
+          onChange={vi.fn()}
+        />
+      </Accordion>,
+    );
+    expect(
+      screen.getByRole("button", { name: "Re-tune (multi-round)" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(toggle()).toHaveAttribute("aria-checked", String(checked));
+    expect(screen.getByText(storedMessage(rounds))).toBeVisible();
+  });
+
+  it.each([undefined, 1, 2, 20])("shows no notice for rounds %s", (rounds) => {
+    const re_tune = rounds === undefined ? {} : { n_rounds: rounds };
+    renderWithAccordion({ tuning: { re_tune } }, vi.fn());
+    expect(screen.queryByText(/Stored number of rounds/)).toBeNull();
+  });
+
+  it("starts with defaults when enabled from zero rounds", () => {
+    const onChange = vi.fn();
+    renderWithAccordion({ tuning: { re_tune: { n_rounds: 0 } } }, onChange);
+    expect(screen.getByText(storedMessage(0))).toBeVisible();
+
+    fireEvent.click(toggle());
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith({
+      tuning: {
+        re_tune: {
+          n_rounds: 3,
+          expand_boundary: true,
+          boundary_threshold: 0.05,
+        },
+      },
+    });
+  });
+
+  it("remembers fractional rounds when switched off and on", () => {
+    const onChange = vi.fn();
+    const config = { tuning: { re_tune: { n_rounds: 1.5 } } };
+    const section = (config: Record<string, unknown>) => (
+      <Accordion type="multiple" defaultValue={["retune"]}>
+        <RetuneSettingsSection config={config} onChange={onChange} />
+      </Accordion>
+    );
+    const { rerender } = render(section(config));
+    fireEvent.click(toggle());
+    expect(onChange).toHaveBeenNthCalledWith(1, { tuning: { re_tune: null } });
+    rerender(section({ tuning: { re_tune: null } }));
+    expect(screen.queryByText(/Stored number of rounds/)).toBeNull();
+
+    fireEvent.click(toggle());
+    expect(onChange).toHaveBeenNthCalledWith(2, config);
+    rerender(section(config));
+    expect(screen.getByText(storedMessage(1.5))).toBeVisible();
+  });
+
+  it("shows an empty threshold for a stored null with the switch on", () => {
+    renderWithAccordion(
+      { tuning: { re_tune: { n_rounds: 2, boundary_threshold: null } } },
+      vi.fn(),
+    );
+    expect(toggle()).toBeChecked();
+    expect(screen.getByLabelText("Boundary threshold")).toHaveDisplayValue("");
+  });
+});
