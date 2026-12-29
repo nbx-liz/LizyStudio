@@ -68,6 +68,25 @@ def _valid_binary_config(**overrides: Any) -> dict[str, Any]:
     return base
 
 
+def test_adapter_validates_only_searchable_rows_with_lizyml() -> None:
+    from lizyml.config.schema import LizyMLConfig
+
+    marked = {"type": "fixed"}
+    depth = {"type": "int", "low": 4, "high": 6}
+    space = {"learning_rate": marked, "max_depth": depth}
+    cfg = _valid_binary_config(tuning={"optuna": {"space": space}})
+
+    # The library accepts the mark, so a successful validation alone cannot tell.
+    with patch.object(
+        LizyMLConfig, "model_validate", wraps=LizyMLConfig.model_validate
+    ) as validate:
+        assert LizyMLAdapter().validate_config(cfg) == []
+    assert validate.call_args.args[0]["tuning"]["optuna"]["space"] == {
+        "max_depth": depth
+    }
+    assert space["learning_rate"] == marked
+
+
 def test_adapter_validate_config_rejects_binary_with_multiclass_objective() -> None:
     adapter = LizyMLAdapter()
     cfg = _valid_binary_config()
