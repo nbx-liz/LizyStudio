@@ -2207,23 +2207,22 @@ class TestGetTuningDefaults:
         assert d.evaluation_metrics == ["auc", "auc_pr", "brier", "logloss"]
         assert d.direction == "maximize"
 
-    def test_regression_has_catalog_space_but_no_canonical_metric_default(
+    def test_regression_has_catalog_space_and_one_metric(
         self, adapter: LizyMLAdapter
     ) -> None:
-        # P-0104 Wave 2.3 / Issue #459: only binary has a canonical
-        # default metric list today. Regression / multiclass still defer.
+        # P-0141: regression and multiclass default to one optimization metric.
         d = adapter.get_tuning_defaults("regression")
         assert d.space, "regression defaults still carry the catalog search space"
-        assert d.evaluation_metrics == []
-        assert d.direction is None
+        assert d.evaluation_metrics == ["rmse"]
+        assert d.direction == "minimize"
 
-    def test_multiclass_has_catalog_space_but_no_canonical_metric_default(
+    def test_multiclass_has_catalog_space_and_one_metric(
         self, adapter: LizyMLAdapter
     ) -> None:
         d = adapter.get_tuning_defaults("multiclass")
         assert d.space, "multiclass defaults still carry the catalog search space"
-        assert d.evaluation_metrics == []
-        assert d.direction is None
+        assert d.evaluation_metrics == ["auc"]
+        assert d.direction == "maximize"
 
     def test_empty_task_yields_empty_defaults(self, adapter: LizyMLAdapter) -> None:
         d = adapter.get_tuning_defaults("")

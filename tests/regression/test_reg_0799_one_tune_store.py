@@ -589,7 +589,7 @@ def test_explicit_direction_and_lizyml_refusal(
         not in client.get(f"{URL}/config").json()["tuning"]["optuna"]["params"]
     )
     r = client.put(
-        f"{URL}/config/tuning-overrides", json={"n_trials": 2, "direction": "minimize"}
+        f"{URL}/config/tuning-overrides", json={"n_trials": 2, "direction": "maximize"}
     )
     assert r.status_code == 200
     view = client.get(f"{URL}/config").json()
@@ -597,7 +597,7 @@ def test_explicit_direction_and_lizyml_refusal(
     changed["tuning"]["optuna"]["params"]["n_trials"] = 3
     r = client.put(f"{URL}/config", json=changed)
     assert r.status_code == 200
-    assert r.json()["config"]["tuning"]["optuna"]["params"]["direction"] == "minimize"
+    assert r.json()["config"]["tuning"]["optuna"]["params"]["direction"] == "maximize"
     failures = []
     for payload in (None, {"config": r.json()["config"]}):
         r = client.post(f"{URL}/tune", json=payload)

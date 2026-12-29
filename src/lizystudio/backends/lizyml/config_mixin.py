@@ -40,10 +40,13 @@ _REGRESSION_METRIC_WATCHLIST = frozenset({"mape", "rmsle", "r2"})
 # metric list. Was previously a frontend-only constant
 # (``TASK_DEFAULT_METRICS`` in ``TuneEvaluationSection.tsx``); moved here so
 # the backend owns the SSOT and the frontend no longer needs adapter-specific
-# branches (INV-T5). Multiclass / regression defaults remain deferred —
-# see P-0104 Wave 2.3 (Issue #459) for the scope statement.
+# branches (INV-T5). All three tasks have defaults. Multiclass and regression
+# have one metric each because the Tune tab shows no additional metric for them
+# (P-0141).
 _TASK_DEFAULT_METRICS: dict[str, list[str]] = {
     "binary": ["auc", "auc_pr", "brier", "logloss"],
+    "multiclass": ["auc"],
+    "regression": ["rmse"],
 }
 
 # P-0109 PR-3: tasks the lizyml catalog defaults apply to. Anything outside
@@ -103,9 +106,9 @@ class ConfigMixin:
           :func:`_catalog_default_space`) — the catalog rows with
           ``default_mode = "range" | "choice"`` define the per-key search
           space defaults.
-        * ``_TASK_DEFAULT_METRICS`` — the per-task canonical evaluation
-          metric list (Studio-side; binary only as of P-0104 Wave 2.3 /
-          Issue #459).
+        * ``_TASK_DEFAULT_METRICS`` — the canonical evaluation metric list
+          for all three tasks. Multiclass and regression have one metric
+          each because the Tune tab shows no additional metric for them.
         * ``lizyml_metrics.get_metric_directions`` — the optimisation
           direction implied by the first canonical metric, derived from
           lizyml's metric registry (single SSOT, INV-T3).
