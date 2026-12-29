@@ -21,6 +21,7 @@ import {
   resolveCatalogDefault,
   toSpaceEntry,
 } from "./search-space-utils";
+import { useSendField } from "./useSendField";
 
 export function SearchSpaceRow({
   param,
@@ -46,6 +47,7 @@ export function SearchSpaceRow({
   columns,
   isUserSet = false,
 }: SearchSpaceRowProps) {
+  const sendField = useSendField();
   const entry = toSpaceEntry(space[param.key]);
   const mode: "fixed" | "range" | "choice" = (() => {
     const e = space[param.key] as SpaceEntry | undefined;
@@ -65,7 +67,9 @@ export function SearchSpaceRow({
     if (param.paramType === "number" || param.paramType === "integer") {
       const numericValue = fixedValue == null ? undefined : Number(fixedValue);
       const shown = Number.isNaN(numericValue) ? undefined : numericValue;
-      if (value === shown) return;
+      const send = () => onModelParamChange?.(param.key, value);
+      sendField(param.key, value !== shown, send);
+      return;
     }
     onModelParamChange?.(param.key, value);
   };
@@ -371,7 +375,8 @@ export function SearchSpaceRow({
               Array.isArray(choiceMetric) &&
               choiceMetric.includes("precision_at_k"));
           if (!hasPatK) return null;
-          const kVal = (modelParams._precision_at_k_k as number) ?? 10;
+          const kKey = "_precision_at_k_k";
+          const kVal = (modelParams[kKey] as number) ?? 10;
           return (
             <div className="flex items-center gap-2 px-6 py-1.5 border-t bg-muted/10">
               <span className="text-xs font-mono text-muted-foreground">
@@ -381,9 +386,8 @@ export function SearchSpaceRow({
                 value={kVal}
                 onChange={(v) => {
                   const next = v ?? 10;
-                  if (next !== Number(kVal)) {
-                    onModelParamChange("_precision_at_k_k", next);
-                  }
+                  const send = () => onModelParamChange(kKey, next);
+                  sendField(kKey, next !== Number(kVal), send);
                 }}
                 min={1}
                 max={100}

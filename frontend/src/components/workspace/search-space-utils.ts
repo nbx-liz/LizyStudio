@@ -174,7 +174,7 @@ export interface SearchSpaceRowProps {
    * underscored LizyML name upstream). Clamps the Range Min/Max
    * NumberInputs. ``undefined`` when the param has no declared bound. */
   bounds?: { min?: number; max?: number };
-  onModelParamChange?: (key: string, value: unknown) => void;
+  onModelParamChange?: (key: string, value: unknown) => unknown;
   specialSearchSpaceFields?: Record<string, string>;
   columns?: string[];
   /** Show the Modified badge when this key is stored, including Fixed marks. */

@@ -15,6 +15,7 @@ import {
   resolveCatalogDefault,
   toSpaceEntry,
 } from "./search-space-utils";
+import { useSendField } from "./useSendField";
 
 // Re-export for backward compatibility
 export { groupToCategory } from "./search-space-utils";
@@ -24,7 +25,7 @@ interface SearchSpaceTableProps {
   space: Record<string, unknown>;
   modelParams: Record<string, unknown>;
   /** The edited row. A null row means the user selected Fixed. */
-  onChange: (key: string, row: SpaceEntry | null) => void;
+  onChange: (key: string, row: SpaceEntry | null) => unknown;
   catalog?: SearchSpaceCatalogEntry[];
   stepMap?: Record<string, number>;
   task?: string | null;
@@ -38,7 +39,7 @@ interface SearchSpaceTableProps {
   /** Per-parameter option sets for generic choice mode (keyed by param name). */
   paramOptionSets?: Record<string, string[]>;
   /** Called when the user edits a fixed-mode parameter value. */
-  onModelParamChange?: (key: string, value: unknown) => void;
+  onModelParamChange?: (key: string, value: unknown) => unknown;
   /** Conditional visibility rules: {paramKey: {depKey: requiredValue}} */
   conditionalVisibility?: Record<string, Record<string, unknown>>;
   /** Special field rendering hints: {paramKey: "objective"|"metric"|"inner_valid_picker"} */
@@ -84,6 +85,7 @@ export function SearchSpaceTable({
   parameterBounds,
   userSetSpaceKeys,
 }: SearchSpaceTableProps) {
+  const sendField = useSendField();
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   // Include added rows on remount even if a Fixed mark hides them from space.
   const [addedParams, setAddedParams] = useState<string[]>(() => {
@@ -254,7 +256,8 @@ export function SearchSpaceTable({
         choices?.some((choice, index) => choice !== current.choices?.[index])
       );
     });
-    if (changed) onChange(key, { ...current, ...patch });
+    const field = `${key}:${fields.join(",")}`;
+    sendField(field, changed, () => onChange(key, { ...current, ...patch }));
   };
 
   const handleDistributionChange = (key: string, value: string) => {

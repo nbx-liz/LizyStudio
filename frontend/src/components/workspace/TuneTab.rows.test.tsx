@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
@@ -131,6 +137,44 @@ function mount(
     </QueryClientProvider>,
   );
   return sent;
+}
+
+function mountUnanswered(
+  initial: ReturnType<typeof configWith>,
+  schema: UiSchema,
+) {
+  const sent = vi.fn<(config: Record<string, unknown>) => void>();
+  const pending: Array<(saved: boolean) => void> = [];
+
+  function Editor() {
+    const [config, setConfig] = useState<Record<string, unknown>>(initial);
+    return (
+      <TuneTab
+        config={config}
+        onChange={(next) => {
+          sent(next);
+          return new Promise<boolean>((resolve) => {
+            pending.push((saved) => {
+              if (saved) setConfig(next);
+              resolve(saved);
+            });
+          });
+        }}
+        task={null}
+        uiSchema={schema}
+      />
+    );
+  }
+
+  renderWithQuery(<Editor />);
+
+  async function answer(saved: boolean) {
+    await act(async () => {
+      pending.shift()?.(saved);
+    });
+  }
+
+  return { sent, answer };
 }
 
 function row(key: string): HTMLElement {
@@ -297,6 +341,95 @@ it("does not send unchanged range, Fixed number, or precision edits", () => {
     fireEvent.blur(input);
   }
   expect(onChange).toHaveBeenCalledTimes(0);
+});
+
+const precisionAtK = { metric: ["precision_at_k"] };
+
+it.each([
+  [
+    "range minimum",
+    {
+      getInput: () => {
+        openRow("learning_rate");
+        return screen.getByRole("textbox", { name: "learning_rate min" });
+      },
+      first: "0.05",
+      returned: "0.01",
+      initial: configWith(),
+      expected: configWith({ learning_rate: modelRange }),
+    },
+  ],
+  [
+    "Fixed seed",
+    {
+      getInput: () => within(row("seed")).getByRole("textbox"),
+      first: "5",
+      returned: "1120",
+      initial: configWith(),
+      expected: configWith({}, { seed: 1120 }),
+    },
+  ],
+  [
+    "precision_at_k",
+    {
+      getInput: () => within(row("metric").parentElement!).getByRole("textbox"),
+      first: "7",
+      returned: "10",
+      initial: configWith({}, precisionAtK),
+      expected: configWith({}, { ...precisionAtK, _precision_at_k_k: 10 }),
+    },
+  ],
+])(
+  "sends a value set back before the save has answered (%s)",
+  async (_, { getInput, first, returned, initial, expected }) => {
+    const { sent, answer } = mountUnanswered(initial, {
+      search_space_catalog: [...catalog, seed, metric],
+      special_search_space_fields: { metric: "metric" },
+    } as never);
+    const input = getInput();
+    fireEvent.change(input, { target: { value: first } });
+    fireEvent.change(input, { target: { value: returned } });
+
+    expect(
+      sent.mock.calls.length,
+      "P-0123: saves of a change and its return",
+    ).toBe(2);
+    expect(sent.mock.calls[1][0]).toEqual(expected);
+
+    await answer(true);
+    await answer(true);
+    expect(input).toHaveValue(returned);
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(sent).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("sends no unchanged edit after refused saves", async () => {
+  const { sent, answer } = mountUnanswered(configWith(), {
+    search_space_catalog: catalog,
+  } as never);
+  openRow("learning_rate");
+  editNumber("learning_rate min", "0.05");
+  editNumber("learning_rate min", "0.01");
+  await answer(false);
+  await answer(false);
+
+  fireEvent.blur(screen.getByRole("textbox", { name: "learning_rate min" }));
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
+it("leaves the other fields of a row alone while a save is unanswered", () => {
+  const { sent } = mountUnanswered(configWith(), {
+    search_space_catalog: catalog,
+  } as never);
+  openRow("learning_rate");
+  editNumber("learning_rate min", "0.05");
+
+  const max = screen.getByRole("textbox", { name: "learning_rate max" });
+  fireEvent.focus(max);
+  fireEvent.blur(max);
+  expect(sent).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a row explicit when a value returns to its default", () => {

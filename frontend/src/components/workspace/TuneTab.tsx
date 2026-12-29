@@ -174,7 +174,7 @@ export function TuneTab({
     } else {
       delete space[key];
     }
-    onChange(updateOptunaField(config, "space", space));
+    return onChange(updateOptunaField(config, "space", space));
   };
 
   // P-0116 child 5b: a Tune-side split pick (``inner_valid`` /
@@ -202,8 +202,8 @@ export function TuneTab({
           },
         };
       }
-      if (source === "auto") onChange(next, { automatic: true });
-      else onChange(next);
+      if (source === "auto") return onChange(next, { automatic: true });
+      return onChange(next);
     },
     [config, modelParams, onChange],
   );

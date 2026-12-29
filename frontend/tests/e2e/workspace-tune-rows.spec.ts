@@ -244,6 +244,44 @@ test.describe("Touched Tune rows (P-0123)", () => {
     expect(job.model.params).not.toHaveProperty("seed");
   });
 
+  test("a value set back before the save has answered is stored", async ({
+    page,
+  }) => {
+    await page.route(`**${configPath}`, async (route) => {
+      if (isConfigPut(route.request())) await page.waitForTimeout(500);
+      await route.continue();
+    });
+    await openTune(page);
+    await page.waitForTimeout(1500);
+
+    const statuses: number[] = [];
+    page.on("response", (res) => {
+      if (isConfigPut(res.request())) statuses.push(res.status());
+    });
+
+    const seedInput = row(page, "seed").getByRole("textbox");
+    await expect(seedInput).toHaveValue("1120");
+    await seedInput.fill("5");
+    await seedInput.fill("1120");
+    await expect.poll(() => statuses).toEqual([200, 200]);
+    expect((await storedConfig(page)).model.params.seed).toBe(1120);
+    await expect(seedInput).toHaveValue("1120");
+
+    statuses.length = 0;
+    await row(page, "learning_rate").getByText(/^learning_rate$/).click();
+    const minimum = page.getByRole("textbox", {
+      name: "learning_rate min",
+      exact: true,
+    });
+    await expect(minimum).toHaveValue("0.0001");
+    await minimum.fill("0.005");
+    await minimum.fill("0.0001");
+    await expect.poll(() => statuses).toEqual([200, 200]);
+    const { tuning } = await storedConfig(page);
+    expect(tuning.optuna.space.learning_rate.low).toBe(0.0001);
+    await expect(minimum).toHaveValue("0.0001");
+  });
+
   test("a click on the displayed Fixed boolean reaches the next job", async ({
     page,
     request,
