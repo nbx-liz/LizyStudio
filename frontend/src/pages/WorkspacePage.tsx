@@ -46,6 +46,7 @@ import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useJobIdParam } from "@/hooks/useJobIdParam";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useTuneRefusal } from "@/hooks/useTuneRefusal";
 import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
 import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
 
@@ -125,6 +126,11 @@ export function WorkspacePage() {
     enabled: hasData || workspaceStatus?.has_data === true,
     retry: false,
   });
+  const {
+    entries: tuneRefusal,
+    refuse,
+    clear: clearTuneRefusal,
+  } = useTuneRefusal(config, lock.state.configLocked);
 
   // P-0092 Q-1 Phase 2: instantiate the write funnel for the entire
   // Workspace tree. ConfigForm's auto-reset effects route through
@@ -153,6 +159,7 @@ export function WorkspacePage() {
   const [configNumber, setConfigNumber] = useState(0);
   const showConfig = useCallback(
     (config: Record<string, unknown>, source: "answer" | "cached") => {
+      clearTuneRefusal();
       if (source === "answer") {
         // An older answer still on its way must not replace this one. The
         // cancel comes first: it puts back the state from before the read.
@@ -169,7 +176,7 @@ export function WorkspacePage() {
       else setTask((config.task as string | undefined) ?? null);
       return true;
     },
-    [queryClient],
+    [clearTuneRefusal, queryClient],
   );
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
@@ -214,6 +221,7 @@ export function WorkspacePage() {
   // snapshot of an older status over it.
   const hydrationRef = useRef<Promise<void> | null>(null);
   const handleDataChanged = useCallback(() => {
+    clearTuneRefusal();
     setHasData(true);
     if (hydrationRef.current === null) {
       hydrationRef.current = Promise.resolve();
@@ -222,7 +230,7 @@ export function WorkspacePage() {
       );
     }
     queryClient.invalidateQueries({ queryKey: queryKeys.config() });
-  }, [queryClient]);
+  }, [clearTuneRefusal, queryClient]);
 
   // Issue #363: rehydrate the Data Panel exactly once after a reload
   // when the server reports a persisted snapshot. Subsequent runs are
@@ -415,15 +423,26 @@ export function WorkspacePage() {
   );
   const startJob = useCallback(
     async (label: "Fit" | "Tune", run: typeof runFit) => {
+      clearTuneRefusal();
       if (isLocked()) return;
+      let sent: Record<string, unknown> | undefined;
       try {
-        const { job_id } = await launch(async () => {
-          await whenWritesSettle(writeFunnelRef.current);
-          return submitConfigOrUndefined();
-        }, run);
+        const { job_id } = await launch(
+          async () => {
+            await whenWritesSettle(writeFunnelRef.current);
+            return submitConfigOrUndefined();
+          },
+          (config) => {
+            sent = config;
+            return run(config);
+          },
+        );
         setCurrentJobId(job_id);
       } catch (err) {
         const validationErrors = getValidationErrors(err);
+        if (label === "Tune" && validationErrors !== null && sent) {
+          refuse(validationErrors, sent);
+        }
         toast.error(
           `${label} failed: ${
             validationErrors !== null
@@ -433,7 +452,14 @@ export function WorkspacePage() {
         );
       }
     },
-    [isLocked, launch, setCurrentJobId, submitConfigOrUndefined],
+    [
+      clearTuneRefusal,
+      isLocked,
+      launch,
+      refuse,
+      setCurrentJobId,
+      submitConfigOrUndefined,
+    ],
   );
   const handleFit = useCallback(() => startJob("Fit", runFit), [startJob]);
   const handleTune = useCallback(() => startJob("Tune", runTune), [startJob]);
@@ -550,6 +576,7 @@ export function WorkspacePage() {
                 activeTab={modelTab}
                 onActiveTabChange={setModelTab}
                 appliedConfigs={appliedConfigs}
+                tuneRefusal={tuneRefusal}
               />
             </TabsContent>
             <TabsContent
@@ -653,6 +680,7 @@ export function WorkspacePage() {
                 activeTab={modelTab}
                 onActiveTabChange={setModelTab}
                 appliedConfigs={appliedConfigs}
+                tuneRefusal={tuneRefusal}
               />
             </section>
           </ResizablePanel>

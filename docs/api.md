@@ -89,11 +89,20 @@ is saved (P-0129). A later refusal does not undo the save:
 `400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
 settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`
-of the materialized Tune config and of the search-space run gate (an
+of the materialized Tune config, of the Re-tune settings (P-0140, below) and of the
+search-space run gate (an
 inverted Range, a log Range with `low <= 0`, or no row left to search,
 P-0123; a config without any row or Fixed mark, as with a backend that has no
 catalog, is not refused). The search-space gate runs only at Tune time, so the same config is saved without complaint by
 `PUT /config`.
+
+**Re-tune settings on `POST /tune` (P-0140).** A `tuning.re_tune` that the Tune
+cannot use answers `422 VALIDATION_ERROR`, and no job is created. There is one
+entry per unusable setting, with the `path` `tuning.re_tune.n_rounds` (an integer
+from 1 to 20), `tuning.re_tune.n_trials` (an integer from 1 to 10000, or `null`)
+or `tuning.re_tune.boundary_threshold` (a number greater than 0 and less than
+0.5, or `null`). `PUT /config`, `PATCH /config`, `POST /config/upload` and
+`POST /config/validate` do not check these values.
 
 **Training memory budget on `POST /fit` (P-0118).** A Fit whose estimated
 memory is over `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` (GiB, default 4, `off`
@@ -193,7 +202,7 @@ still answers `422` with the legacy envelope below, on every path.
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086). `422` when its estimated memory is over the budget, or cannot be estimated (P-0118) |
-| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search; a config without any row or Fixed mark, as with a backend that has no catalog, still starts (P-0123) |
+| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search; a config without any row or Fixed mark, as with a backend that has no catalog, still starts (P-0123). `422` with the path `tuning.re_tune.<setting>` for an unusable Re-tune setting (P-0140) |
 
 ### Jobs
 

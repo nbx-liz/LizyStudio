@@ -47,6 +47,17 @@ export function RetuneSettingsSection({
 }: RetuneSettingsSectionProps) {
   const raw = extractTuningField<unknown>(config, "re_tune", null);
   const active = isReTuneActive(raw);
+  const hasStoredRounds =
+    raw !== null && typeof raw === "object" && Object.hasOwn(raw, "n_rounds");
+  const storedRounds = hasStoredRounds
+    ? (raw as { n_rounds: unknown }).n_rounds
+    : undefined;
+  const invalidRounds =
+    hasStoredRounds &&
+    (typeof storedRounds !== "number" ||
+      !Number.isInteger(storedRounds) ||
+      storedRounds < 1 ||
+      storedRounds > 20);
 
   // Preserves the last ON-state values so toggling OFF -> ON restores the
   // user's edits instead of resetting to defaults (Q-2.1.3 = Option (b)).
@@ -109,6 +120,11 @@ export function RetuneSettingsSection({
           className="mr-2"
         />
       </div>
+      {invalidRounds && (
+        <p className="px-1 pb-2 text-xs text-destructive">
+          {`Stored number of rounds ${JSON.stringify(storedRounds)} cannot be used: it must be a whole number from 1 to 20.`}
+        </p>
+      )}
       <AccordionContent>
         {active && (
           <div className="lzs-form space-y-2 pl-[18px] px-1">
@@ -173,7 +189,7 @@ export function RetuneSettingsSection({
                 min={0}
                 max={0.49}
                 step={0.01}
-                value={cfg.boundary_threshold}
+                value={cfg.boundary_threshold ?? ""}
                 onChange={handleBoundaryThresholdChange}
                 aria-describedby="retune-threshold-hint"
               />
@@ -181,7 +197,8 @@ export function RetuneSettingsSection({
                 id="retune-threshold-hint"
                 className="text-xs text-muted-foreground"
               >
-                Relative distance from edge that triggers expansion (0–0.49).
+                Relative distance from edge that triggers expansion: greater
+                than 0 and less than 0.5.
               </p>
             </div>
           </div>

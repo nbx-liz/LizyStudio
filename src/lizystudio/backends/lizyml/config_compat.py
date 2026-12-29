@@ -21,6 +21,50 @@ MAX_RE_TUNE_ROUNDS = 20
 MAX_RE_TUNE_TRIALS_PER_ROUND = 10_000
 
 
+def _re_tune_value_repr(value: Any) -> str:
+    try:
+        return repr(value)
+    except ValueError:
+        return "a value too large to show"
+
+
+def re_tune_errors(re_tune: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return unusable Re-tune settings in the order the worker checks them."""
+    errors: list[tuple[str, str]] = []
+    for field, value, limit in (
+        ("n_rounds", re_tune.get("n_rounds", 1), MAX_RE_TUNE_ROUNDS),
+        ("n_trials", re_tune.get("n_trials"), MAX_RE_TUNE_TRIALS_PER_ROUND),
+    ):
+        if field == "n_trials" and value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            requirement = "must be an integer"
+        elif value < 1:
+            requirement = "must be >= 1"
+        elif value > limit:
+            requirement = f"must be <= {limit}"
+        else:
+            continue
+        errors.append((field, f"{requirement}, got {_re_tune_value_repr(value)}"))
+
+    threshold = re_tune.get("boundary_threshold")
+    if threshold is None:
+        return errors
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        message = f"must be a number, got {_re_tune_value_repr(threshold)}"
+    elif not 0.0 < threshold < 0.5:
+        # Compare first: even integers too large for float() are out of range.
+        try:
+            shown = float(threshold)
+        except OverflowError:
+            shown = threshold
+        message = f"must be in (0.0, 0.5), got {_re_tune_value_repr(shown)}"
+    else:
+        return errors
+    errors.append(("boundary_threshold", message))
+    return errors
+
+
 def parse_re_tune(
     re_tune: dict[str, Any] | None,
 ) -> tuple[int, dict[str, Any]]:
@@ -34,55 +78,19 @@ def parse_re_tune(
     if re_tune is None:
         return 1, {}
 
-    n_rounds_raw = re_tune.get("n_rounds", 1)
-    # Accept plain int only; reject float to avoid silent truncation (1.5 -> 1)
-    # and reject bool (Python bools are ints but not meaningful here).
-    if isinstance(n_rounds_raw, bool) or not isinstance(n_rounds_raw, int):
-        raise ValueError(f"re_tune.n_rounds must be an integer, got {n_rounds_raw!r}")
-    n_rounds = n_rounds_raw
-    if n_rounds < 1:
-        raise ValueError(f"re_tune.n_rounds must be >= 1, got {n_rounds}")
-    if n_rounds > MAX_RE_TUNE_ROUNDS:
-        raise ValueError(
-            f"re_tune.n_rounds must be <= {MAX_RE_TUNE_ROUNDS}, got {n_rounds}"
-        )
+    errors = re_tune_errors(re_tune)
+    if errors:
+        field, message = errors[0]
+        raise ValueError(f"re_tune.{field} {message}")
 
     extra_kwargs: dict[str, Any] = {}
-    if "n_trials" in re_tune and re_tune["n_trials"] is not None:
-        n_trials_raw = re_tune["n_trials"]
-        # Same strict-int check as n_rounds: reject bool and non-int.
-        if isinstance(n_trials_raw, bool) or not isinstance(n_trials_raw, int):
-            raise ValueError(
-                f"re_tune.n_trials must be an integer, got {n_trials_raw!r}"
-            )
-        if n_trials_raw < 1:
-            raise ValueError(f"re_tune.n_trials must be >= 1, got {n_trials_raw}")
-        if n_trials_raw > MAX_RE_TUNE_TRIALS_PER_ROUND:
-            raise ValueError(
-                f"re_tune.n_trials must be <= {MAX_RE_TUNE_TRIALS_PER_ROUND}, "
-                f"got {n_trials_raw}"
-            )
-        extra_kwargs["n_trials"] = n_trials_raw
-    if "expand_boundary" in re_tune and re_tune["expand_boundary"] is not None:
-        extra_kwargs["expand_boundary"] = bool(re_tune["expand_boundary"])
-    if "boundary_threshold" in re_tune and re_tune["boundary_threshold"] is not None:
-        threshold_raw = re_tune["boundary_threshold"]
-        # Same strict numeric check as n_rounds / n_trials (reject bool, str).
-        if isinstance(threshold_raw, bool) or not isinstance(
-            threshold_raw, (int, float)
-        ):
-            raise ValueError(
-                f"re_tune.boundary_threshold must be a number, got {threshold_raw!r}"
-            )
-        threshold = float(threshold_raw)
-        # lizyml 0.9.0 Model.tune enforces strict (0.0, 0.5); mirror that so
-        # errors surface here instead of deep inside lizyml.
-        if not (0.0 < threshold < 0.5):
-            raise ValueError(
-                f"re_tune.boundary_threshold must be in (0.0, 0.5), got {threshold}"
-            )
-        extra_kwargs["boundary_threshold"] = threshold
-    return n_rounds, extra_kwargs
+    if (n_trials := re_tune.get("n_trials")) is not None:
+        extra_kwargs["n_trials"] = n_trials
+    if (expand_boundary := re_tune.get("expand_boundary")) is not None:
+        extra_kwargs["expand_boundary"] = bool(expand_boundary)
+    if (boundary_threshold := re_tune.get("boundary_threshold")) is not None:
+        extra_kwargs["boundary_threshold"] = float(boundary_threshold)
+    return re_tune.get("n_rounds", 1), extra_kwargs
 
 
 def strip_internal_keys(config: dict[str, Any]) -> dict[str, Any]:

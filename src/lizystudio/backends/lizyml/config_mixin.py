@@ -23,6 +23,7 @@ from lizystudio.backends.types import (
 )
 
 from .config_compat import (
+    re_tune_errors,
     regression_stratify_errors,
     strip_internal_keys,
     task_params_compat_errors,
@@ -372,6 +373,18 @@ class ConfigMixin:
     def searched_space(self, config: dict[str, Any]) -> dict[str, Any]:
         """Return the search rows that survive translation to lizyml."""
         return config_search_space(to_wire_config(config))
+
+    def validate_re_tune(self, re_tune: dict[str, Any]) -> list[dict[str, Any]]:
+        """Expose the lizyml worker's Re-tune validation at launch."""
+        return [
+            {
+                "path": f"tuning.re_tune.{field}",
+                "message": message,
+                "severity": "error",
+                "suggested_fix": None,
+            }
+            for field, message in re_tune_errors(re_tune)
+        ]
 
     def validate_search_space(self, space: dict[str, Any]) -> list[dict[str, Any]]:
         """Structural validation of ``tuning.optuna.space`` for lizyml.

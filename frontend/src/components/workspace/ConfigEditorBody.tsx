@@ -7,7 +7,11 @@
  */
 
 import { AlertTriangle, Info } from "lucide-react";
-import { type ConfigError, isBlockingError } from "@/api/types";
+import {
+  type ConfigError,
+  isBlockingError,
+  type ValidationEntry,
+} from "@/api/types";
 import { type ConfigChangeHandler, ConfigForm } from "./ConfigForm";
 import { TuneTab } from "./TuneTab";
 
@@ -21,6 +25,7 @@ export interface ConfigEditorBodyProps {
   /** P-0129: a paused Tune holds the lock. */
   paused: boolean;
   errors: ConfigError[];
+  tuneRefusal?: ValidationEntry[] | null;
   /**
    * Search Space parameter keys that are in Choice (categorical) mode
    * with no choices populated (Issue #266). Surfaced as a banner above
@@ -45,6 +50,7 @@ export function ConfigEditorBody({
   locked,
   paused,
   errors,
+  tuneRefusal,
   emptyChoiceKeys = [],
   schema,
   config,
@@ -95,6 +101,25 @@ export function ConfigEditorBody({
             The configuration is locked until then.
           </p>
         </output>
+      )}
+      {activeTab === "tune" && tuneRefusal && (
+        <div
+          className="mb-4 rounded-md border border-destructive/50 bg-destructive/10 p-3"
+          data-testid="tune-refusal-banner"
+          role="alert"
+        >
+          <p className="text-xs font-medium text-destructive">
+            The Tune was not started
+          </p>
+          {tuneRefusal.map((err, i) => (
+            <div key={i} className="mt-1 text-xs text-destructive">
+              <p>
+                {err.path}: {err.message}
+              </p>
+              {err.suggested_fix && <p>Suggestion: {err.suggested_fix}</p>}
+            </div>
+          ))}
+        </div>
       )}
       {hasData && blockingErrors.length > 0 && (
         <div

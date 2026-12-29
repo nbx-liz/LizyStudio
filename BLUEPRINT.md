@@ -199,6 +199,9 @@ class BackendCore(Protocol):
     def searched_space(self, config: dict[str, Any]) -> dict[str, Any]: ...          # P-0123
         # config の Tune が実際に探索する行。空なら POST /workspace/tune が 422 で断る。
         # ただし config に行も fixed の印も無いとき (catalog の無い backend など) は断らない。
+    def validate_re_tune(self, re_tune: dict[str, Any]) -> list[dict[str, Any]]: ...  # P-0140
+        # 保存済みの tuning.re_tune のうち使えない設定。空でなければ POST /workspace/tune が 422 で断る。
+        # デフォルトは [] (断らない)。lizyml は worker の parse_re_tune と同じ規則を使う。
     def get_default_config(self, task: str, target: str) -> dict[str, Any]: ...  # H-0025
     def load_config_from_file(self, content: bytes, filename: str) -> dict[str, Any]: ...
 
@@ -1056,6 +1059,10 @@ LizyML 0.9.0 (H-0068) の **Study Resume + Boundary Expansion** を GUI から�
 | boundary_threshold | NumberInput (float) | `tuning.re_tune.boundary_threshold` | (0, 0.5) | 0.05 |
 
 > **DoS ガード**: バックエンドは `n_rounds <= 20` および `n_trials <= 10,000` を強制する (H-0061)。GUI 側は n_rounds 10 で上限、実際の API は 20 まで許容するが通常利用はしない。
+
+> **使えない値（P-0140）**: 使えるのは、`n_rounds` が 1〜20 の整数、`n_trials` が 1〜10,000 の整数か `null`、`boundary_threshold` が 0 より大きく 0.5 より小さい数か `null` のとき。保存（PUT、PATCH、取り込み）は断らず、`POST /api/workspace/tune` が job を作る前に 422（`path` は `tuning.re_tune.<欄>`）で断る。worker も同じ規則で確かめる。保存済みの job から始める Re-tune / Resume / unpause は、この検査を通らない。
+
+> **表示（P-0140）**: 保存の `n_rounds` が 1〜20 の整数でないときは、Switch の下に、その値と使えないことを 1 行で出す（accordion を閉じていても見える。キーが無いときは出さない）。Switch は `n_rounds` が 1 より大きい数のときだけ ON。ON で `boundary_threshold` が `null` か無いときは、欄を空にする（既定を使う意味）。
 
 > **書き込み経路（P-0122 / P-0124）**: Re-tune の Switch は他の Tune タブの編集と同じく `PUT /api/workspace/config` で config 全体を書く。`re_tune` は `TuningOverrides` の外にあり、dict のときだけ保存の config に `{"tuning": {"re_tune": …}}` として残り、`GET /config` に出る。`tuning` key の無い body（Apply to Fit）は `re_tune` を保つ。frontend は、どの `PUT /config` の書き込みでも答え（保存の view）を cache に入れる。undo 履歴に答えを積むのは、履歴を持つ書き手（フォームの編集、preset の読み込み、undo / redo）だけである。Apply to Fit、CV の同期、target の選択は cache だけを更新し、履歴には積まない。preset の読み込みと undo / redo は、`tuning` key の無い entry に `tuning: null` を足して送るので、Re-tune を含む Tune 設定は OFF に戻る。
 
@@ -2607,7 +2614,7 @@ Workspace の揮発状態を管理する。
 | メソッド | パス | 説明 |
 |---------|------|------|
 | POST | `/api/workspace/fit` | 現在の Config + Data で fit Job を作成・実行。見積もりがメモリの予算を超える Fit と、見積もれない Fit は、job を作らずに 422 `VALIDATION_ERROR` で拒否する（`path` は次に直す項目。見積もれないときは空、P-0118）。予算があるとき、範囲外の seed の Fit も同じ 422 で拒否し、`path` はその seed の項目になる（P-0135） |
-| POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行 |
+| POST | `/api/workspace/tune` | 現在の Config + Data で tune Job を作成・実行。使えない `tuning.re_tune` は、job を作る前に 422 `VALIDATION_ERROR` で断る。使えない設定が複数あれば、すべて返す（P-0140） |
 
 レスポンス（共通）: `{ "job_id": "job_042" }`
 Workspace の `workspace_result` は完了時に自動更新される。
@@ -3170,7 +3177,7 @@ lizystudio_active_jobs 0.0
 - `/api/workspace/**` が 2xx を返したら、副作用（config の保存など）は確定している（INV-API-1）。本文に `saved` は無い。
 - Problem Details の member は常にすべて送る: `type`（常に `"about:blank"`）、`title`（HTTP の reason phrase）、`status`、`detail`（旧 `message`）、`code`（§6.1 のコード）、`details`（旧 `details`。`job_id`、`recovery_hint` など）、`validation_errors`（`VALIDATION_ERROR` では entry の配列、それ以外は `null`）。OpenAPI の component は `ProblemDetails`。
 - blocking な validation（`severity == "error"` の entry が 1 つ以上）は 422 `VALIDATION_ERROR`。`PUT /api/workspace/config`、`POST /api/workspace/config/upload`、`POST /api/workspace/fit`、`POST /api/workspace/tune` が返す。warning / info だけなら 200 で、entry は 200 本文の `validation_errors` に入る（P-0100 の severity 契約は変えない）。entry の型は OpenAPI の `ValidationEntry`（`path` / `message` / `severity` / `suggested_fix`）。
-- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config と search-space run gate の 422）は、この保存を取り消さない。
+- 422 のとき保存されないことが保証されるのは `PUT /config` と `POST /config/upload` だけ。`POST /fit` / `POST /tune` は body の `config` を先に validate し、blocking な entry があれば何も保存せず 422 を返す。通れば、後の gate より前に workspace に保存する（P-0086。`tuning` block は Tune overrides に移す）。ただし、slot を持つ job がいて 409 `JOB_CONFLICT` で断るときと、request の途中で reset されたとき（409 `WORKSPACE_RESET`）は保存しない（P-0129）。その後の拒否（400 `WORKSPACE_NO_DATA`、起動の途中の変化による 409 `JOB_CONFLICT`、`POST /tune` の materialize 後の config、`tuning.re_tune`（P-0140）、search-space run gate の 422）は、この保存を取り消さない。
 - 409 `WORKSPACE_LOCKED` も Problem Details で、`details.job_id` を持つ。
 - request body が parse できない（FastAPI の `RequestValidationError`）422 は、`/api/workspace/**` でも従来の envelope のまま（INV-API-4 の「別途 422」）。OpenAPI では、変換した 4 route の 422 に `application/problem+json`（`ProblemDetails`）と `application/json`（`LegacyErrorEnvelope`）の両方を載せる。
 - 同じ `ValidationError` でも、job の relaunch gate（`POST /api/jobs/{id}/unpause`、retune / resume。P-0116 D5）が返すものは `/api/jobs/**` なので従来の envelope（`error.details.errors`）のまま。
@@ -3221,6 +3228,7 @@ lizystudio_active_jobs 0.0
 
 - API エラーは Toast（sonner）で画面上部に表示
 - バリデーションエラーはフォームフィールドにインラインで表示
+- Tune が 422 で断られたら、toast に加えて、Tune の tab の先頭の枠に `path`、理由、直し方を出す（P-0140）。枠は、画面が送った config の結果で、画面の config がそれと同じ間だけ出す。編集、Import、preset、Undo / Redo、データの読み直し、reset、次の Fit / Tune の開始で消え、config が元に戻っても出さない。config を送らずに始めた Tune では出さない。errors state には入れないので、Fit / Tune のボタンは止めない
 - config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする
 - `validation_errors` を Model Panel の errors state（inline 表示と Fit / Tune の可否）に入れるのは、Model Panel 自身の書き込み（form の編集、Import、undo / redo、preset の load）だけ。Data Panel の書き込み（target の変更、CV の同期）、form の auto-reset、Apply to Fit は、toast だけで errors state に入れない。errors state は Model Panel の hook が持っていて、ほかの writer から届かないため
 - target の変更、preset の load、undo / redo、Import、Apply to Fit は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中、または始まろうとしている間は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断、Import と Apply to Fit は P-0131。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す

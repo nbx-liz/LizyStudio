@@ -6,10 +6,10 @@
  * API client. `hold(call)` keeps the answers of one call back, so a test
  * decides what happens in between.
  */
-import type { JobDetail } from "@/api/types";
+import type { JobDetail, ValidationEntry } from "@/api/types";
 import type { WorkspaceStatus } from "@/api/workspace";
 import { makeJob } from "./helpers";
-import { workspaceLockedProblem } from "./problemDetails";
+import { validationProblem, workspaceLockedProblem } from "./problemDetails";
 
 type Config = Record<string, unknown>;
 type Holder = { job_id: string; status: string } | null;
@@ -79,6 +79,9 @@ const initial = () => ({
   sent: [] as Array<{ call: string; body?: unknown }>,
   resumeError: null as string | null,
   configReads: 0,
+  configReadsToFail: 0,
+  refusal: null as ValidationEntry[] | null,
+  afterRefusal: null as Config | null,
   /** Another tab starts a job right before the next write arrives. */
   rival: false,
   cancelFails: false,
@@ -133,6 +136,12 @@ const launch =
   (call: "fit" | "tune") => async (body?: Record<string, unknown>) => {
     await send(call, body);
     if (body) server.config = copy(body);
+    if (server.refusal !== null) {
+      if (server.afterRefusal !== null) {
+        server.config = copy(server.afterRefusal);
+      }
+      throw validationProblem(server.refusal);
+    }
     return start("job_mine", call);
   };
 
@@ -177,6 +186,10 @@ export const workspaceApi = {
   },
   fetchConfig: async () => {
     server.configReads += 1;
+    if (server.configReadsToFail > 0) {
+      server.configReadsToFail -= 1;
+      throw new Error("offline");
+    }
     await gates.get("GET /config");
     return copy(server.config);
   },
