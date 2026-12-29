@@ -99,6 +99,7 @@ from lizystudio.services.workspace import (
     relaunch_rule_errors,
     update_tuning_overrides,
     validate_config,
+    validate_nonempty_search_for_tune,
     validate_search_space_for_tune,
 )
 from lizystudio.ws.progress import ProgressBroadcaster
@@ -826,6 +827,9 @@ def workspace_tune(
     space_errors = validate_search_space_for_tune(view, job_config)
     if space_errors:
         raise ValidationError(space_errors)
+    search_errors = validate_nonempty_search_for_tune(view, job_config)
+    if search_errors:
+        raise ValidationError(search_errors)
     # CRITICAL-2: atomic create + slot claim, see workspace_fit above.
     # P-0119: the reservation and the request's lifecycle reset generation
     # are taken in one lock section; the launcher admits with them.

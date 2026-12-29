@@ -195,6 +195,10 @@ class BackendCore(Protocol):
         # (task, overrides) → effective TuningConfig の純関数 merge。GET /workspace/config 応答組み立てと
         # POST /workspace/tune 起動時の effective snapshot 凍結 (INV-T6) で呼ばれる。
         # direction は本メソッドが SSOT (INV-T3) — services 層に hardcoded maximize-metric set を置かない
+        # {"type": "fixed"} の行は space から外し、user_set_paths には残す (P-0123)。
+    def searched_space(self, config: dict[str, Any]) -> dict[str, Any]: ...          # P-0123
+        # config の Tune が実際に探索する行。空なら POST /workspace/tune が 422 で断る。
+        # ただし config に行も fixed の印も無いとき (catalog の無い backend など) は断らない。
     def get_default_config(self, task: str, target: str) -> dict[str, Any]: ...  # H-0025
     def load_config_from_file(self, content: bytes, filename: str) -> dict[str, Any]: ...
 
@@ -982,7 +986,7 @@ Task が変わったとき、選択中に新しい Task で使えないメトリ
 
 Fit タブと Tune タブは**同一の Config オブジェクト**の異なるセクションを編集する。Tune タブは `tuning` セクションを担当し、`model` / `training` は Fit タブの値を共有する。
 
-**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
+**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。探索範囲も、触った行だけを持つ。catalog が既定で探索する行を Fixed にしたときは、印 `{"type": "fixed"}` を置く（P-0123）。merge は印の行を effective state から外し、`user_set_paths` には残す。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
 
 - `GET /api/workspace/config/tuning-snapshot` → `{tuning_effective: dict, tuning_defaults: dict}`（PR-4a #519）
 - `PUT /api/workspace/config/tuning-overrides` body は sparse `TuningOverrides`、`ws.tuning_overrides` を outright replace、新 effective を echo（PR-4a #519）
@@ -1077,9 +1081,11 @@ tuning:
       boosting_type:
         type: categorical
         choices: [gbdt, dart] # Choice: 選択肢リスト
-      n_estimators:           # Fixed = space に含めない（model.params の値を使用）
-        # (エントリなし = Fixed)
+      n_estimators:           # catalog が既定で探索する行を Fixed にした印（P-0123）
+        type: fixed           # 探索せず、model.params の値を使用
 ```
+
+エントリの無い行は、catalog の既定に従う（既定が Range / Choice なら探索し、Fixed なら探索しない。P-0123）。印は保存の config と書き出しにだけ現れ、job の config と lizyml には渡らない。
 
 **パラメータ一覧の生成ルール:**
 
@@ -1088,9 +1094,9 @@ Search Space テーブルに表示するパラメータは `ui_schema.search_spa
 | ステップ | 処理 |
 |---------|------|
 | 1 | `search_space_catalog` の全エントリをテーブル行として表示。`group` でグループ分離（── Model Params ──, ── Smart Params ──, ── Training ──） |
-| 2 | 各行の初期 Mode は `Fixed`。**Fixed 値は Tune タブ初回遷移時に Fit config から取り込む**（以後は独立して編集可能） |
-| 3 | ユーザーが Mode を `Range` / `Choice` に変更すると `tuning.optuna.space` にエントリを追加 |
-| 4 | Mode を `Fixed` に戻すと `space` からエントリを削除 |
+| 2 | エントリの無い行の Mode は catalog の `default_mode`。Fixed の値は `model.params` の値で、無ければ catalog の既定（P-0109、P-0123） |
+| 3 | 行を編集すると、その行のエントリだけを `tuning.optuna.space` に書く。ほかの行は変えない。値を変えずに欄を離れたときは何も送らない（P-0123） |
+| 4 | Mode を `Fixed` にすると、catalog が既定で探索する行には印 `{"type": "fixed"}` を置き、ほかの行はエントリを削除する。エントリか印のある行に `Modified` が付く（P-0123） |
 | 5 | `[+ Add]` ボタンで `ui_schema.additional_params` から追加パラメータを Search Space に追加可能 |
 
 **Mode 選択肢（パラメータ型で決まる）:**
@@ -1107,7 +1113,7 @@ Search Space テーブルに表示するパラメータは `ui_schema.search_spa
 |------|-------------|------|
 | 値表示 | テキスト（読み取り専用） | `model.params` の現在値を表示。Fit タブで編集する |
 
-Fixed パラメータは `space` に含めず、`model.params` の値がそのまま使われる。行は折りたたみ状態で表示。
+Fixed パラメータは探索せず、`model.params` の値がそのまま使われる。行は折りたたみ状態で表示。
 
 **Mode = Range（float / integer）:**
 
@@ -1161,7 +1167,7 @@ Range / Choice / Fixed のデフォルト初期値（P-0104 Wave 2.2 / Issue #45
 | `validation_ratio` | Range | 0.1 | 0.3 | false | — |
 | `inner_valid` | Fixed | CV strategy 推奨値 | — | — | Wave 2.3 で `cv-state.ts::recommendedInnerValid(strategy)` 経由のピッカー化 |
 
-> **凡例 default_mode** — Fixed: `tuning.optuna.space` に出さず `model.params` 値で固定。Range: float / integer の探索範囲、log=true で log-uniform。Choice: 列挙からマルチ選択。step は integer の Range で `step_map` から供給。
+> **凡例 default_mode** — Fixed: 探索せず `model.params` 値で固定。Range: float / integer の探索範囲、log=true で log-uniform。Choice: 列挙からマルチ選択。step は integer の Range で `step_map` から供給。
 
 > **Range Min/Max の妥当性検証（P-0104 Wave 2.4 + 3.1a）** — Range の Min/Max NumberInput は (1) `paramType="integer"` のとき小数入力を拒否（Wave 2.4）、(2) `ui_schema.parameter_bounds[task][param]` の `min`/`max` でクランプ（Wave 3.1a）。さらに backend の `validate_config` が `tuning.optuna.space` を LizyML `parse_space()` に通し、`low >= high` / log-distribution で `low <= 0` の場合は `search_space_invalid` エラーとして「Fix validation errors first」バナーに表示する。
 
@@ -1190,7 +1196,9 @@ config に metrics がなく、その Task の既定の metrics もまだ手元�
 | Config 設定済み | `model.name` が選択されている |
 | 実行中でない | `running = false` |
 
-> 注: 「探索パラメータあり」の条件は廃止（H-0031）。全 Fixed（empty space）でも Tune 可能。`capabilities.tune.allow_empty_space = true` の場合、LizyML がデフォルトの探索空間を自動生成する。
+> 注: 「探索パラメータあり」の条件は、`capabilities.tune.allow_empty_space = true` のときは無い（H-0031）。false のときは、表に見える探索の行（既定を含む）が 1 つ以上あること（P-0123）。
+>
+> 探索する行が 1 つも残らない Tune は、`POST /tune` が job を作る前に 422（`tuning.optuna.space`）で断る。全行を Fixed にしたときと、残った行が設定によって lizyml に渡す前に外れるとき（`auto_num_leaves` が false のときの `num_leaves_ratio` など）である。保存は断らない。catalog の既定も印も無い backend は断らない（P-0123）。
 
 ##### フォーム動的生成
 
@@ -2944,7 +2952,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 | `calibration_methods` | Calibration method の選択肢 |
 | `inner_valid_options` | Inner Validation method の選択肢 |
 | `additional_params` | Additional Params セクションで追加可能なパラメータ名リスト |
-| `capabilities` | バックエンドの動的機能判定。`cv_strategies`: 利用可能な CV strategy、`tune.allow_empty_space`: 全 Fixed での Tune 可否 |
+| `capabilities` | バックエンドの動的機能判定。`cv_strategies`: 利用可能な CV strategy、`tune.allow_empty_space`: 探索の行が 1 つも見えないときに、画面が Tune ボタンを有効にするか（server の拒否は別。P-0123） |
 
 **`search_space_catalog` エントリ仕様:**
 

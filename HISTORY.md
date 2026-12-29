@@ -7804,3 +7804,156 @@ Firing rate の行は置かない。仕事を省く、選ぶ、通す条件を�
 
 - Codex critique: 5 round。最後の round の重大 2 件と軽微 1 件は、直してから承認を受けた。そのあと、owner の依頼で Codex が全部の指摘の重さと確認の状況を分析し、承認の前に直すべき点はないとした（APPROVE）。
 - 2026-12-28 **Accepted**（owner、[#799 comment 8126668213](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-8126668213)）。
+
+### P-0123: 探索範囲は、利用者が触った行だけを保存する（Change Gate: 保存の形・共有状態の不変条件・API、Issue #788）
+
+- **Date**: 2026-12-28
+- **Status**: Accepted
+- **Related**: Issue #788、P-0109（`tuning_overrides`、INV-T2 / INV-T5 / INV-T6）、P-0116 D1（`space_mode: replace`）、P-0131（`Modified` の印）、P-0139（Tune の設定の置き場所）、#896（既定の metric）
+
+Gate-category: shared-state-invariant
+
+#### Purpose
+
+Tune の tab の探索範囲には 25 行あり、そのうち 13 行は、catalog の既定が範囲または選択肢である（以下「既定で探索する行」）。画面は、この 13 行に保存済みの行を重ねた表を作り、1 行を変えるたびに**表の全体**を保存する。そのため、触っていない行も利用者の設定として残り、`Modified` の印が付き、catalog の既定が変わっても追わなくなる。
+
+同じ原因で、**既定で探索する行は Fixed にできない**。画面はその行を抜いた残りを送るが、server は「行がない」を「触っていない」と読み、既定の範囲を戻す。
+
+原因は、「触っていない」と「探索しない」を、どちらも「行がない」で表していることにある。本案は、触った行だけを保存し、「探索しない」には専用の値を持たせる。
+
+owner の決定（2026-11-27、[#788](https://github.com/nbx-liz/LizyStudio/issues/788)）: 触った行だけを保存する。触っていない行は `overrides.space` に入れず、catalog に従わせる。既定で探索する行を Fixed にしたときは、「この行を探索しない」を明示して保存する。
+
+owner の決定（2026-12-28、[#788](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8149948844)）: 探索する行が 1 つもない Tune は、始める前に断る。その config の保存は断らない。[続きの決定](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8150049202)で、残った行が lizyml に渡す前に外れて 0 行になる場合も、断る対象に入れた。
+
+#### 測定（`2d41b23`、TestClient。binary の既定の config）
+
+| 操作 | いまの結果 |
+|---|---|
+| `learning_rate` を Fixed にする（画面と同じく、残りの 12 行を PUT する） | `learning_rate` は 0.0001〜0.01 の範囲に戻り、job もそれを探索する。触っていない 12 行に、明示の設定の印が付く |
+| `learning_rate` に `{"type": "fixed"}` を PUT する | 保存は 200。Tune は 422（`Unknown search space type 'fixed'`） |
+| `learning_rate` に `null` を PUT する | 200 と警告。行は保存されず、既定の範囲で Tune する |
+| 空の `space` で Tune する（試作で全部を Fixed にして始めたときの job） | `to_wire_config` は空の `space` に `space_mode` を付けないので、lizyml 0.27 は `merge` で読み、自分の既定の範囲（`learning_rate` は 0.0001〜0.1 など。`resolve_space`）で探索する |
+
+#### 設計
+
+1. **保存の形。** `tuning.optuna.space` の行に、値 `{"type": "fixed"}` を加える（以下「Fixed の印」）。意味は「この行を探索しない」である。`type` が `"fixed"` なら、ほかの欄は読まない。`TuningOverrides.space` の型（`dict[str, dict[str, Any]]`）は変わらない。
+2. **server の合成。** `compute_effective_tuning` は、既定と保存済みの行を重ねたあと、Fixed の印の行を除く。`BackendCore` の既定の実装と lizyml の adapter は、同じ 1 つの関数を使う。
+   - 除いた行は、`tuning_effective.space`、job の `tuning.optuna.space`、lizyml に渡る範囲のどれにも入らない。lizyml には印を渡さない。
+   - `user_set_paths` には `space.<key>` が残る。利用者が決めたことだからである。
+   - **別名の行。** `early_stopping.rounds` に Fixed の印があり、同じ lizyml の設定を別名 `early_stopping_rounds` で探索する行もあるとき、印を先に除くと、別名の探索だけが通る。起動の確認（`validate_search_space_for_tune`）には、合成した `space` に Fixed の印の行を戻したものを渡す。lizyml の `validate_search_space` は、印の行を範囲としては確かめず、名前の衝突（`find_wire_name_collisions`）には数える。衝突は、いまと同じ 422 になる。ただし、2 つとも Fixed の印なら、どちらも探索しないので断らない。
+   - Fixed の値は、いまの Fixed の行と同じく `model.params` から取る。なければ lizyml の既定になる。
+3. **画面の保存。** `SearchSpaceTable` は、表の全体ではなく、変えた 1 行（key と新しい行、または「Fixed にした」）を親に返す。`TuneTab` は、それを保存済みの `space` にだけ重ねる。
+   - Range / Choice への変更と、範囲や選択肢の編集: その行だけを置く。
+   - Fixed への変更: 既定で探索する行なら Fixed の印を置く。それ以外の行は、いまと同じく消す。
+   - 範囲、分布、step、選択肢の編集で、新しい行が表示中の行と同じなら、何も送らない。Fixed の行の数値の欄も、値を変えずに離れただけなら、何も送らない。数値の入力欄（`NumberInput`）は、値を変えずに離れただけでも `onChange` を呼ぶので、送ると、触っただけの行が明示の設定になる。Fixed の行では、表示中の catalog の既定が `model.params` に入り、Fit の設定（`training.seed` など）より優先されてしまう。この決まりは、Fixed の行のほかの欄がいま送る変更を止めない。たとえば True / False のボタンは、表示中と同じ値を押しても、いまと同じく変更として親に渡す（config が保存済みと同じになるときは、いまと同じく PUT しない）。表示が使われる値と違うことがあり（下の「覆えない範囲」）、押した値は利用者の選択だからである。`objective` と `inner_valid` の選択肢（`SegmentGroup`）は、選択中のものを押しても渡さない。これもいまと同じである。
+   - ほかの行には触れない。画面が送る config は、表示中の config と、その key だけが違う。
+4. **画面の表示。** 表は、既定の行に保存済みの行を重ね、Fixed の印の行を除いて作る。モードの表示、条件で隠れる行の判定、選択肢の候補は、この表を見る。
+   - 「Add parameter」で足した行（`additional_params`）を見つけるときだけは、保存済みの行の名前を見る。Fixed の印がある足した行も、消えずに Fixed で出る。
+   - `Modified` の印は、保存済みの `space` の key から作る。いまは `tuning-snapshot` の `user_set_paths` を先に見るので、ふつうの編集のあと、読み直すまで古い（P-0139 の「覆えない範囲」）。server は保存済みの行のすべてに印を付けるので、2 つの中身は同じである。
+   - Tune のボタンの `allow_empty_space` の判定は、保存済みの行の数ではなく、画面の表（既定の行に保存済みの行を重ね、Fixed の印の行を除いたもの）の行の数を見る。lizyml は `allow_empty_space` が true なので、変わらない。
+5. **探索する行が 1 つもない Tune。** `POST /tune` は、次の 2 つがどちらも成り立つとき、job を作る前に 422 `VALIDATION_ERROR` で断る。`path` は `tuning.optuna.space`、文面は「この設定では、どの行も探索しない」と、設定が使う行を Range か Choice にすることを伝える。
+   - その起動が使う組（body があれば取り込んだあとの `launch_view`）に Fixed の印があるか、合成した `space` に行がある。
+   - その job の config で、backend が実際に探索する行が 0 である。
+   - 2 つ目は、`BackendCore` に足す `searched_space(config)` で調べる。既定の実装は、config の `tuning.optuna.space` をそのまま返す。lizyml の adapter は、`to_wire_config` を通したあとの `space` を返す。これで、`auto_num_leaves` が false のときの `num_leaves_ratio` と、early stopping が無効のときの `early_stopping.rounds` と `validation_ratio` が外れたあとの行を見る（P-0116 の外す規則を写さない）。
+   - 行の検査と名前の衝突の検査（`validate_search_space_for_tune`）のあとに行う。
+   - 断らないと、全部 Fixed のときは lizyml が自分の範囲で探索し、外れて 0 行になったときは同じ設定の学習を試行回数だけ繰り返す。
+   - Fixed の印がなく、合成した `space` も空のとき（catalog のない backend など）は、いまと同じく通す。保存（PUT、PATCH、import）では断らない。
+
+#### 不変条件
+
+- **INV-SP1（触った行だけ）:** 画面で 1 行を変えたときに送る `space` は、画面が持つ保存済みの `space` と、その key だけが違う。
+- **INV-SP2（Fixed は探索しない）:** Fixed の印がある行は、`tuning_effective.space` にも job の `space` にもない。画面では Fixed に見える。Studio の対応表（`WIRE_TABLE`）で同じ設定になる別の行が探索するときは、起動を断る。
+- **INV-SP3（従い続ける）:** 保存していない行は、いつも catalog の既定と同じである（P-0109 INV-T2）。
+- P-0139 の INV-TS1〜3 は変わらない。Fixed の印も、`GET /config`、書き出し、取り込みで残る。
+
+#### 覆えない範囲
+
+- **前の版で保存された写し。** 触っていない行が、すでに明示の設定として Preset や書き出したファイルにあるとき、利用者が選んだものと見分けられない。そのまま明示の設定として扱う。
+- **既定に戻す操作。** 一度触った行の印を消す操作は、いまもなく、足さない。Undo、Preset、import では戻せる。
+- **Fixed の行が示す値。** 画面は `model.params` の値を示し、なければ catalog の既定を示す。Fit の tab で変えた値の置き場所が `model.params` の外の行（`num_leaves_ratio`、`min_data_in_leaf_ratio`、`min_data_in_bin_ratio`、`early_stopping.rounds`、`validation_ratio`、いまも Fixed の `seed` など）では、示す値と、使われる値が違うことがある。いまある Fixed の行にも同じ問題があるので、別の Issue で直す（#907）。
+- **外れる行の表示。** `num_leaves_ratio`、`early_stopping.rounds`、`validation_ratio` は、相手の設定が無効だと、lizyml に渡す前に外れる（P-0116）。画面の表の判定は `model.params` と catalog の既定だけを見るので、外れる行が Range と表示されたままのことがある。いまと同じである。ほかに探索する行があれば、Tune は通る。
+- **続けて素早く変えたとき。** 1 つ目の保存の答えが届く前に別の行を変えると、2 つ目の保存は、1 つ目を含まない config 全体を送り、1 つ目が消える。探索範囲に限らず、Tune の tab のほかの設定も同じ組み方である。Fit の tab は直前の編集を ref に持つが、描画し直すと、保存済みの config に戻る。本案では変えず、別の Issue で直す（#906）。
+- **LightGBM の別名。** `bagging_fraction` が Fixed で、「Add parameter」で足した `subsample` が Range のときは、画面に出ているとおり `subsample` を探索する。API か import で `learning_rate` に Fixed の印、`eta` に範囲を置いたときも `eta` を探索するが、`eta` は「Add parameter」の候補にないので、画面の表には出ない（表に出ない名前があることは、いまと同じ）。同じ設定を 2 行で探索するときは、いまと同じく lizyml が断る。Studio は、lizyml の別名の規則を写さない（P-0116 D1）。設計 2 が断るのは、Studio 自身の対応表にある名前だけである。
+- 保存済みの job から始めるもの（Re-tune、Resume、unpause）は、job の config と保存済みの study を使い、Workspace の印を見ない。変えない。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 画面で 1 行を変える | その行だけに `Modified` が付く。ほかの行は catalog に従う |
+| 画面で、既定で探索する行を Fixed にする | Fixed のまま残り、Tune はその値を探索しない（いまは元に戻る） |
+| 触っていない `max_bin` | 探索範囲の行を 1 つでも変えると、いまは選択肢が文字列（`"255"`）で保存される。これからは server の既定の整数のまま lizyml に渡る |
+| API で、行を抜いた `space` に置き換える client | 意味は同じ（その行は既定に従う）。PATCH の `merge` は、いまと同じく、書かなかった行を残す。探索しないことを伝えるには `{"type": "fixed"}` を送る。`tuning` の key ごと省いたときの意味（PUT は保存済みを保つ、upload は既定に戻す）も変わらない |
+| Fixed の印が入ったファイルや Preset を v0.13.0 までで読む | 保存はできるが、Tune は 422 で断られる。ファイルからその行を消すと動く（古い画面は印の行を Range と読むので、Range を押しても変わらない） |
+| 探索する行が 0 になる設定で Tune を始める | 422 で断られる。いまは、既定で探索する行が Fixed にならないので、画面からはこの状態を作れない |
+
+`BackendCore` に `searched_space` を足す。既定の実装は、`BackendCore` を継承した adapter だけが受け継ぐ。継承せずに登録した外部の adapter は、この method を足す必要がある（`get_tuning_defaults`、`compute_effective_tuning` と同じ扱い。この repository の adapter は lizyml だけである）。`compute_effective_tuning` か `validate_search_space` を自分で実装している外部の adapter は、設計 2 の決まりにも合わせる必要がある。前者は Fixed の印の行を除き、`user_set_paths` には残す。後者は、印の行を範囲や選択肢として確かめない。Studio の対応表のように、2 つの名前が同じ設定になる adapter は、名前の衝突の確認に印の行を残し、印と、範囲か選択肢の組は断り、2 つとも印の組は通す。合わせないと、印が job の `space` に入るか、起動が断られるか、Fixed にした設定が別名で探索される。API の型、status の種類、`STUDIO_FORMAT_VERSION`、依存は変わらない。版は次の minor（v0.14.0）。
+
+BLUEPRINT は、探索範囲の節の「エントリなし = Fixed」、表の手順 2〜4、「Fixed パラメータは `space` に含めず」、「全 Fixed でも Tune 可能」の注、`allow_empty_space` の説明を、本案に合わせて書き直す。P-0116 D1 の「`space_mode` は常に `replace`」は、空の `space` には当たらない（`to_wire_config`）。設計 5 は、その場合に Fixed の印を持つ Tune が進むことを防ぐ。
+
+#### 発火率
+
+設計 5 の断りは、条件を満たす入力だけを通す（`allow`）ものに当たる。
+
+Firing rate: unmeasurable before implementation (the share of evaluations of this check that pass; no record of Tune requests with their search space exists, and today's page cannot make the refused state; measurable when the pass and refuse decisions of the check are counted in a release)
+
+断るのは、下の 2 つがどちらも成り立つときだけである。ほかはすべて通す。母集団は、この確認が行われた回数である。下の表は、断る条件の 2 つを示す。
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| Fixed の印が 1 つ以上あるか、合成した `space` に行がある | no | not measured: 印は今も PUT で送れるが（上の測定）、実際の利用でどれだけあるかの記録がない | — | — |
+| backend が探索する行が 0 | no | not measured: lizyml の 3 つの task では、既定の 13 行のうち、外れうるのは 3 行だけなので、いまは 0 行にならない | — | — |
+
+#### 試作で確かめたこと
+
+設計 2 の合成と設計 5 を `2d41b23` に当てた。
+
+- Fixed の印の行は合成と job から消え、印は `user_set_paths` に残り、書き出しと取り込みのあとも合成が同じになった。
+- 設計 5 は、受け入れ条件 7 の組（全部 Fixed、`num_leaves_ratio` だけ、early stopping の 2 行だけ、`learning_rate` を足したもの。相手の設定は有効と無効の両方）で、書いたとおりに断り、通した。
+- Tune に関わる test 57 ファイルは、test を変えずに通った。設定が一度も保存されていないとき `tuning_overrides` は `None` なので、印の有無を見る前に確かめる必要がある。
+- 設計 2 の別名の扱いと、設計 3、4 は試作していない。
+
+#### Test の扱い
+
+- `SearchSpaceTable.test.tsx` の「clicking fixed mode removes the param from space」など、`onChange` に表の全体が渡ることを見ている test は、渡す形に合わせて書き換える。確かめる内容（その行の新しい値）は変えない。`TuneTab.test.tsx` の `SearchSpaceTable` の代役と、それを使う test も、渡す形だけを合わせ、保存される config の確認は変えない。
+- `frontend/tests/e2e/workspace-tune-export-import.spec.ts` の「usable Tune page writes produce no Tune warnings」は、`learning_rate` を Fixed にした PUT と、保存した Preset に、その行が**ない**ことを見ている。どちらも、その行が `{"type": "fixed"}` であることに変える。警告が出ないことの確認は変えない。
+- ほかの test は変えない。
+
+#### Alternatives considered
+
+- **`null` を「探索しない」とする。** P-0139 は、dict でない行を「扱えない項目」として警告し、捨てる。`TuningOverrides.space` の型も変わる。
+- **Fixed にした行の名前を、別の list に持つ。** 1 つの行の状態が 2 か所に分かれ、P-0139 でなくした食い違いと同じ形になる。
+- **全部 Fixed のとき、空の範囲を `replace` で渡す。** 同じ値の trial を試行回数だけ繰り返す。待つだけで、得るものがない。
+- **合成した `space` が空のときだけ断る。** adapter に method を足さずに済むが、外れて 0 行になる Tune が、何も探索しないまま通る。
+- **保存のときに、catalog の既定と同じ行を捨てる。** 利用者が既定と同じ値を選んだことを消し、catalog が変わったときに値が動く。
+
+#### 受け入れ条件
+
+1. 保存済みの明示の行が 1 つ、触っていない既定の行が残り、という状態から、行を変える操作のそれぞれ（モードの変更、範囲の下限と上限、分布、整数の step、選択肢）で、送られる `space` は、その key だけが変わる。値も、決めた値と比べる。既定のままの行の数値欄に入って、値を変えずに離れると、PUT は 0 回で、`Modified` も付かない。`training.seed` を 5 にして、Fixed の `seed` の欄（表示は 1120）に入って離れたときも PUT は 0 回で、次の job の seed は 5 のままである。Fit で early stopping を無効にしたあと、Tune の Fixed の `early_stopping.enabled`（表示は True）で True を押すと、PUT は 1 回で、次の job の early stopping は有効になる。値を変えてから既定と同じ値に戻したときは、明示の行として残る。「Add parameter」は、足しただけでは何も送らず、Range にすると、その key だけが加わる。
+2. 新しい Workspace で、印が 1 つもない `tuning-snapshot` の答えが届くのを待ってから、`learning_rate` の範囲を変え、続けて `max_depth` を変えると、保存済みの `space` はその 2 行だけになる。どちらの保存のあとも、読み直さず、snapshot が古いままでも、`Modified` は変えた行にだけ付く。続けて、触っていない `max_bin` を Fixed にすると、その行は、保存の直後と読み直したあとの両方で、Fixed が選ばれていて `Modified` が付く（browser test）。
+3. 既定で探索する 13 行のそれぞれについて、Fixed にすると、保存済みの行が `{"type": "fixed"}` になり、`tuning_effective.space` と、次の Tune の job の `space` に、その行がない。残りの 12 行は既定のまま入る。`user_set_paths` に加わるのは、その行だけである。触っていない `max_bin` の選択肢は、別の行を変えたあとも、job で整数のままである。
+4. `learning_rate` を Fixed にし、値を 0.02 にして Tune する。lizyml を実際に動かし、成功した trial が 1 つ以上あり、どの trial の params にも `learning_rate` がなく、完了した trial で lizyml が学習に使った estimator の `learning_rate` が 0.02 である（`create_model` に渡す config だけでは足りない）。画面を読み直しても Fixed のままである（browser test）。
+5. Fixed の印の行を Range に戻すと、既定の範囲が入った明示の行になる。`max_bin` を Fixed から Choice に戻すと、既定の選択肢が入る。既定で探索しない行（`auto_num_leaves` を false にして出した `num_leaves`）を Range にして Fixed に戻すと、行が消え、Fixed の印は置かれない。足した行に Fixed の印がある config を取り込むと、その行は Fixed で表示される。
+6. Fixed の印は、書く経路のそれぞれで残る。
+   - PUT、`PUT /config/tuning-overrides`、upload、body を持つ Tune、body を持つ Fit のそれぞれで、保存済みの範囲の行を印に置き換えると、`GET /config` に印が出る。取り込みに警告は出ない。Fit の job の config には印がない。
+   - PATCH で `tuning.optuna.space` に `{"early_stopping.rounds": {"type": "fixed"}}` を merge すると印が置かれ、別の欄（`training.seed`）を変える PATCH では残る。明示の範囲がある `learning_rate` の行へ `{"type": "fixed"}` を merge すると、`low` と `high` が残った行になる。この行も画面では Fixed で、`tuning_effective.space` にも job の `space` にもない。
+   - 書き出し、同じ行を Range に変えてから取り込むと、`GET /config` と次の job の `tuning` が、書き出す前と等しい。
+   - 印を持つ Preset を保存し、その行を Range に変えてから読み込むと、印に戻る。Undo と Redo は、印のある状態とない状態の間を、両方の向きに、決めた値どおりに動く。
+7. 設計 5:
+   - 13 行すべてを Fixed にした config は保存できる。body のない Tune は 422 で、`path` は `tuning.optuna.space`、job は作られず、slot も空いている。1 行を Range にすると始められる。
+   - 保存済みに探索する行があり、body が全部 Fixed なら、body のないときと同じ 422 と `path` で断り、job は作られず、slot も空いている。保存済みが全部 Fixed で、body が 12 行を Fixed、1 行を Range にしていれば始められ、作られた job の `space` は、body のその 1 行だけである。
+   - 探索する行が `num_leaves_ratio` だけで `auto_num_leaves` が false のとき（`model.auto_num_leaves` と `model.params.auto_num_leaves` のそれぞれ）、また `early_stopping.rounds` と `validation_ratio` だけで `training.early_stopping.enabled` が false のときは、同じ 422 と `path` で断り、job は作られず、slot も空いている。`auto_num_leaves` と `early_stopping.enabled` が true なら始められる。1 行（`learning_rate`）を Range に足せば、false のままでも始められる。catalog の既定で探索する行が `num_leaves_ratio` だけなら、Fixed の印がなくても、`auto_num_leaves` が false のときは同じく断る。
+   - 13 行すべてが Fixed でも、足した行が Range なら始められる。
+   - `allow_empty_space` が false で、既定で探索する行が 1 つだけの catalog では、何も保存していなければ Tune のボタンが押せ、その行に Fixed の印を置くと押せない。
+   - Fixed の印がなく、合成した `space` が空の backend（catalog のない `BackendCore` の既定）では断らない。
+   - Workspace が全部 Fixed でも、完了した job の Re-tune と、失敗した job の Resume は、いまと同じく始められる。unpause は、pause 中に config を変えられないので、pause した job と全部 Fixed の Workspace を test の中で直接用意して、同じことを見る。
+8. 別名: `early_stopping.rounds` に Fixed の印、`early_stopping_rounds` に範囲がある config の Tune は、名前の衝突として 422 になり、job は作られない。逆に、`early_stopping_rounds` に Fixed の印だけを置き、`early_stopping.rounds` が既定の範囲のままのときも、同じ 422 になる。2 つとも Fixed の印で、ほかの行が既定のままなら始められ、job の `space` にはどちらもない。
+9. 保存した行と保存していない行の両方について、catalog の既定を test の中で変える。`tuning_effective` は、保存していない行だけが新しい値になる。
+10. 前の版の形（13 行すべてを明示で持ち、`max_bin` の選択肢が文字列の config）を取り込み、1 行を変えると、ほかの 12 行の値は、変える前と等しい。13 行とも明示の設定のままである。
+11. 条件で表示される行: `auto_num_leaves` と `early_stopping.enabled` に API で Fixed の印を置き、それぞれの値を true と false にする。`num_leaves` と `num_leaves_ratio` は逆に、`early_stopping.rounds`、`validation_ratio`、`inner_valid` は同じ向きに、表示が切り替わる（印の行を「探索する行」と読む実装では切り替わらない）。
+12. BLUEPRINT、`docs/api.md`、CHANGELOG（Fixed が効くこと、古い版で Tune できないこと）が、実装と同じことを書いている。
+
+#### Decision
+
+- Codex critique: 9 round。最後の round で APPROVE（軽微 2 件は、言葉だけを直した）。
+- 2026-12-28 **Accepted**（owner、[#788 comment 8154030247](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8154030247)）。

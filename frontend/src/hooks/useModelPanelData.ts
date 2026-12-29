@@ -33,7 +33,11 @@ import {
   isBlockingError,
 } from "@/api/types";
 import { updateConfig, uploadConfig, validateConfig } from "@/api/workspace";
-import { findEmptyChoiceKeys } from "@/components/workspace/search-space-utils";
+import {
+  findEmptyChoiceKeys,
+  getCatalogDefaultSpace,
+  getDisplayedSpace,
+} from "@/components/workspace/search-space-utils";
 import {
   answeredConfig,
   readWriteAnswer,
@@ -645,22 +649,25 @@ export function useModelPanelData({
     hasData && !!config && !locked && blockingErrors.length === 0;
   const allowEmptySpace =
     uiSchema?.capabilities?.tune?.allow_empty_space === true;
-  const tuningSpace =
-    ((
-      (config?.tuning as Record<string, unknown> | undefined)?.optuna as
-        | Record<string, unknown>
-        | undefined
-    )?.space as Record<string, unknown> | undefined) ?? {};
+  const tuningSpace = (
+    (config?.tuning as Record<string, unknown> | undefined)?.optuna as
+      | Record<string, unknown>
+      | undefined
+  )?.space as Record<string, unknown> | undefined;
+  const displayedSpace = useMemo(
+    () => getDisplayedSpace(getCatalogDefaultSpace(uiSchema), tuningSpace),
+    [uiSchema, tuningSpace],
+  );
   // Issue #266: any Choice-mode entry with no choices is rejected by the
   // backend. Surface as a client-side block so the user gets a clear
   // signal (banner + disabled Tune) instead of a 422 round-trip.
   const emptyChoiceKeys = useMemo(
-    () => findEmptyChoiceKeys(tuningSpace),
+    () => findEmptyChoiceKeys(tuningSpace ?? {}),
     [tuningSpace],
   );
   const tuneEnabled =
     fitEnabled &&
-    (allowEmptySpace || Object.keys(tuningSpace).length > 0) &&
+    (allowEmptySpace || Object.keys(displayedSpace).length > 0) &&
     emptyChoiceKeys.length === 0;
 
   const disabledReason = (() => {

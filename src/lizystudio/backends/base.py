@@ -14,6 +14,7 @@ from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import pandas as pd
 
+from lizystudio.backends.search_space import merge_space
 from lizystudio.backends.types import (
     BackendInfo,
     ConfigSchema,
@@ -27,6 +28,16 @@ from lizystudio.backends.types import (
     TuningOverrides,
     TuningSummary,
 )
+
+
+def config_search_space(config: dict[str, Any]) -> dict[str, Any]:
+    """Read the configured Optuna search space, if present."""
+    if not isinstance(config, dict):
+        return {}
+    tuning = config.get("tuning")
+    optuna = tuning.get("optuna") if isinstance(tuning, dict) else None
+    space = optuna.get("space") if isinstance(optuna, dict) else None
+    return space if isinstance(space, dict) else {}
 
 
 class ProgressCallback(Protocol):
@@ -113,6 +124,11 @@ class BackendCore(Protocol):
         - ``severity`` is ``"error"`` (run-gate is blocking, unlike the
           metric-compat warnings).
 
+        Adapter implementations skip rows marked ``{"type": "fixed"}`` when
+        judging ranges or choices. If two names set one setting, keep marks
+        for the collision check: refuse a mark beside a range or choice and
+        accept two marks.
+
         **Out of scope.** Empty-choices categoricals are NOT a backend
         responsibility: the frontend's ``empty-choice-banner`` already
         owns that UX (transient editing state, Tune button disabled).
@@ -124,6 +140,10 @@ class BackendCore(Protocol):
         spaces) returns ``[]`` (the default below).
         """
         return []
+
+    def searched_space(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Return the rows of ``tuning.optuna.space`` a Tune with *config* searches."""
+        return config_search_space(config)
 
     def get_tuning_defaults(self, task: str) -> TuningDefaults:
         """Return canonical Tune defaults for *task* (P-0109).
@@ -150,7 +170,7 @@ class BackendCore(Protocol):
         A minimal backend (no Optuna catalog, no per-task metric set)
         returns ``TuningDefaults()`` — the empty defaults the trivial
         impl below provides. The effective Tune config for such a
-        backend therefore equals the user's overrides verbatim.
+        backend uses the user's overrides with the merge rule below.
 
         INV-T3 (P-0109): ``direction`` here is the single source of
         truth. ``services/training.py::_prepare_tune_config`` MUST NOT
@@ -182,7 +202,8 @@ class BackendCore(Protocol):
           defaults survive; keys present only in overrides (e.g. user
           added a catalog-outside parameter via raw YAML import) also
           survive (INV-T2: catalog evolution never silently drops user
-          customisations).
+          customisations). Drop rows marked ``{"type": "fixed"}`` from
+          the merged space and keep their keys in ``user_set_paths``.
         - ``evaluation_metrics``: list-level — when
           ``overrides.evaluation_metrics`` is non-None, replace the
           list; otherwise use ``defaults.evaluation_metrics``.
@@ -218,7 +239,7 @@ class BackendCore(Protocol):
                 user_set.append(name)
         for key in overrides.space:
             user_set.append(f"space.{key}")
-        merged_space = {**defaults.space, **overrides.space}
+        merged_space = merge_space(defaults.space, overrides.space)
         merged_metrics = (
             overrides.evaluation_metrics
             if overrides.evaluation_metrics is not None

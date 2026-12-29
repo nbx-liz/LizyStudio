@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Importing a config file now also sets the Tune settings (P-0139, #799).** A file without any restores the defaults of the Tune. Files that v0.13.0 or older exported usually lack what you had changed on the Tune tab, except Re-tune, so importing one resets those settings; export again with this version to keep them.
 - **Tune settings that the backend accepts but LizyStudio cannot use are ignored, with a warning (P-0139).** This includes `tuning.model_params` and `tuning.training`, which reached the next Tune in some cases before. Write them as `model.params` and `training`, which apply to a Fit as well. A setting that the backend refuses is still an error, and nothing is saved. `PATCH /api/workspace/config` ignores such settings as well, but its answer has no field for the warning.
 - **An API client that sets `direction` keeps it (P-0139).** A `direction` set through `PUT /api/workspace/config/tuning-overrides` no longer disappears when the config is saved again. When it disagrees with the metric that the Tune optimizes, the Tune fails, as a Tune started without a body already did.
+- **A Tune that would search nothing is refused (P-0123, #788).** `POST /api/workspace/tune` answers `422` with the path `tuning.optuna.space` when every search-space row is Fixed, or when the rows that are left do not apply to the config, such as `num_leaves_ratio` with `auto_num_leaves` off. Before, the backend searched ranges of its own instead. Saving such a config still works.
+- **Search-space rows saved by an older version stay as they are (P-0123).** One edit used to store the whole table, so a config or a preset from before can hold rows that you never touched. They keep their values and the `Modified` badge, and do not follow later defaults.
+- **A config or a preset with a Fixed row of this kind does not run in v0.13.0 or older (P-0123).** Those versions save it but refuse the Tune with `422`; remove the rows with `type: fixed` from the file first.
 
 ### Security
 
@@ -28,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A search-space row that is searched by default can be set to Fixed (P-0123, #788). Before, it came back as a range and the Tune searched it. It is stored as `{"type": "fixed"}`, which also works through the API and in a config file.
+- Editing one search-space row stores that row only (P-0123). The other rows keep following the defaults and get no `Modified` badge, which now appears right after the edit. Leaving a number field without a change stores nothing.
 - Exporting a config writes the Tune settings, and importing it applies them (P-0139, #799). Before, the file lacked the number of trials, the timeout, the metrics and the search space that you had set, and imported values were shown but not used by the Tune. The file keeps the order of the settings, because the first metric decides the direction of the Tune.
 - `PATCH /api/workspace/config` changes Tune settings, and a malformed `op` or `path` answers 422 instead of 500 (P-0139).
 - One Tune setting of the wrong type no longer erases all the others without a word (P-0139). The custom fields for the number of trials and the timeout accept whole numbers only.

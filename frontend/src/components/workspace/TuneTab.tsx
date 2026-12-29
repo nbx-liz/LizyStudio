@@ -17,7 +17,12 @@ import {
   metricOptionsFor,
   objectiveOptionsFor,
 } from "./metric-options";
-import { groupToCategory, SearchSpaceTable } from "./SearchSpaceTable";
+import { SearchSpaceTable } from "./SearchSpaceTable";
+import {
+  getCatalogDefaultSpace,
+  getDisplayedSpace,
+  type SpaceEntry,
+} from "./search-space-utils";
 import { TuneEvaluationSection } from "./TuneEvaluationSection";
 import { TuneSettings } from "./TuneSettings";
 import {
@@ -52,10 +57,10 @@ export function TuneTab({
     timeout?: number | null;
   }>(config, "params", {});
 
-  const searchSpace = extractOptunaField<Record<string, unknown>>(
+  const searchSpace = extractOptunaField<Record<string, unknown> | undefined>(
     config,
     "space",
-    {},
+    undefined,
   );
 
   // P-0109 PR-5: catalog-default search space, computed locally per render.
@@ -72,30 +77,12 @@ export function TuneTab({
   // ``uiSchema.search_space_catalog`` at render time and merge with
   // the user's persisted overrides. No backend write fires unless the
   // user explicitly edits a row, so there is no race to lose.
-  const catalogDefaultSpace = useMemo(() => {
-    const out: Record<string, unknown> = {};
-    for (const entry of uiSchema?.search_space_catalog ?? []) {
-      if (entry.default_mode === "range" && entry.default_range) {
-        out[entry.key] = {
-          type: entry.paramType === "integer" ? "int" : "float",
-          low: entry.default_range.low,
-          high: entry.default_range.high,
-          log: entry.default_range.log,
-          category: groupToCategory(entry.group ?? "model_params"),
-        };
-      } else if (entry.default_mode === "choice" && entry.default_choices) {
-        out[entry.key] = {
-          type: "categorical",
-          choices: entry.default_choices.map(String),
-          category: groupToCategory(entry.group ?? "model_params"),
-        };
-      }
-    }
-    return out;
-  }, [uiSchema]);
-
-  const effectiveSpace = useMemo(
-    () => ({ ...catalogDefaultSpace, ...searchSpace }),
+  const catalogDefaultSpace = useMemo(
+    () => getCatalogDefaultSpace(uiSchema),
+    [uiSchema],
+  );
+  const displayedSpace = useMemo(
+    () => getDisplayedSpace(catalogDefaultSpace, searchSpace),
     [catalogDefaultSpace, searchSpace],
   );
 
@@ -155,14 +142,8 @@ export function TuneTab({
     return result;
   }, [objectiveOptions]);
 
-  // P-0109 PR-6c: subscribe to the Tune-tab intent/effective/defaults
-  // triple. Used as:
-  //   * ``tuning_defaults.evaluation_metrics`` — canonical eval-metric
-  //     fallback for ``TuneEvaluationSection`` (replaces the frontend
-  //     ``TASK_DEFAULT_METRICS`` constant that PR-5 left in place).
-  //   * ``tuning_effective.user_set_paths`` — per-row "modified" badge
-  //     provenance for ``SearchSpaceRow``. Entries the user explicitly
-  //     touched render with the badge; catalog-default rows do not.
+  // P-0109 PR-6c: the snapshot supplies canonical evaluation metrics
+  // for TuneEvaluationSection (replacing the frontend TASK_DEFAULT_METRICS).
   // The query is enabled only when a task is set: a fresh workspace
   // (no task) returns empty defaults and an empty effective, and
   // running this before the user picks a task would pollute the cache
@@ -175,23 +156,25 @@ export function TuneTab({
     const fromSnapshot = tuningSnapshot?.tuning_defaults.evaluation_metrics;
     return Array.isArray(fromSnapshot) ? fromSnapshot : [];
   }, [tuningSnapshot]);
-  const userSetSpaceKeys = useMemo<Set<string>>(() => {
-    // P-0131: without a snapshot the stored config tells the same; the server
-    // marks the keys of the space it has there.
-    if (!tuningSnapshot) return new Set(Object.keys(searchSpace));
-    const out = new Set<string>();
-    for (const p of tuningSnapshot.tuning_effective.user_set_paths ?? []) {
-      if (p.startsWith("space.")) out.add(p.slice("space.".length));
-    }
-    return out;
-  }, [tuningSnapshot, searchSpace]);
+  const userSetSpaceKeys = useMemo(
+    () => new Set(Object.keys(searchSpace ?? {})),
+    [searchSpace],
+  );
 
   const handleParamsChange = (params: Record<string, unknown>) => {
     onChange(updateOptunaField(config, "params", params));
   };
 
-  const handleSpaceChange = (space: Record<string, unknown>) => {
-    onChange(updateOptunaField(config, "space", space));
+  const handleSpaceChange = (key: string, row: SpaceEntry | null) => {
+    const space = { ...searchSpace };
+    if (row) {
+      space[key] = row;
+    } else if (Object.hasOwn(catalogDefaultSpace, key)) {
+      space[key] = { type: "fixed" };
+    } else {
+      delete space[key];
+    }
+    return onChange(updateOptunaField(config, "space", space));
   };
 
   // P-0116 child 5b: a Tune-side split pick (``inner_valid`` /
@@ -219,8 +202,8 @@ export function TuneTab({
           },
         };
       }
-      if (source === "auto") onChange(next, { automatic: true });
-      else onChange(next);
+      if (source === "auto") return onChange(next, { automatic: true });
+      return onChange(next);
     },
     [config, modelParams, onChange],
   );
@@ -291,7 +274,7 @@ export function TuneTab({
           <div className="pl-[18px]">
             <SearchSpaceTable
               key={configNumber}
-              space={effectiveSpace}
+              space={displayedSpace}
               modelParams={modelParams}
               onChange={handleSpaceChange}
               catalog={uiSchema?.search_space_catalog}

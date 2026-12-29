@@ -289,11 +289,15 @@ test.describe("Tune export and import (P-0139)", () => {
       (res) =>
         new URL(res.url()).pathname === "/api/workspace/config" &&
         res.request().method() === "PUT" &&
-        res.request().postDataJSON()?.tuning?.optuna?.space !== undefined &&
-        !("learning_rate" in res.request().postDataJSON().tuning.optuna.space),
+        res.request().postDataJSON()?.tuning?.optuna?.space?.learning_rate
+          ?.type === "fixed",
     );
     await row.getByRole("radio", { name: "Fixed" }).click();
-    expect((await fixedPut).status()).toBe(200);
+    const fixedResponse = await fixedPut;
+    expect(fixedResponse.status()).toBe(200);
+    expect(
+      fixedResponse.request().postDataJSON().tuning.optuna.space.learning_rate,
+    ).toEqual({ type: "fixed" });
     await settle();
 
     await page.getByRole("button", { name: "Save Preset" }).click();
@@ -311,7 +315,7 @@ test.describe("Tune export and import (P-0139)", () => {
           .config,
     );
     expect(preset.tuning.optuna.params.n_trials).toBe(10);
-    expect(preset.tuning.optuna.space).not.toHaveProperty("learning_rate");
+    expect(preset.tuning.optuna.space.learning_rate).toEqual({ type: "fixed" });
     await selectTuneTrialPreset(page, 100);
     await settle();
 
