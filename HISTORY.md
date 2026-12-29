@@ -7957,3 +7957,91 @@ Firing rate: unmeasurable before implementation (the share of evaluations of thi
 
 - Codex critique: 9 round。最後の round で APPROVE（軽微 2 件は、言葉だけを直した）。
 - 2026-12-28 **Accepted**（owner、[#788 comment 8154030247](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8154030247)）。
+
+### P-0141: Tune は、画面に出ている指標を最適化する（Change Gate: 既定の値、Issue #896）
+
+- **Date**: 2026-12-29
+- **Status**: Accepted
+- **Related**: Issue #896、P-0104（回帰と多クラスの既定を後に回した）、P-0109（`TuningDefaults`、INV-T3 / INV-T5 / INV-T6）、P-0116 D5（明示の向き）、P-0139（INV-TS2 / INV-TS3、変えない）
+
+Gate-category: none
+
+#### Purpose
+
+Tune の tab で指標を選んでいないとき、画面は最初の選択肢（回帰は `rmse`、多クラスは `auc`）を選ばれたものとして示す。ところが server には 2 値分類の既定しかなく、job は Fit の指標の先頭を最適化する。Fit の指標を変えると、示した指標と違う指標で最良の試行を選ぶ。向き（最大化か最小化か）まで逆になることもある。
+
+owner の決定（2026-12-29、[#896](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8176878196)）: job を画面の表示に合わせる。回帰と多クラスにも Tune の既定の指標を持たせ、先頭を `rmse` と `auc` にする。
+
+#### 測定（`f9673b2` と試作、Tune を実際に動かした）
+
+Tune の指標を保存していないとき:
+
+| Task | Fit の指標 | 画面 | いまの job | 試作の job |
+|---|---|---|---|---|
+| 回帰 | mae | rmse | **mae**（最小化） | rmse（最小化） |
+| 回帰 | r2 | rmse | **r2**（最大化） | rmse（最小化） |
+| 多クラス | accuracy | auc | **accuracy**（最大化） | auc（最大化） |
+| 多クラス | logloss | auc | **logloss**（最小化） | auc（最大化） |
+| 2 値 | accuracy | auc | auc（最大化） | auc（最大化） |
+
+#### 設計
+
+`_TASK_DEFAULT_METRICS` に、`regression: ["rmse"]` と `multiclass: ["auc"]` を足す。ほかの処理は変えない。
+
+- どちらも 1 つだけにする。いまの画面は、この 2 つの task で追加の指標（Additional Metrics）を 1 つも選んでいないので、見た目は変わらない。次の編集で書く内容も変わらない（示しているのと違う先頭の指標を選ぶと、それだけの list を書き、明示の向きを消す。同じものを押しても何も書かない。追加の指標を選ぶと、示している先頭と、選んだものを書き、向きは残す）。2 値分類の 4 つは変えない。
+- 指標を保存していないとき、`tuning-snapshot`、job の config、画面は、すべてこの既定を読む。job の `tuning.evaluation` には、2 値分類と同じく、補った指標が入る。指標の list を保存しているときは、いまと同じく、その list がそのまま使われる。
+- 既定の向きは、いまと同じく先頭の指標から決まる（回帰は最小化、多クラスは最大化）。
+
+#### 覆えない範囲
+
+- **空の list。** `tuning.evaluation.metrics` に `[]` を保存した config では、いまと同じく job は Fit の指標を使い（P-0139 の INV-TS2 の例外）、画面は既定の指標を示す。`tuning-snapshot` の `tuning_effective` は `[]` と、保存した向きがあればそれを、なければ既定の向き（多クラスは最大化に変わる）を返す。画面から `[]` が保存されることはなく（編集はいつも先頭の指標を書く）、API か取り込みだけで起きる。P-0139 で承認された決まりなので、本案では変えない。
+- 選択肢にない指標の名前を API で保存したときや、向きと指標が合わない config では、画面の表示と job はいまと同じくずれるか、job が失敗する。
+- 作成済みの job と、そこから始める Re-tune、Resume、unpause は、変えない。`_prepare_tune_config` の、`tuning.evaluation` がない job のための補いも残す。
+- Fit の指標は変えない。Tune で指標を選んだ人の設定も変えない。config の書き出しは、保存した設定だけを書く。Tune の指標がない YAML は、取り込んだ先の版の既定で動く。コードの書き出しは、終わった job のモデルから作る。
+
+#### 互換性
+
+| 使い方 | 変わること |
+|---|---|
+| 回帰か多クラスで、Fit の指標だけを変え、Tune の指標を選んでいない | Tune が最適化する指標が、Fit の先頭から `rmse` か `auc` に変わる。試行ごとに計算する指標も、その 1 つになる。最良の試行が変わりうる |
+| 同じ状態で、向き（`tuning.optuna.params.direction`）を明示している。回帰の `maximize` と、多クラスの `minimize` | その向きが保存されていると、いまは Fit の先頭の指標がその向きなら終わる Tune が、始まったあとに失敗する（回帰の例: `metric 'rmse' requires 'minimize', not 'maximize'`）。2 値分類の `minimize` は、いまも同じ失敗になる。向きを消すか、向きの合う Tune の指標を選べば直る |
+| 多クラスで、Tune の指標を選んでいないか `[]` のとき、向きを明示した config を保存する（PUT、取り込み、`tuning` を変える PATCH、Fit と Tune の body）。同じ向きがまだ保存されていない場合だけ | 既定と同じ向きは保存しないという決まり（P-0116 D5）の「既定」が、最小化から最大化に変わる。`maximize` は保存されなくなり、`minimize` は保存されるようになる。Tune の指標の先頭があり、その向きが分かっているときは、いまと同じくその指標の向きと比べる。向きの分からない名前なら、既定と比べる。`PUT /config/tuning-overrides` は、いまと同じく、送られた向きをそのまま保存する。`[]` と `minimize` で Fit の先頭が accuracy なら、いまは終わる Tune が失敗する |
+
+P-0139 の INV-TS3 の例（回帰の `r2` に明示の `minimize` は、書き出す前は lizyml が断り、取り込んだあとは自動の向きで動く）は、本案の前の動きである。変更のあとは、`rmse` と合うので、どちらも `rmse` で動く。
+
+画面は向きを新しく書かず、先頭の指標を変えると消す。向きを明示した config は、API か取り込みだけで作られる。
+
+`GET /config/tuning-snapshot` の `tuning_defaults` と `tuning_effective` が、回帰と多クラスで変わる。`tuning_defaults` は、`evaluation_metrics` が空でなくなり、`direction` が `null` でなくなる。`tuning_effective.evaluation_metrics` は、保存した値がないか `null` のときだけ、この既定になる（`null` を `PUT /config/tuning-overrides` で置くと、いまと同じく `user_set_paths` には入る）。型は変わらない。版は次の minor（v0.14.0）。
+
+文書: CHANGELOG に、最適化する指標が変わることと、向きを明示した config の直し方を書く。BLUEPRINT の §Tune の既定（989 行の節）と指標・向きの表（1186 行の辺り）に、3 つの task の既定を書く。向きの注（1044 行と 1470 行）は、画面が示す向きは指標から決まること、明示した向きのうち、保存のときに残ったものは job に渡り、指標と合わなければ job が失敗することを書く。`_TASK_DEFAULT_METRICS` と `get_tuning_defaults` の「binary だけ」という注釈を直す。
+
+#### Test の扱い
+
+空の list も補う広い試作で、server の全 test を動かすと 4 件が落ちた（4,390 件は通った）。本案の範囲に戻して関係する test を動かし直すと、落ちるのは次の 3 件である。
+
+- `tests/test_backends_lizyml.py::TestGetTuningDefaults` の `test_regression_has_catalog_space_but_no_canonical_metric_default` と `test_multiclass_has_…`: 既定が空であることの確認を、`["rmse"]` と最小化、`["auc"]` と最大化に変える。catalog の探索範囲の確認は残す。
+- `tests/regression/test_reg_0799_one_tune_store.py::test_explicit_direction_and_lizyml_refusal`: Fit の r2 と、明示した `minimize` の食い違いを lizyml が断ることを見ている。変更のあとは `rmse` と `minimize` が合う。最初の PUT の `minimize`（既定と同じ向きは保存されない）は残し、そのあとに明示して保存する向きを `maximize` にする。明示した向きが往復で残ることと、lizyml が断ることの確認も残る。
+
+画面の test では、`TuneTab.test.tsx` の 3 つの task の表が、回帰と多クラスの既定を空と置いている。新しい既定に合わせ、既定が空のときに最初の選択肢を示すことは、別の行で残す。落ちる test はないが、いまの server と違う値になるためである。
+
+#### Alternatives considered
+
+- **画面を job に合わせ、Fit の先頭を示す。** Fit の指標を変えると Tune の目的が黙って変わる。owner は採らなかった。
+- **2 値分類のように複数の指標を既定にする。** 画面の追加の指標が、選んでいないのに選ばれた状態に変わる。
+- **明示した向きが既定の指標と合わないとき、向きを無視する。** 利用者が書いた値を黙って捨てることになり、2 値分類とも違う動きになる。
+- **空の list も既定で補う。** 試作では動くが、P-0139 の決まりを変えることになり、画面からは起きない状態のために範囲が広がる。
+
+#### 受け入れ条件
+
+1. Tune の指標を保存せずに Tune を実際に動かす。Fit の指標は、回帰で `r2, mae`、多クラスで `logloss, accuracy`、2 値で `accuracy` とする。保存された job の config の `tuning.evaluation.metrics` は、`["rmse"]`、`["auc"]`、`["auc", "auc_pr", "brier", "logloss"]` にちょうど等しく、`tune_result` の `metric_name` と `direction` は、`rmse` と最小化、`auc` と最大化、`auc` と最大化である。
+2. 1 と同じ 3 つの状態で、`tuning-snapshot` の `tuning_effective` と `tuning_defaults` の両方の `evaluation_metrics` が、1 の list にちょうど等しく、両方の `direction` が 1 の向きである。`user_set_paths` に `evaluation_metrics` は入らない。
+3. 画面で、回帰の Fit の指標を `mae` にし、Tune の指標に触れずに Tune すると、Optimization Metric は `rmse` が選ばれ、追加の指標は 1 つも選ばれておらず、終わった job の指標は `rmse` である（browser test）。3 つの task の表示は Vitest の表で見る。
+4. Tune の指標を保存しているときは、それを使う。Fit の先頭とも既定とも違う指標で確かめる: 回帰で Fit が `r2`、Tune が `mae, huber` なら `mae`。2 値で Fit が `accuracy`、Tune が `{"precision_at_k": {"k": 5}}, f1` なら `precision_at_k`。どちらも、`tuning_effective` と job の config の list が、保存した list と、順と中身（`k: 5` を含む）までちょうど等しい。
+5. 回帰で Fit が `r2`、向きの `maximize` を明示し、Tune の指標を保存していないとき、Tune は受け付けられ、job は `metric 'rmse' requires 'minimize'` を含む理由で失敗する。向きを消すと、`rmse` と最小化で終わる。
+6. `[]` を保存した config は、向きの明示がなければ、いまと同じである: job の config に `tuning.evaluation` はなく、Fit の先頭の指標を最適化する（多クラス、Fit が `accuracy`）。向きを明示すると、PUT と YAML の取り込みのそれぞれで、reset した workspace から始めて、どちらの向きでも `GET /config` に `metrics: []` が残り、job の config に `tuning.evaluation` はない。`maximize` は `GET /config` に残らず、Tune は `accuracy` を最適化して終わる。`minimize` は残り、受け付けられた job が、`accuracy` の名前を含む向きの食い違いで失敗する。
+7. CHANGELOG と BLUEPRINT が、上の互換性の 3 行と 3 つの task の既定を、実装と同じに書いている。
+
+#### Decision
+
+- Codex critique: 4 round。最後の round で APPROVE（軽微 1 件は、言葉だけを直した）。
+- 2026-12-29 **Accepted**（owner、[#896 comment 8178095168](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8178095168)）。

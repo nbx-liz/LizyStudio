@@ -1111,9 +1111,10 @@ describe("TuneTab", () => {
       expect(seedingCalls).toHaveLength(0);
     });
 
-    // Only binary has default metrics on the server today.
+    // All three tasks have server defaults. The first option is the fallback.
     it.each([
       {
+        choice: "binary defaults",
         task: "binary",
         options: [
           "auc",
@@ -1129,6 +1130,31 @@ describe("TuneTab", () => {
         direction: "maximize",
       },
       {
+        choice: "regression defaults",
+        task: "regression",
+        options: [
+          "rmse",
+          "huber",
+          "mae",
+          "mape",
+          "mase",
+          "r2",
+          "rmsle",
+          "smape",
+          "wape",
+        ],
+        defaults: ["rmse"],
+        direction: "minimize",
+      },
+      {
+        choice: "multiclass defaults",
+        task: "multiclass",
+        options: ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"],
+        defaults: ["auc"],
+        direction: "maximize",
+      },
+      {
+        choice: "the first regression option when the server has no default",
         task: "regression",
         options: [
           "rmse",
@@ -1144,14 +1170,8 @@ describe("TuneTab", () => {
         defaults: [],
         direction: null,
       },
-      {
-        task: "multiclass",
-        options: ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"],
-        defaults: [],
-        direction: null,
-      },
     ])(
-      "shows $task metrics from the server defaults, else the first option, and writes none",
+      "shows $choice and writes no metrics on mount",
       async ({ task, options, defaults, direction }) => {
         const onChange = vi.fn();
         const config = {

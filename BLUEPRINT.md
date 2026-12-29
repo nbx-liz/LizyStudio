@@ -986,7 +986,7 @@ Task が変わったとき、選択中に新しい Task で使えないメトリ
 
 Fit タブと Tune タブは**同一の Config オブジェクト**の異なるセクションを編集する。Tune タブは `tuning` セクションを担当し、`model` / `training` は Fit タブの値を共有する。
 
-**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。探索範囲も、触った行だけを持つ。catalog が既定で探索する行を Fixed にしたときは、印 `{"type": "fixed"}` を置く（P-0123）。merge は印の行を effective state から外し、`user_set_paths` には残す。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
+**intent / effective 分離（P-0109、2026-05-15 着地）:** Tune タブの SSOT は backend adapter が持つ catalog（lizyml の `search_space_catalog` / `metric_direction` / `TASK_DEFAULT_METRICS`）。Task ごとの既定の指標は、regression が `rmse`、binary が `auc`, `auc_pr`, `brier`, `logloss`、multiclass が `auc` である（P-0141。向きは Tune Evaluation セクションの表）。workspace に persist されるのは `ws.tuning_overrides: TuningOverrides | None` — ユーザーが明示的に設定したフィールドのみ含む sparse な intent。探索範囲も、触った行だけを持つ。catalog が既定で探索する行を Fixed にしたときは、印 `{"type": "fixed"}` を置く（P-0123）。merge は印の行を effective state から外し、`user_set_paths` には残す。**effective state**（catalog defaults + overrides を merge した完全な `TuningConfig`）は `adapter.compute_effective_tuning(task, overrides)` で都度 compute され、永続化しない。これにより (a) Tune タブ初回マウントで catalog defaults が UI に必ず反映される、(b) catalog 進化が既存 workspace に自動伝播する、(c) tune job 起動時に effective を `job.config.tuning` に snapshot 凍結することで catalog の将来変更によって過去 job の再現性が破れない（INV-T6）、という 3 つの性質が構造的に成立する。frontend には adapter-specific 分岐を一切持たせない（INV-T5）。API surface:
 
 - `GET /api/workspace/config/tuning-snapshot` → `{tuning_effective: dict, tuning_defaults: dict}`（PR-4a #519）
 - `PUT /api/workspace/config/tuning-overrides` body は sparse `TuningOverrides`、`ws.tuning_overrides` を outright replace、新 effective を echo（PR-4a #519）
@@ -1041,7 +1041,7 @@ Fit タブと Tune タブは**同一の Config オブジェクト**の異なる�
 
 SegmentedControl: プリセット値をボタン群で表示し、「カスタム」を選ぶと NumberInput が出現する。
 
-> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存されたものは job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。config（PUT、PATCH、取り込み、Fit と Tune の body）で新しく送られた向きは、Tune の指標（なければ既定の指標）から決まる向きと同じなら保存しない。同じ向きがすでに保存されていれば残る。`PUT /config/tuning-overrides` は、送られた向きをそのまま保存する。
 
 **Re-tune Settings セクション（config.tuning.re_tune, H-0061 Phase A）:**
 
@@ -1185,6 +1185,16 @@ Tune 時の評価メトリクスを Fit の `evaluation.metrics` とは独立し
 |------|-------------|------------|------|
 | Optimization Metric | Segment buttons（single select） | `tuning.evaluation.metrics[0]` | Optuna の objective として使用されるメトリクス。`ui_schema.option_sets.eval_metric[task]` から選択肢生成。`direction` は `metric_direction[task][metric]` から自動判定 |
 | Additional Metrics | Chip buttons（multi-select） | `tuning.evaluation.metrics[1..]` | Optuna が全メトリクスを計算するが objective は metrics[0] のみ。Optimization Metric は候補から除外 |
+
+metrics を保存していないとき、画面、`tuning-snapshot`、job は、同じ Task ごとの既定を使う（P-0141）。
+
+| Task | 既定の metrics（先頭が objective） | 向き |
+|---|---|---|
+| regression | `rmse` | minimize |
+| binary | `auc`, `auc_pr`, `brier`, `logloss` | maximize |
+| multiclass | `auc` | maximize |
+
+API か取り込みで `metrics: []` を保存したときだけは、job は Fit の `evaluation.metrics` を使い（P-0139 INV-TS2 の例外）、画面は上の既定を示す。
 
 config に metrics がなく、その Task の既定の metrics もまだ手元にない間は、読み込みが終わるか失敗するまで、どちらの欄も無効（P-0131）。編集は一覧全体を保存するので、その前の編集は既定の metrics を落とす。
 
@@ -1467,7 +1477,7 @@ Model Panel 全体のコンポーネントスタイルを定義する。shadcn/u
 └──────────────────────────────────────┘
 ```
 
-> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存されたものは job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。config（PUT、PATCH、取り込み、Fit と Tune の body）で新しく送られた向きは、Tune の指標（なければ既定の指標）から決まる向きと同じなら保存しない。同じ向きがすでに保存されていれば残る。`PUT /config/tuning-overrides` は、送られた向きをそのまま保存する。
 
 | 要素 | コンポーネント | Tailwind | 備考 |
 |------|-------------|----------|------|
