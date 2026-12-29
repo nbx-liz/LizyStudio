@@ -280,6 +280,46 @@ it("stays cleared when a repair is undone during the unlock", async () => {
   expect(banner()).toBeInTheDocument();
 });
 
+it("stays cleared when the first read equals the config from before the Tune", async () => {
+  await openTune(GOOD);
+  openRetune();
+  const before = copy(server.config);
+  server.config = { ...before, tuning: BAD.tuning };
+  server.refusal = [THRESHOLD_ERROR];
+  server.afterRefusal = before;
+
+  const answer = hold("tune");
+  fireEvent.click(button("Tune"));
+  await waitFor(() => expect(sent("tune")).toHaveLength(1));
+  const body = sent("tune")[0].body as Config;
+  expect(body).toMatchObject({ tuning: BAD.tuning });
+  expect(threshold()).toHaveValue(0.05);
+
+  const first = hold("GET /config");
+  const reads = server.configReads;
+  answer();
+  await waitFor(() => expect(server.configReads).toBe(reads + 1));
+
+  const second = hold("GET /config");
+  first();
+  await waitFor(() => expect(server.configReads).toBe(reads + 2));
+  expect(page.locked).toBe(true);
+
+  server.config = copy(body);
+  second();
+  await waitFor(() => expect(page.locked).toBe(false));
+  await settle();
+  expect(threshold()).toHaveValue(0);
+  expect(
+    screen.queryByTestId("tune-refusal-banner") === null,
+    "P-0140: an equal first read still counts",
+  ).toBe(true);
+
+  server.afterRefusal = null;
+  await refuseTune();
+  expect(banner()).toBeInTheDocument();
+});
+
 it.each([
   {
     name: "an inverted range",
