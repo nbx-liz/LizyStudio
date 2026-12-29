@@ -77,6 +77,18 @@ def assert_parse_error(re_tune: dict[str, Any], field: str, message: str) -> Non
     assert str(exc.value) == f"re_tune.{field} {message}"
 
 
+def re_tune_contexts(field: str) -> list[dict[str, int | bool]]:
+    if field == "n_rounds":
+        return [{}]
+    if field == "n_trials":
+        return [{"n_rounds": rounds} for rounds in (1, 2)]
+    return [
+        {"n_rounds": rounds, "expand_boundary": expand}
+        for rounds in (1, 3)
+        for expand in (True, False)
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
@@ -100,18 +112,7 @@ def assert_parse_error(re_tune: dict[str, Any], field: str, message: str) -> Non
     ],
 )
 def test_unusable_settings(env: Env, field: str, value: Any, message: str) -> None:
-    contexts: list[dict[str, Any]]
-    if field == "n_rounds":
-        contexts = [{}]
-    elif field == "n_trials":
-        contexts = [{"n_rounds": rounds} for rounds in (1, 2)]
-    else:
-        contexts = [
-            {"n_rounds": rounds, "expand_boundary": expand}
-            for rounds in (1, 3)
-            for expand in (True, False)
-        ]
-    for context in contexts:
+    for context in re_tune_contexts(field):
         re_tune = {**context, field: value}
         put(env, {"re_tune": re_tune})
         before = env.store.list()
@@ -208,20 +209,22 @@ def upload_yaml(env: Env, entries: dict[str, str]) -> None:
 def test_yaml_values(
     env: Env, field: str, yaml_value: str, expected: Any, message: str
 ) -> None:
-    upload_yaml(env, {field: yaml_value})
-    stored = env.ws.config["tuning"]["re_tune"]
-    if isinstance(expected, float) and math.isnan(expected):
-        assert math.isnan(stored[field])
-    else:
-        assert stored[field] == expected
-    before = env.store.list()
-    response = env.post(f"{URL}/tune")
-    assert_refused(env, response, before, [(field, message)])
-    assert_parse_error(stored, field, message)
-    if TOO_LARGE in message:
-        actual = response.json()["validation_errors"][0]["message"]
-        assert TOO_LARGE in actual
-        assert re.search(r"\d{50}", actual) is None
+    for context in re_tune_contexts(field):
+        yaml_context = {key: json.dumps(value) for key, value in context.items()}
+        upload_yaml(env, {**yaml_context, field: yaml_value})
+        stored = env.ws.config["tuning"]["re_tune"]
+        if isinstance(expected, float) and math.isnan(expected):
+            assert math.isnan(stored[field])
+        else:
+            assert stored[field] == expected
+        before = env.store.list()
+        response = env.post(f"{URL}/tune")
+        assert_refused(env, response, before, [(field, message)])
+        assert_parse_error(stored, field, message)
+        if TOO_LARGE in message:
+            actual = response.json()["validation_errors"][0]["message"]
+            assert TOO_LARGE in actual
+            assert re.search(r"\d{50}", actual) is None
 
 
 @pytest.mark.parametrize(
@@ -241,6 +244,52 @@ def test_reports_errors_in_order(env: Env, trials: str, trials_message: str) -> 
         ("n_trials", trials_message),
         (THRESHOLD, ZERO_THRESHOLD),
     ]
+    assert_refused(env, env.post(f"{URL}/tune"), before, errors)
+    assert_parse_error(env.ws.config["tuning"]["re_tune"], *errors[0])
+
+
+@pytest.mark.parametrize(
+    ("entries", "errors"),
+    [
+        (
+            {"n_rounds": "0", "n_trials": "0"},
+            [("n_rounds", "must be >= 1, got 0"), ("n_trials", "must be >= 1, got 0")],
+        ),
+        (
+            {"n_rounds": "0", "n_trials": HUGE_HEX},
+            [
+                ("n_rounds", "must be >= 1, got 0"),
+                ("n_trials", "must be <= 10000, got a value too large to show"),
+            ],
+        ),
+        (
+            {"n_rounds": "0", "n_trials": f"[{HUGE_HEX}]"},
+            [
+                ("n_rounds", "must be >= 1, got 0"),
+                ("n_trials", "must be an integer, got a value too large to show"),
+            ],
+        ),
+        (
+            {"n_rounds": "0", THRESHOLD: "0"},
+            [
+                ("n_rounds", "must be >= 1, got 0"),
+                ("boundary_threshold", "must be in (0.0, 0.5), got 0.0"),
+            ],
+        ),
+        (
+            {"n_trials": "0", THRESHOLD: "0"},
+            [
+                ("n_trials", "must be >= 1, got 0"),
+                ("boundary_threshold", "must be in (0.0, 0.5), got 0.0"),
+            ],
+        ),
+    ],
+)
+def test_reports_exactly_two_errors(
+    env: Env, entries: dict[str, str], errors: list[tuple[str, str]]
+) -> None:
+    upload_yaml(env, entries)
+    before = env.store.list()
     assert_refused(env, env.post(f"{URL}/tune"), before, errors)
     assert_parse_error(env.ws.config["tuning"]["re_tune"], *errors[0])
 

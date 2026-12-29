@@ -274,8 +274,14 @@ describe("stored Re-tune settings", () => {
   });
 
   it("starts with defaults when enabled from zero rounds", () => {
-    const onChange = vi.fn();
-    renderWithAccordion({ tuning: { re_tune: { n_rounds: 0 } } }, onChange);
+    const onChange = vi.fn<(config: Record<string, unknown>) => void>();
+    const config = { tuning: { re_tune: { n_rounds: 0 } } };
+    const section = (config: Record<string, unknown>) => (
+      <Accordion type="multiple" defaultValue={["retune"]}>
+        <RetuneSettingsSection config={config} onChange={onChange} />
+      </Accordion>
+    );
+    const { rerender } = render(section(config));
     expect(screen.getByText(storedMessage(0))).toBeVisible();
 
     fireEvent.click(toggle());
@@ -290,6 +296,10 @@ describe("stored Re-tune settings", () => {
         },
       },
     });
+
+    rerender(section(onChange.mock.calls[0][0]));
+    expect(toggle()).toBeChecked();
+    expect(screen.queryByText(/Stored number of rounds/)).toBeNull();
   });
 
   it("remembers fractional rounds when switched off and on", () => {

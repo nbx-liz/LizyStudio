@@ -14,7 +14,7 @@ import {
   sent,
   settle,
 } from "@/test/replacementPage";
-import { copy, RUNNING, server } from "@/test/workspaceServer";
+import { copy, hold, RUNNING, server } from "@/test/workspaceServer";
 
 vi.mock("sonner", async () =>
   (await import("@/test/replacementMocks")).toastMock(),
@@ -238,6 +238,46 @@ it("drops the refusal when another tab repairs the config", async () => {
   expect(sent("tune")[0].body).toMatchObject({ tuning: BAD.tuning });
   expect(server.config.tuning).toEqual(GOOD.tuning);
   expect(banner()).not.toBeInTheDocument();
+});
+
+it("stays cleared when a repair is undone during the unlock", async () => {
+  await openTune();
+  await refuseTune();
+  expect(banner()).toBeInTheDocument();
+  openRetune();
+  const bad = copy(server.config);
+
+  server.active = RUNNING;
+  await act(async () => (page.results.onJobDone as () => void)());
+  await waitFor(() => expect(page.locked).toBe(true));
+
+  server.config = { ...bad, tuning: GOOD.tuning };
+  server.active = null;
+  const first = hold("GET /config");
+  const reads = server.configReads;
+  await act(async () => (page.results.onJobDone as () => void)());
+  await waitFor(() => expect(server.configReads).toBe(reads + 1));
+
+  const second = hold("GET /config");
+  first();
+  await waitFor(() => {
+    expect(server.configReads).toBe(reads + 2);
+    expect(threshold()).toHaveValue(0.05);
+  });
+  expect(page.locked).toBe(true);
+
+  server.config = bad;
+  second();
+  await waitFor(() => expect(page.locked).toBe(false));
+  await settle();
+  expect(threshold()).toHaveValue(0);
+  expect(
+    screen.queryByTestId("tune-refusal-banner") === null,
+    "P-0140: a dropped refusal stays dropped",
+  ).toBe(true);
+
+  await refuseTune();
+  expect(banner()).toBeInTheDocument();
 });
 
 it.each([
