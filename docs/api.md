@@ -326,4 +326,4 @@ Never hand-write API types — always regenerate from the backend.
 
 ---
 
-_Last reconciled: 2026-12-26 for 0.13.0 (#629). `tests/contract/test_api_reference_routes.py` fails when a route is missing from the endpoint tables above, or when a row names a route that does not exist._
+_Last reconciled: 2026-12-30 for 0.14.0. `tests/contract/test_api_reference_routes.py` fails when a route is missing from the endpoint tables above, or when a row names a route that does not exist._
