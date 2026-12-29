@@ -3,8 +3,8 @@
 Extracted from ``JobStore``. Two related concerns for Re-tune / Resume
 child jobs (H-0062):
 
-- **Lineage queries** — ``get_child_job_ids`` / ``get_lineage_tree`` /
-  ``has_active_children`` walk the on-disk ``meta.json`` files (via the
+- **Lineage queries** — ``get_child_job_ids`` / ``get_lineage_tree``
+  walk the on-disk ``meta.json`` files (via the
   injected :class:`~lizystudio.services._job_metadata.JobMetadataStore`)
   to reconstruct the parent → child graph. The graph itself is not
   stored; it is derived from each job's ``parent_job_id`` field.
@@ -115,21 +115,6 @@ class JobLineage:
             return node
 
         return _build(root, 0)
-
-    def has_active_children(self, parent_job_id: str) -> bool:
-        """Return True when any direct child is pending, running, or
-        paused (H-0062, P-0099 v3-20c).
-
-        HTTP deletion admission examines the entire descendant graph and
-        recorded writer ancestry in one lifecycle lock section (P-0137).
-        """
-        for cid in self.get_child_job_ids(parent_job_id):
-            child = self._metadata.get(cid)
-            if child is None:
-                continue
-            if child.status in ("pending", "running", "paused"):
-                return True
-        return False
 
     # --- H-0062 per-parent exclusive retune / resume lock ---
 
