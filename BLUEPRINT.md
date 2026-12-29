@@ -194,10 +194,11 @@ class BackendCore(Protocol):
     ) -> TuningConfig: ...
         # (task, overrides) → effective TuningConfig の純関数 merge。GET /workspace/config 応答組み立てと
         # POST /workspace/tune 起動時の effective snapshot 凍結 (INV-T6) で呼ばれる。
+        # direction は本メソッドが SSOT (INV-T3) — services 層に hardcoded maximize-metric set を置かない
         # {"type": "fixed"} の行は space から外し、user_set_paths には残す (P-0123)。
     def searched_space(self, config: dict[str, Any]) -> dict[str, Any]: ...          # P-0123
         # config の Tune が実際に探索する行。空なら POST /workspace/tune が 422 で断る。
-        # direction は本メソッドが SSOT (INV-T3) — services 層に hardcoded maximize-metric set を置かない
+        # ただし config に行も fixed の印も無いとき (catalog の無い backend など) は断らない。
     def get_default_config(self, task: str, target: str) -> dict[str, Any]: ...  # H-0025
     def load_config_from_file(self, content: bytes, filename: str) -> dict[str, Any]: ...
 

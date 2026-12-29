@@ -91,7 +91,8 @@ settings or the data changed after they were validated, on `POST /fit` the `422`
 training memory budget (P-0118), and on `POST /tune` the `422`
 of the materialized Tune config and of the search-space run gate (an
 inverted Range, a log Range with `low <= 0`, or no row left to search,
-P-0123). The search-space gate runs only at Tune time, so the same config is saved without complaint by
+P-0123; a config without any row or Fixed mark, as with a backend that has no
+catalog, is not refused). The search-space gate runs only at Tune time, so the same config is saved without complaint by
 `PUT /config`.
 
 **Training memory budget on `POST /fit` (P-0118).** A Fit whose estimated
@@ -192,7 +193,7 @@ still answers `422` with the legacy envelope below, on every path.
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086). `422` when its estimated memory is over the budget, or cannot be estimated (P-0118) |
-| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search (P-0123) |
+| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search; a config without any row or Fixed mark, as with a backend that has no catalog, still starts (P-0123) |
 
 ### Jobs
 
