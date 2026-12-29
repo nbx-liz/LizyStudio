@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Search-space rows saved by an older version stay as they are (P-0123).** One edit used to store the whole table, so a config or a preset from before can hold rows that you never touched. They keep their values and the `Modified` badge, and do not follow later defaults.
 - **A config or a preset with a Fixed row of this kind does not run in v0.13.0 or older (P-0123).** Those versions save it but refuse the Tune with `422`; remove the rows with `type: fixed` from the file first.
 
+- **A regression or multiclass Tune without a chosen metric now optimizes the metric that the Tune tab shows (P-0141, #896).** That is `rmse` for regression and `auc` for multiclass. Before, the job took the first metric of the Fit, so after a change of the Fit metrics the best trial can now be another one. To keep the old target, choose the metric on the Tune tab.
+- **Such a Tune fails when a stored `direction` disagrees with that metric (P-0141).** This concerns `maximize` for regression and `minimize` for multiclass, which only the API or an imported file can set. Remove `tuning.optuna.params.direction`, or choose a Tune metric with that direction.
+- **For multiclass without a Tune metric, a saved config now drops `direction: maximize` and keeps `minimize` (P-0141).** A direction equal to the default is not stored, and the default is now `maximize`. This also holds for an empty metric list, which still makes the Tune use the Fit metrics: with `minimize` and a first Fit metric such as `accuracy`, the Tune now fails.
+
 ### Security
 
 - A web page that you open can no longer drive the local server (P-0138, #620). One check at the entry refuses a request whose `Host` is not a known name, which stops DNS rebinding, and a write or a WebSocket connection whose `Origin` is another site. Before, such a page could load and read local files, and could reset the workspace.
@@ -31,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The metric that the Tune tab shows and the one that the job optimizes are the same when none was chosen (P-0141, #896). `GET /api/workspace/config/tuning-snapshot` now reports these defaults for regression and multiclass, where it had an empty list and no direction.
 - A search-space row that is searched by default can be set to Fixed (P-0123, #788). Before, it came back as a range and the Tune searched it. It is stored as `{"type": "fixed"}`, which also works through the API and in a config file.
 - Editing one search-space row stores that row only (P-0123). The other rows keep following the defaults and get no `Modified` badge, which now appears right after the edit. Leaving a number field without a change stores nothing.
 - Exporting a config writes the Tune settings, and importing it applies them (P-0139, #799). Before, the file lacked the number of trials, the timeout, the metrics and the search space that you had set, and imported values were shown but not used by the Tune. The file keeps the order of the settings, because the first metric decides the direction of the Tune.

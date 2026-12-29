@@ -1041,7 +1041,7 @@ Fit タブと Tune タブは**同一の Config オブジェクト**の異なる�
 
 SegmentedControl: プリセット値をボタン群で表示し、「カスタム」を選ぶと NumberInput が出現する。
 
-> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric の選択に応じて `ui_schema.metric_direction[task][metric]` から自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存のときに残ったもの（既定の向きと同じものは残らない）は job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。
 
 **Re-tune Settings セクション（config.tuning.re_tune, H-0061 Phase A）:**
 
@@ -1185,6 +1185,16 @@ Tune 時の評価メトリクスを Fit の `evaluation.metrics` とは独立し
 |------|-------------|------------|------|
 | Optimization Metric | Segment buttons（single select） | `tuning.evaluation.metrics[0]` | Optuna の objective として使用されるメトリクス。`ui_schema.option_sets.eval_metric[task]` から選択肢生成。`direction` は `metric_direction[task][metric]` から自動判定 |
 | Additional Metrics | Chip buttons（multi-select） | `tuning.evaluation.metrics[1..]` | Optuna が全メトリクスを計算するが objective は metrics[0] のみ。Optimization Metric は候補から除外 |
+
+metrics を保存していないとき、画面、`tuning-snapshot`、job は、同じ Task ごとの既定を使う（P-0141）。
+
+| Task | 既定の metrics（先頭が objective） | 向き |
+|---|---|---|
+| regression | `rmse` | minimize |
+| binary | `auc`, `auc_pr`, `brier`, `logloss` | maximize |
+| multiclass | `auc` | maximize |
+
+API か取り込みで `metrics: []` を保存したときだけは、job は Fit の `evaluation.metrics` を使い（P-0139 INV-TS2 の例外）、画面は上の既定を示す。
 
 config に metrics がなく、その Task の既定の metrics もまだ手元にない間は、読み込みが終わるか失敗するまで、どちらの欄も無効（P-0131）。編集は一覧全体を保存するので、その前の編集は既定の metrics を落とす。
 
@@ -1467,7 +1477,7 @@ Model Panel 全体のコンポーネントスタイルを定義する。shadcn/u
 └──────────────────────────────────────┘
 ```
 
-> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。
+> 注: `direction` は廃止。Optimization Metric 選択時に `metric_direction` マップから自動判定する（H-0031）。画面が示す向きは指標から決まる。API か取り込みで明示した向きのうち、保存のときに残ったもの（既定の向きと同じものは残らない）は job に渡り、指標と合わなければ job が失敗する（P-0116 D5、P-0141）。
 
 | 要素 | コンポーネント | Tailwind | 備考 |
 |------|-------------|----------|------|
