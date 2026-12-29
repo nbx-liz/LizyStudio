@@ -6,7 +6,7 @@
 - このファイルは **横串インデックス** であり、詳細はリンク先で確認すること。
 - 着手する際は HISTORY に Proposal を起票（変更ゲート対象の場合）→ PLAN にフェーズ追加 → 実装、の順で進める。
 
-最終更新: 2026-12-26（**v0.13.0 の release 準備**: P-0135（#878、Issue #876）・P-0136（#881、Issue #733）・P-0137（#883、Issue #626。test は #887〔#886〕と #889〔#862〕）と、#870（#874）・#862 の P-0130 の test（#890）・#854（#888）を 0.13.0 で出す。次の計画は §5。過去の release の内容は `CHANGELOG.md`、決定の経緯は `HISTORY.md` にある）
+最終更新: 2026-12-30（**v0.14.0 の release 準備**: P-0138（#897、Issue #620）・P-0139（#898、Issue #799）・P-0123（#912、Issue #788）・P-0141（#914、Issue #896）・P-0140（#915、Issue #804）を 0.14.0 で出す。CI と test だけの変更は #893・#894・#895・#908。次の計画は §5。過去の release の内容は `CHANGELOG.md`、決定の経緯は `HISTORY.md` にある）
 
 ---
 
@@ -163,7 +163,7 @@
 
 ## 3. アクティブ：仕様変更を伴う Proposal
 
-> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は 0.12.0 で release した（PLAN v3-33〜v3-40）。P-0135〜P-0137 は merge 済みで、0.13.0 で release する（PLAN v3-41〜v3-43）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。
+> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は 0.12.0 で release した（PLAN v3-33〜v3-40）。P-0135〜P-0137 は 0.13.0 で release した（PLAN v3-41〜v3-43）。P-0138・P-0139・P-0123・P-0141・P-0140 は merge 済みで、0.14.0 で release する（PLAN v3-44〜v3-48）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。
 
 ### 3.-1 v0.5 R-1 / R-2 / R-4 Proposal 群（P-0099, P-0102, P-0103 — すべて着地済）
 
@@ -187,11 +187,11 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
-- **P-0140** (🚧 review 中, Issue #804, PLAN v3-48): 使えない `tuning.re_tune` を持つ Tune を、job を作る前に 422 で断り、理由を Tune の tab に残す（Change Gate: API の拒否、Protocol）。
-- **P-0141** (✅ merged to develop 2026-12-29、PR #914 `f8db0a3`、未 release, Issue #896 closed, PLAN v3-47): Tune の指標を選んでいないとき、job は画面に出ている指標を最適化する。回帰は `rmse`、多クラスは `auc` を server の既定にする（Change Gate: 既定の値）。
-- **P-0123** (✅ merged to develop 2026-12-29、PR #912 `f9673b2`、未 release, Issue #788 closed, PLAN v3-46): 探索範囲は、利用者が触った行だけを保存する。既定で探索する行を Fixed にでき、探索する行が残らない Tune は始める前に断る（Change Gate: 共有状態の不変条件）。
-- **P-0139** (✅ merged to develop 2026-12-28、PR #898 `2d41b23`、未 release, Issue #799 closed, PLAN v3-45): Tune の設定の置き場所を 1 つにする。import と `PATCH /config` で入れた Tune の設定が効き、書き出しに入る。使えない項目は警告で示す（Change Gate: 共有状態の不変条件、API）。
-- **P-0138** (✅ merged to develop 2026-12-27、PR #897 `793150e`、未 release, Issue #620 closed, PLAN v3-44): 開いた Web ページから、手元の server を操作させない。`Host` と `Origin` を入り口で確かめ、利用者が指定した path では隠しファイルと隠し folder を使えなくする（Change Gate: API、初期設定）。
+- **P-0140** (✅ merged to develop 2026-12-29、PR #915 `d2f2545`、0.14.0 で release, Issue #804 closed, PLAN v3-48): 使えない `tuning.re_tune` を持つ Tune を、job を作る前に 422 で断り、理由を Tune の tab に残す（Change Gate: API の拒否、Protocol）。
+- **P-0141** (✅ merged to develop 2026-12-29、PR #914 `f8db0a3`、0.14.0 で release, Issue #896 closed, PLAN v3-47): Tune の指標を選んでいないとき、job は画面に出ている指標を最適化する。回帰は `rmse`、多クラスは `auc` を server の既定にする（Change Gate: 既定の値）。
+- **P-0123** (✅ merged to develop 2026-12-29、PR #912 `f9673b2`、0.14.0 で release, Issue #788 closed, PLAN v3-46): 探索範囲は、利用者が触った行だけを保存する。既定で探索する行を Fixed にでき、探索する行が残らない Tune は始める前に断る（Change Gate: 共有状態の不変条件）。
+- **P-0139** (✅ merged to develop 2026-12-28、PR #898 `2d41b23`、0.14.0 で release, Issue #799 closed, PLAN v3-45): Tune の設定の置き場所を 1 つにする。import と `PATCH /config` で入れた Tune の設定が効き、書き出しに入る。使えない項目は警告で示す（Change Gate: 共有状態の不変条件、API）。
+- **P-0138** (✅ merged to develop 2026-12-27、PR #897 `793150e`、0.14.0 で release, Issue #620 closed, PLAN v3-44): 開いた Web ページから、手元の server を操作させない。`Host` と `Origin` を入り口で確かめ、利用者が指定した path では隠しファイルと隠し folder を使えなくする（Change Gate: API、初期設定）。
 - **P-0137** (✅ merged to develop 2026-12-26、PR #883 `7aa5eeb`、0.13.0 で release, Issue #626 closed, PLAN v3-43): 削除は、対象の job に書く worker と要求が終わるのを待ってから directory を消す。12 秒で終わらなければ何も消さずに断る（Change Gate: 状態遷移、所有権、共有状態の不変条件、API）。
 - **P-0136** (✅ merged to develop 2026-12-26、PR #881 `b8b66d3`、0.13.0 で release, Issue #733 closed, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
 - **P-0135** (✅ merged to develop 2026-12-25、PR #878 `5e396c0`、0.13.0 で release, Issue #876 closed, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。
@@ -315,9 +315,8 @@ open の Issue は [GitHub](https://github.com/nbx-liz/LizyStudio/issues) が正
 
 | release | Issue（着手順） |
 |---|---|
-| v0.14.0 | #620 → #799 → #788 → #896 → #804 |
 | v0.15.0 | #628 → #732・#871・#868・#861 → #827 → #875 |
-| 並行 | #618・#619・#717、Dependabot の更新 |
+| 並行 | Dependabot の更新 |
 | 記録を待つ | #617（Nightly で 10 回続けて 1 度目で通る）、#729（W の記録） |
 | いまは着手しない | #623・#624・#762・#488・#579・#848 |
 

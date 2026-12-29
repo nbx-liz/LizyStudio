@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
+A release about the Tune settings and the local server: a config file carries the Tune settings (P-0139), a search-space row that you did not touch follows the defaults (P-0123), the Tune optimizes the metric that its tab shows (P-0141), a Tune that cannot run as set is refused before it starts (P-0123, P-0140), and other web pages can no longer drive the server (P-0138). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.
+
 ### Upgrade notes
 
 - **Opening LizyStudio under a name of your own needs a setting (P-0138, #620).** `localhost` and IP addresses work as before, on any port. For another name, such as `http://mybox:8501`, or a service name that a proxy or a monitoring tool uses, set `LIZYSTUDIO_ALLOWED_HOSTS=mybox`; without it every request answers `403 HOST_NOT_ALLOWED`. The hosts in `LIZYSTUDIO_CORS_ALLOWED_ORIGINS` and `LIZYSTUDIO_WS_ALLOWED_ORIGINS` are allowed already.

@@ -7669,6 +7669,7 @@ API の型は変わらない（error code が 2 つ増える）。保存の形�
 
 - Codex critique: 5 round、最後は APPROVE。そのあとに直したのは、軽微な 1 点（「覆えない範囲」に port を書いた）だけ。
 - 2026-12-27 **Accepted**（owner、[#620 comment 8113813804](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8113813804)）。方針は [comment 8112664069](https://github.com/nbx-liz/LizyStudio/issues/620#issuecomment-8112664069)。
+- **Implementation（2026-12-27）:** PR #897（`793150e`、2026-12-27 merge、0.14.0 で release）で実装した。
 
 ### P-0139: Tune の設定の置き場所を 1 つにする（Change Gate: 共有状態の不変条件・API、Issue #799 root 2）
 
@@ -7804,6 +7805,7 @@ Firing rate の行は置かない。仕事を省く、選ぶ、通す条件を�
 
 - Codex critique: 5 round。最後の round の重大 2 件と軽微 1 件は、直してから承認を受けた。そのあと、owner の依頼で Codex が全部の指摘の重さと確認の状況を分析し、承認の前に直すべき点はないとした（APPROVE）。
 - 2026-12-28 **Accepted**（owner、[#799 comment 8126668213](https://github.com/nbx-liz/LizyStudio/issues/799#issuecomment-8126668213)）。
+- **Implementation（2026-12-28）:** PR #898（`2d41b23`、2026-12-28 merge、0.14.0 で release）で実装した。
 
 ### P-0123: 探索範囲は、利用者が触った行だけを保存する（Change Gate: 保存の形・共有状態の不変条件・API、Issue #788）
 
@@ -7957,6 +7959,7 @@ Firing rate: unmeasurable before implementation (the share of evaluations of thi
 
 - Codex critique: 9 round。最後の round で APPROVE（軽微 2 件は、言葉だけを直した）。
 - 2026-12-28 **Accepted**（owner、[#788 comment 8154030247](https://github.com/nbx-liz/LizyStudio/issues/788#issuecomment-8154030247)）。
+- **Implementation（2026-12-29）:** PR #912（`f9673b2`、2026-12-29 merge、0.14.0 で release）で実装した。test の不足 3 件は #913。
 
 ### P-0140: 使えない Re-tune の設定を、Tune を始める前に断る（Change Gate: API の拒否・Protocol、Issue #804）
 
@@ -8091,6 +8094,7 @@ Firing rate: unmeasurable before implementation (the share of the lizyml checks 
 
 - Codex critique: 4 round。最後の round は CHANGES_REQUESTED で、狭い指摘 5 件を直した。
 - 2026-12-29 **Accepted**（owner）。承認のあと、画面の動きについての誤った記述（1 度 1 round にすると ON に戻せない）が見つかり、その修正案を外した訂正版を owner が改めて承認した（[#804 comment 8180226417](https://github.com/nbx-liz/LizyStudio/issues/804#issuecomment-8180226417)）。
+- **Implementation（2026-12-29）:** PR #915（`d2f2545`、2026-12-29 merge、0.14.0 で release）で実装した。
 
 ### P-0141: Tune は、画面に出ている指標を最適化する（Change Gate: 既定の値、Issue #896）
 
@@ -8179,3 +8183,4 @@ P-0139 の INV-TS3 の例（回帰の `r2` に明示の `minimize` は、書き�
 
 - Codex critique: 4 round。最後の round で APPROVE（軽微 1 件は、言葉だけを直した）。
 - 2026-12-29 **Accepted**（owner、[#896 comment 8178095168](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8178095168)）。
+- **Implementation（2026-12-29）:** PR #914（`f8db0a3`、2026-12-29 merge、0.14.0 で release）で実装した。
