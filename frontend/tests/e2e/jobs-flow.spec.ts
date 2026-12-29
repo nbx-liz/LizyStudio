@@ -214,8 +214,21 @@ test.describe("Jobs page flow", () => {
     const defaultsRes = await request.get(
       `${API}/workspace/config/defaults?task=binary&target=target`,
     );
-    const config = await defaultsRes.json();
-    await request.put(`${API}/workspace/config`, { data: config });
+    const config = {
+      ...(await defaultsRes.json()),
+      tuning: {
+        optuna: {
+          params: { n_trials: 2, direction: "maximize", timeout: null },
+          space: {
+            learning_rate: { type: "float", low: 0.01, high: 0.3, log: true },
+          },
+        },
+      },
+    };
+    const putRes = await request.put(`${API}/workspace/config`, {
+      data: config,
+    });
+    expect(putRes.status()).toBe(200);
 
     const tuneRes = await request.post(`${API}/workspace/tune`);
     expect(tuneRes.status()).toBe(200);
@@ -223,7 +236,10 @@ test.describe("Jobs page flow", () => {
     const tuneJobId = tuneBody.job_id as string;
 
     // Wait for tune to complete
-    await waitForJobDone(request, tuneJobId);
+    const tuneDetail = await waitForJobDone(request, tuneJobId);
+    expect(tuneDetail.status).toBe("completed");
+    const tuneResult = tuneDetail.tune_result as { trials: unknown[] };
+    expect(tuneResult.trials).toHaveLength(2);
 
     // GET /jobs → should have at least 2 jobs
     const allRes = await request.get(`${API}/jobs`);

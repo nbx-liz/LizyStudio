@@ -157,3 +157,17 @@ describe("SegmentedControl", () => {
     expect(onChange).toHaveBeenCalledWith(300);
   });
 });
+
+it("does not submit a fractional custom value", () => {
+  const onChange = vi.fn();
+  render(
+    <SegmentedControl
+      presets={PRESETS}
+      value={7}
+      onChange={onChange}
+      allowCustom
+    />,
+  );
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "1.5" } });
+  expect(onChange).not.toHaveBeenCalled();
+});

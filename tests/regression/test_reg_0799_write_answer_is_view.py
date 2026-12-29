@@ -91,8 +91,7 @@ def _patch_after_override(client: TestClient) -> Response:
 
 
 def _upload_after_override(client: TestClient) -> Response:
-    # Upload keeps ``tuning`` in the stored config, while the view takes it
-    # from the (older) overrides.
+    # Upload replaces the older Tune intent.
     first = {"optuna": {"params": {"n_trials": 7}}}
     _put_ok(client, _with_tuning(client, first))
     return _upload(
@@ -116,12 +115,8 @@ def _check_patch(answered: dict[str, Any]) -> None:
 
 
 def _check_upload(answered: dict[str, Any]) -> None:
-    """The answer says 7, not the uploaded 11.
-
-    This exposes #799 root 2 (upload writes the raw ``tuning`` block while
-    the overrides keep 7); it does not fix it.
-    """
-    assert _n_trials(answered) == 7
+    """The answer shows the uploaded Tune intent."""
+    assert _n_trials(answered) == 11
 
 
 _CASES: list[
@@ -284,12 +279,10 @@ def test_upload_answer_is_the_next_get(client: TestClient, state: str) -> None:
     answered = res.json()["config"]
     assert answered == _get(client)
     if state != "overrides_set":
-        # Root 2 left in place (pinned, not fixed): with no overrides the
-        # answer and GET say 11, while the snapshot (and a body-less Tune)
-        # still use the catalog default 50.
+        # The uploaded trials reach both the stored view and snapshot.
         assert _n_trials(answered) == 11
         snapshot = client.get("/api/workspace/config/tuning-snapshot").json()
-        assert snapshot["tuning_effective"]["n_trials"] == 50
+        assert snapshot["tuning_effective"]["n_trials"] == 11
 
 
 # --------------------------------------------------------------------------

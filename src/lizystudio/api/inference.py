@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import lizystudio.security as security
 from lizystudio.api.errors import (
     FileInvalidError,
     InferenceNotFoundError,
@@ -43,7 +42,7 @@ from lizystudio.backends.exceptions import (
 from lizystudio.backends.exceptions import (
     RefitRequiredError as _BackendRefitRequired,
 )
-from lizystudio.security import read_upload_checked, validate_path_within
+from lizystudio.security import read_upload_checked, resolve_user_path
 from lizystudio.services.inference import (
     InferenceStore,
     get_comparison_stats,
@@ -111,23 +110,22 @@ def inference_run(
       forged with ``source_type="upload"`` against an arbitrary system
       file (Issue #374).
     """
+    data_path = body.data.path
     if body.data.source_type == "upload":
         if not ws.is_tracked_temp_file(body.data.path):
             raise PathNotFoundError(
                 f"Upload path is not a server-staged tempfile: {body.data.path}"
             )
     else:
-        try:
-            validate_path_within(Path(body.data.path), security.ALLOWED_FILES_ROOT)
-        except ValueError as exc:
-            raise PathNotFoundError(str(exc)) from exc
+        data_path = str(resolve_user_path(Path(body.data.path)))
     job = _get_job_or_404(body.job_id, job_store)
     try:
         record = run_inference(
             job=job,
             job_store=job_store,
             backend=ws.backend,
-            data_path=body.data.path,
+            data_path=data_path,
+            submitted_path=body.data.path,
             return_shap=body.return_shap,
             evaluate=body.evaluate,
         )

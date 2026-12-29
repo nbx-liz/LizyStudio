@@ -194,7 +194,7 @@ def test_unpause_of_a_tune_tab_job_runs_the_rounds_left(tmp_path: Path) -> None:
         "re_tune": {"n_rounds": 3, "n_trials": 1},
     }
     ws = WorkspaceState(backend=LizyMLAdapter())
-    ws.set_config(absorb_legacy_tuning(ws, body))
+    ws.set_config_and_overrides(*absorb_legacy_tuning(ws, body))
     job_config = materialize_tuning_for_job(ws)
     assert job_config["tuning"]["re_tune"] == {"n_rounds": 3, "n_trials": 1}
 

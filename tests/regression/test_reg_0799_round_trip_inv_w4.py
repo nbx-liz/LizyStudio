@@ -7,10 +7,10 @@ edit outside ``tuning`` and ``task`` (measured with ``training.seed``) PUTs
 that view back. ``GET /config``'s ``tuning``, the snapshot's
 ``tuning_overrides`` and ``user_set_paths`` must not change.
 
-The two states INV-W4 excludes (an explicit ``direction`` that agrees with
-the one derived for the stored task) are listed as strict xfails for
-#799 root 2: one built through ``PUT /config/tuning-overrides`` (probe 2's
-last row), one reached by a task change (probe 3).
+P-0139 extends INV-W4 to an explicit ``direction`` that agrees with
+the one derived for the stored task: one built through
+``PUT /config/tuning-overrides`` (probe 2's last row), one reached by a
+task change (probe 3).
 """
 
 from __future__ import annotations
@@ -127,11 +127,30 @@ def test_view_round_trip_keeps_tune_state(client: TestClient, row: str) -> None:
     assert _get(client)["training"]["seed"] == 5
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#799 root 2: an agreeing direction set through the overrides "
-    "endpoint is dropped by the view's PUT (excluded from INV-W4)",
-)
+@pytest.mark.parametrize("setting", ["timeout", "direction"])
+def test_download_upload_keeps_explicit_null_beside_n_trials(
+    client: TestClient, setting: str
+) -> None:
+    base = _defaults(client)
+    tuning = {"optuna": {"params": {"n_trials": 7, setting: None}}}
+    _put(client, _with_tuning(base, tuning))
+    before = _fingerprint(client)
+    assert before["user_set_paths"] == sorted(["n_trials", setting])
+
+    exported = client.get("/api/workspace/config/download")
+    assert exported.status_code == 200, exported.text
+    # Clear the overrides so only the file can restore the explicit null.
+    _put(client, _with_tuning(base, None))
+    assert _fingerprint(client)["user_set_paths"] == []
+
+    restored = client.post(
+        "/api/workspace/config/upload",
+        files={"file": ("config.yaml", exported.content)},
+    )
+    assert restored.status_code == 200, restored.text
+    assert _fingerprint(client) == before
+
+
 def test_overrides_endpoint_agreeing_direction_survives_round_trip(
     client: TestClient,
 ) -> None:
@@ -146,11 +165,6 @@ def test_overrides_endpoint_agreeing_direction_survives_round_trip(
     assert _fingerprint(client) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#799 root 2: an explicit direction that a task change made agree "
-    "with the derived one is dropped by the view's PUT (excluded from INV-W4)",
-)
 def test_direction_agreeing_after_a_task_change_survives_round_trip(
     client: TestClient,
 ) -> None:

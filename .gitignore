@@ -63,6 +63,7 @@ frontend/test-results/
 frontend/playwright-report/
 frontend/.stryker-tmp/
 frontend/stryker-report.html
+frontend/stryker-report.json
 mutants/
 .mutmut-cache/
 .mutmut-results.txt

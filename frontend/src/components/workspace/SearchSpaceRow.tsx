@@ -21,6 +21,7 @@ import {
   resolveCatalogDefault,
   toSpaceEntry,
 } from "./search-space-utils";
+import { useSendField } from "./useSendField";
 
 export function SearchSpaceRow({
   param,
@@ -46,6 +47,7 @@ export function SearchSpaceRow({
   columns,
   isUserSet = false,
 }: SearchSpaceRowProps) {
+  const sendField = useSendField();
   const entry = toSpaceEntry(space[param.key]);
   const mode: "fixed" | "range" | "choice" = (() => {
     const e = space[param.key] as SpaceEntry | undefined;
@@ -58,6 +60,19 @@ export function SearchSpaceRow({
   const isExpandable = isRange || isChoice;
   const isInteger = param.type === "integer";
   const availableModes = param.modes ?? ["fixed", "range"];
+  const fixedValue =
+    modelParams[param.key] ?? resolveCatalogDefault(param.catalogDefault, task);
+
+  const handleFixedValueChange = (value: unknown) => {
+    if (param.paramType === "number" || param.paramType === "integer") {
+      const numericValue = fixedValue == null ? undefined : Number(fixedValue);
+      const shown = Number.isNaN(numericValue) ? undefined : numericValue;
+      const send = () => onModelParamChange?.(param.key, value);
+      sendField(param.key, value !== shown, send);
+      return;
+    }
+    onModelParamChange?.(param.key, value);
+  };
 
   // P-0116 child 5b: cue under the Fixed-mode inner_valid picker saying
   // whether the split is the user's choice or follows the CV split.
@@ -100,17 +115,14 @@ export function SearchSpaceRow({
             ))}
         </span>
 
-        <span className="flex-1 text-xs font-mono inline-flex items-center gap-1.5">
-          {param.key}
-          {/* P-0109 PR-6c: per-row "Modified" badge derived from
-              ``tuning_effective.user_set_paths``. Only rows the user
-              has explicitly customised render the badge — catalog
-              defaults stay un-badged. Tooltip text via ``title`` so
-              screen readers and hover both surface the rationale. */}
+        <span className="flex-1 text-xs inline-flex items-center gap-1.5">
+          <span className="font-mono">{param.key}</span>
+          {/* The badge follows stored rows, including Fixed marks.
+              The title explains the badge on hover and to screen readers. */}
           {isUserSet ? (
             <Badge
               variant="secondary"
-              className="text-[10px] px-1 py-0 leading-tight"
+              className="text-[10px] px-1 py-0 leading-tight font-mono"
               title="You have customised this parameter — catalog defaults are not in effect for this row."
               data-testid={`search-space-row-modified-${param.key}`}
             >
@@ -247,11 +259,8 @@ export function SearchSpaceRow({
           ) : onModelParamChange ? (
             <FixedValueEditor
               paramType={param.paramType}
-              value={
-                modelParams[param.key] ??
-                resolveCatalogDefault(param.catalogDefault, task)
-              }
-              onChange={(v) => onModelParamChange(param.key, v)}
+              value={fixedValue}
+              onChange={handleFixedValueChange}
               step={stepMap?.[param.key]}
               options={getChoiceOptions(param.key)}
               ariaLabel={param.key}
@@ -366,7 +375,8 @@ export function SearchSpaceRow({
               Array.isArray(choiceMetric) &&
               choiceMetric.includes("precision_at_k"));
           if (!hasPatK) return null;
-          const kVal = (modelParams._precision_at_k_k as number) ?? 10;
+          const kKey = "_precision_at_k_k";
+          const kVal = (modelParams[kKey] as number) ?? 10;
           return (
             <div className="flex items-center gap-2 px-6 py-1.5 border-t bg-muted/10">
               <span className="text-xs font-mono text-muted-foreground">
@@ -374,9 +384,11 @@ export function SearchSpaceRow({
               </span>
               <NumberInput
                 value={kVal}
-                onChange={(v) =>
-                  onModelParamChange("_precision_at_k_k", v ?? 10)
-                }
+                onChange={(v) => {
+                  const next = v ?? 10;
+                  const send = () => onModelParamChange(kKey, next);
+                  sendField(kKey, next !== Number(kVal), send);
+                }}
                 min={1}
                 max={100}
                 step={1}

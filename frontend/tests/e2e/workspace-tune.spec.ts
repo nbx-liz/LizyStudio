@@ -5,6 +5,7 @@ import { e2eTmpPath } from "./helpers/temp-root";
 import {
   pollJobUntilTerminal,
   seedUiWorkspace,
+  selectTuneTrialPreset,
 } from "./helpers/workspace-ui";
 
 const API = "http://localhost:8501/api";
@@ -277,10 +278,10 @@ test.describe("Workspace tune flow", () => {
     page,
     request,
   }, testInfo) => {
-    // Same budget as the UI-Fit scenarios (15s schema load + 15s combo
-    // enable + 30s tune accept + 90s poll), plus a margin for Optuna
+    // Keep the default 50-trial Tune: 15s schema load + 15s combo
+    // enable + 30s tune accept + 180s poll, plus a margin for Optuna
     // overhead on the first trial.
-    test.setTimeout(180_000);
+    test.setTimeout(270_000);
     if (isMobileProject(testInfo)) {
       // Mobile layout collapses the Tune tab behind the tab nav;
       // covered separately by ui-improvements specs.
@@ -320,12 +321,13 @@ test.describe("Workspace tune flow", () => {
 
     // Poll until the job completes. Tune walltime is dominated by the
     // number of trials; TuneTab's default n_trials comes from the
-    // backend ui_schema. The shared helper caps at 90s and breaks on
+    // backend ui_schema. Allow 180s for this default run and break on
     // any terminal status (``cancelled`` included) so a cancel in-flight
     // surfaces with a clear status rather than timing out.
     const terminalBody = await pollJobUntilTerminal(
       request,
       tuneBody.job_id as string,
+      { timeoutMs: 180_000 },
     );
     expect(terminalBody.status).toBe("completed");
 
@@ -359,10 +361,9 @@ test.describe("Workspace tune flow", () => {
     page,
     request,
   }, testInfo) => {
-    // Tune + Retune walltime stacks: seed (~30s) + parent poll (90s
-    // default) + child poll (capped to 60s below since a continued
-    // Optuna study is faster than a fresh one) = ~180s in the worst
-    // case. 300s leaves ~2× headroom for CI IO jitter.
+    // Allow 300s for seeding, saving the 10-trial parent preset, the
+    // parent and child polls (90s each by default), with headroom
+    // for CI IO jitter.
     test.setTimeout(300_000);
     if (isMobileProject(testInfo)) {
       test.skip(
@@ -378,6 +379,7 @@ test.describe("Workspace tune flow", () => {
     await page.getByRole("tab", { name: "Tune" }).click();
     const tuneButton = page.getByRole("button", { name: "Tune", exact: true });
     await expect(tuneButton).toBeEnabled({ timeout: 15_000 });
+    await selectTuneTrialPreset(page, 10);
     const tuneResponsePromise = page.waitForResponse(
       (res) =>
         res.url().endsWith("/api/workspace/tune") &&
@@ -391,6 +393,8 @@ test.describe("Workspace tune flow", () => {
 
     const parentBody = await pollJobUntilTerminal(request, parentJobId);
     expect(parentBody.status).toBe("completed");
+    const parentTuneResult = parentBody.tune_result as { trials: unknown[] };
+    expect(parentTuneResult.trials).toHaveLength(10);
 
     // Once parent is completed the workspace ResultsCompletedView
     // renders the Re-tune button. ``aria-label="Re-tune with additional
@@ -426,14 +430,11 @@ test.describe("Workspace tune flow", () => {
     expect(retuneBody.parent_job_id).toBe(parentJobId);
     expect(retuneBody.job_id).toBeTruthy();
 
-    // Poll the child to terminal. Re-tune continues the existing study
-    // so it is typically faster than the parent — cap at 60s so a
-    // child stuck in ``running`` surfaces as a clear timeout rather
-    // than burning the test-level 300s budget.
+    // Poll the child to terminal with the same 90s default budget
+    // as the parent to account for CI IO jitter during Re-tune.
     const childBody = await pollJobUntilTerminal(
       request,
       retuneBody.job_id as string,
-      { timeoutMs: 60_000 },
     );
     expect(childBody.status).toBe("completed");
     const childTuneResult = childBody.tune_result as

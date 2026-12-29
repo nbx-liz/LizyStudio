@@ -44,6 +44,25 @@ class StudioError(Exception):
 # --- Concrete errors ---
 
 
+class HostNotAllowedError(StudioError):
+    def __init__(self) -> None:
+        super().__init__(
+            "HOST_NOT_ALLOWED",
+            "Host not allowed. Configure LIZYSTUDIO_ALLOWED_HOSTS.",
+            403,
+        )
+
+
+class OriginNotAllowedError(StudioError):
+    def __init__(self) -> None:
+        super().__init__(
+            "ORIGIN_NOT_ALLOWED",
+            "Origin not allowed. Configure LIZYSTUDIO_CORS_ALLOWED_ORIGINS "
+            "or LIZYSTUDIO_WS_ALLOWED_ORIGINS.",
+            403,
+        )
+
+
 class WorkspaceNoConfigError(StudioError):
     def __init__(self) -> None:
         super().__init__("WORKSPACE_NO_CONFIG", "No config set in workspace", 400)
@@ -529,7 +548,12 @@ async def studio_error_handler(request: Request, exc: StudioError) -> JSONRespon
         request.method,
         request.url.path,
     )
-    if wants_problem_details(request.url.path):
+    return studio_error_response(request.url.path, exc)
+
+
+def studio_error_response(path: str, exc: StudioError) -> JSONResponse:
+    """Serialize a domain error at the route or request boundary."""
+    if wants_problem_details(path):
         return JSONResponse(
             status_code=exc.status_code,
             content=problem_details_body(exc),

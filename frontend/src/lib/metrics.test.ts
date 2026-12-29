@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import binaryIsotonicFit from "../__fixtures__/lizyml/fit_result_binary_isotonic.json";
 import binaryNoCalFit from "../__fixtures__/lizyml/fit_result_binary_no_cal.json";
+import binaryWideFit from "../__fixtures__/lizyml/fit_result_binary_wide.json";
+import multiclassFit from "../__fixtures__/lizyml/fit_result_multiclass.json";
 import regressionFit from "../__fixtures__/lizyml/fit_result_regression.json";
 import tuneFit from "../__fixtures__/lizyml/fit_result_tune.json";
 import { pivotMetrics } from "./metrics";
@@ -172,22 +174,44 @@ describe("pivotMetrics", () => {
 // drift in lizyml or LizyStudio's API/Service layer trips the assertion
 // before reaching users.
 describe("pivotMetrics with real fit_result fixtures", () => {
-  it("pivots a real binary fit (no calibration) — 8 metrics, finite values", () => {
-    const result = pivotMetrics(binaryNoCalFit.metrics);
-    for (const name of BINARY_METRIC_NAMES) {
-      expect(result[name], `metric ${name} missing`).toBeDefined();
+  it.each([
+    ["no calibration", binaryNoCalFit],
+    ["wide", binaryWideFit],
+  ])(
+    "pivots a real binary fit (%s) — 8 metrics, finite values",
+    (_, fixture) => {
+      const result = pivotMetrics(fixture.metrics);
+      expect(Object.keys(result).sort()).toEqual(
+        [...BINARY_METRIC_NAMES].sort(),
+      );
+      for (const name of BINARY_METRIC_NAMES) {
+        expect(result[name], `metric ${name} missing`).toBeDefined();
+        expect(Number.isFinite(result[name].is)).toBe(true);
+        expect(Number.isFinite(result[name].oos)).toBe(true);
+        // Issue #364: per-fold std must be derived from oof_per_fold even
+        // though the production shape no longer ships an explicit oof_std.
+        expect(
+          Number.isFinite(result[name].oos_std),
+          `metric ${name} oos_std should be finite (Issue #364)`,
+        ).toBe(true);
+      }
+      // is/oos values must come from the only top-level "raw" subtree.
+      expect(result.auc.is).toBe(fixture.metrics.raw.if_mean.auc);
+      expect(result.auc.oos).toBe(fixture.metrics.raw.oof.auc);
+    },
+  );
+
+  it("pivots a real multiclass fit — 6 metrics, finite values", () => {
+    const result = pivotMetrics(multiclassFit.metrics);
+    const names = ["auc", "accuracy", "auc_pr", "brier", "f1", "logloss"];
+    expect(Object.keys(result).sort()).toEqual([...names].sort());
+    for (const name of names) {
       expect(Number.isFinite(result[name].is)).toBe(true);
       expect(Number.isFinite(result[name].oos)).toBe(true);
-      // Issue #364: per-fold std must be derived from oof_per_fold even
-      // though the production shape no longer ships an explicit oof_std.
-      expect(
-        Number.isFinite(result[name].oos_std),
-        `metric ${name} oos_std should be finite (Issue #364)`,
-      ).toBe(true);
+      expect(Number.isFinite(result[name].oos_std)).toBe(true);
     }
-    // is/oos values must come from the only top-level "raw" subtree.
-    expect(result.auc.is).toBe(binaryNoCalFit.metrics.raw.if_mean.auc);
-    expect(result.auc.oos).toBe(binaryNoCalFit.metrics.raw.oof.auc);
+    expect(result.auc.is).toBe(multiclassFit.metrics.raw.if_mean.auc);
+    expect(result.auc.oos).toBe(multiclassFit.metrics.raw.oof.auc);
   });
 
   // Locks PR #344 regression: when calibration is enabled the backend

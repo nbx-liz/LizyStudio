@@ -9,8 +9,10 @@ from typing import Any, Literal
 import pandas as pd
 import yaml
 
+from lizystudio.backends.base import config_search_space
 from lizystudio.backends.lizyml_metrics import get_metric_directions
 from lizystudio.backends.lizyml_ui_schema import _SEARCH_SPACE_CATALOG
+from lizystudio.backends.search_space import is_fixed_row, merge_space
 from lizystudio.backends.types import (
     BackendInfo,
     ConfigSchema,
@@ -21,11 +23,12 @@ from lizystudio.backends.types import (
 )
 
 from .config_compat import (
+    re_tune_errors,
     regression_stratify_errors,
     strip_internal_keys,
     task_params_compat_errors,
 )
-from .space_wire import find_wire_name_collisions, to_wire_entry
+from .space_wire import find_wire_name_collisions, to_wire_config, to_wire_entry
 
 # Regression metrics whose value is undefined / degenerate for certain target
 # distributions. The Service layer used to hardcode this watchlist (Issue #394);
@@ -38,10 +41,13 @@ _REGRESSION_METRIC_WATCHLIST = frozenset({"mape", "rmsle", "r2"})
 # metric list. Was previously a frontend-only constant
 # (``TASK_DEFAULT_METRICS`` in ``TuneEvaluationSection.tsx``); moved here so
 # the backend owns the SSOT and the frontend no longer needs adapter-specific
-# branches (INV-T5). Multiclass / regression defaults remain deferred —
-# see P-0104 Wave 2.3 (Issue #459) for the scope statement.
+# branches (INV-T5). All three tasks have defaults. Multiclass and regression
+# have one metric each because the Tune tab shows no additional metric for them
+# (P-0141).
 _TASK_DEFAULT_METRICS: dict[str, list[str]] = {
     "binary": ["auc", "auc_pr", "brier", "logloss"],
+    "multiclass": ["auc"],
+    "regression": ["rmse"],
 }
 
 # P-0109 PR-3: tasks the lizyml catalog defaults apply to. Anything outside
@@ -101,9 +107,9 @@ class ConfigMixin:
           :func:`_catalog_default_space`) — the catalog rows with
           ``default_mode = "range" | "choice"`` define the per-key search
           space defaults.
-        * ``_TASK_DEFAULT_METRICS`` — the per-task canonical evaluation
-          metric list (Studio-side; binary only as of P-0104 Wave 2.3 /
-          Issue #459).
+        * ``_TASK_DEFAULT_METRICS`` — the canonical evaluation metric list
+          for all three tasks. Multiclass and regression have one metric
+          each because the Tune tab shows no additional metric for them.
         * ``lizyml_metrics.get_metric_directions`` — the optimisation
           direction implied by the first canonical metric, derived from
           lizyml's metric registry (single SSOT, INV-T3).
@@ -139,8 +145,9 @@ class ConfigMixin:
         :func:`_catalog_default_space` + :data:`_TASK_DEFAULT_METRICS` +
         ``lizyml_metrics.get_metric_directions``. ``ConfigMixin`` does
         not inherit from ``BackendCore`` (the adapter satisfies the
-        Protocol via duck typing), so the merge logic is inlined here
-        instead of delegating via ``super()``.
+        Protocol via duck typing), so the field merge is implemented here.
+        The shared space merge drops marked rows and keeps their keys in
+        ``user_set_paths``.
 
         Direction semantics (P-0109 PR-6b refinement, INV-T3): the
         ``direction`` field is now derived from the *effective* first
@@ -164,7 +171,7 @@ class ConfigMixin:
             if name in fields_set
         ]
         user_set.extend(f"space.{key}" for key in overrides.space)
-        merged_space = {**defaults.space, **overrides.space}
+        merged_space = merge_space(defaults.space, overrides.space)
         merged_metrics = (
             overrides.evaluation_metrics
             if overrides.evaluation_metrics is not None
@@ -271,6 +278,10 @@ class ConfigMixin:
         from pydantic import ValidationError
 
         clean = self._strip_internal_keys(config)
+        # Fixed marks are Studio intent, outside lizyml's config vocabulary.
+        space = config_search_space(clean)
+        for key in [key for key, row in space.items() if is_fixed_row(row)]:
+            del space[key]
         errors: list[dict[str, Any]] = []
         try:
             # A copy: lizyml's before-validators pop keys from the input dict
@@ -359,6 +370,22 @@ class ConfigMixin:
                 )
         return out
 
+    def searched_space(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Return the search rows that survive translation to lizyml."""
+        return config_search_space(to_wire_config(config))
+
+    def validate_re_tune(self, re_tune: dict[str, Any]) -> list[dict[str, Any]]:
+        """Expose the lizyml worker's Re-tune validation at launch."""
+        return [
+            {
+                "path": f"tuning.re_tune.{field}",
+                "message": message,
+                "severity": "error",
+                "suggested_fix": None,
+            }
+            for field, message in re_tune_errors(re_tune)
+        ]
+
     def validate_search_space(self, space: dict[str, Any]) -> list[dict[str, Any]]:
         """Structural validation of ``tuning.optuna.space`` for lizyml.
 
@@ -388,7 +415,7 @@ class ConfigMixin:
 
         out: list[dict[str, Any]] = []
         for name, raw in space.items():
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or is_fixed_row(raw):
                 continue
             # Filter out the frontend-owned empty-choices state. lizyml's
             # parse_space() would reject this, but the Studio gate must

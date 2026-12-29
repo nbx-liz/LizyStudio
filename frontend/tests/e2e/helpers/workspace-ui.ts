@@ -139,6 +139,36 @@ export async function seedUiWorkspace(
 /** Re-export mobile guard so specs don't need two imports. */
 export { isMobileProject };
 
+/** Select a Tune trial preset and wait for its PUT and the saved config. */
+export async function selectTuneTrialPreset(
+  page: Page,
+  nTrials: number,
+): Promise<void> {
+  const putPromise = page.waitForResponse(
+    (res) =>
+      new URL(res.url()).pathname === "/api/workspace/config" &&
+      res.request().method() === "PUT" &&
+      res.request().postDataJSON()?.tuning?.optuna?.params?.n_trials === nTrials,
+    { timeout: 15_000 },
+  );
+  await page.getByRole("button", { name: String(nTrials), exact: true }).click();
+  const put = await putPromise;
+  expect(put.status()).toBe(200);
+  expect(await put.finished()).toBeNull();
+
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get(`${API}/workspace/config`);
+        if (res.status() !== 200) return null;
+        const config = await res.json();
+        return config.tuning?.optuna?.params?.n_trials;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(nTrials);
+}
+
 export interface PollJobOptions {
   /** Max wait in ms. Default 90s (45 iterations × 2s). */
   timeoutMs?: number;

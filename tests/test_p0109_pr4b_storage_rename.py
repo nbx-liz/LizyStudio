@@ -276,7 +276,8 @@ class TestAbsorbLegacyTuning:
             "task": "binary",
             "tuning": {"optuna": {"params": {"n_trials": 77}, "space": {}}},
         }
-        out = absorb_legacy_tuning(ws, config)
+        out, overrides = absorb_legacy_tuning(ws, config)
+        ws.set_config_and_overrides(out, overrides)
         assert out == {"task": "binary"}
         assert ws.tuning_overrides is not None
         assert ws.tuning_overrides.n_trials == 77
@@ -287,7 +288,8 @@ class TestAbsorbLegacyTuning:
 
         ws = WorkspaceState(backend=LizyMLAdapter())
         ws.tuning_overrides = TuningOverrides(n_trials=99)
-        out = absorb_legacy_tuning(ws, {"task": "binary"})
+        out, overrides = absorb_legacy_tuning(ws, {"task": "binary"})
+        ws.set_config_and_overrides(out, overrides)
         assert out == {"task": "binary"}
         # Overrides survive a tuning-less PUT.
         assert ws.tuning_overrides is not None
@@ -314,7 +316,7 @@ class TestAbsorbLegacyTuning:
 
         ws = WorkspaceState(backend=LizyMLAdapter())
         ws.config = {"task": ws_task}
-        absorb_legacy_tuning(ws, config)
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, config))
         assert ws.tuning_overrides is not None
         return ws.tuning_overrides
 

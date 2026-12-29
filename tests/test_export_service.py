@@ -15,6 +15,11 @@ from tests.lifecycle_seed import seed_job
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def allowed_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lizystudio.security.ALLOWED_FILES_ROOT", tmp_path)
+
+
 @pytest.fixture()
 def job_store(tmp_path: Path) -> JobStore:
     return JobStore(tmp_path / "jobs")
@@ -61,11 +66,13 @@ def mock_backend() -> MagicMock:
     return backend
 
 
-def test_export_model_success(completed_job: Job, mock_backend: MagicMock) -> None:
+def test_export_model_success(
+    completed_job: Job, mock_backend: MagicMock, tmp_path: Path
+) -> None:
     result = export_model(
         job=completed_job,
         backend=mock_backend,
-        output_path="/tmp/export_dir",  # tmp-literal: never opened
+        output_path=str(tmp_path / "export_dir"),
     )
     assert result == "/tmp/exported"  # tmp-literal: never opened
     mock_backend.load_model.assert_called_once_with(completed_job.model_path)
@@ -229,7 +236,7 @@ def test_export_code_as_zip_no_model_path_raises(mock_backend: MagicMock) -> Non
 
 
 def test_export_model_backend_permission_error(
-    completed_job: Job, mock_backend: MagicMock
+    completed_job: Job, mock_backend: MagicMock, tmp_path: Path
 ) -> None:
     """PermissionError from backend.export_model propagates."""
     mock_backend.export_model.side_effect = PermissionError("read-only filesystem")
@@ -237,7 +244,7 @@ def test_export_model_backend_permission_error(
         export_model(
             job=completed_job,
             backend=mock_backend,
-            output_path="/tmp/readonly",  # tmp-literal: never opened
+            output_path=str(tmp_path / "readonly"),
         )
 
 

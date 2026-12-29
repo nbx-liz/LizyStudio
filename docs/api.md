@@ -70,6 +70,13 @@ note below:
 
 On `PUT /config` and `POST /config/upload`, `validation_errors` carries every
 entry, warnings included; only `severity: "error"` entries cause the 422.
+The backend decides first. A Tune setting that it refuses, such as an unknown
+key under `tuning.optuna.params`, is an error: the answer is the `422` above and
+nothing is saved. A Tune setting that the backend accepts but LizyStudio cannot
+hold, such as `tuning.model_params`, `tuning.training` or a `timeout` of `1.5`,
+is a warning whose `path` names it: that setting is not used, and the others are
+saved (P-0139). `PATCH /config` drops such a setting too, but its answer has no
+`validation_errors`; `POST /config/validate` names what a body would lose.
 `POST /fit` and `POST /tune` list the blocking entries only.
 
 **Ordering on `POST /fit` and `POST /tune`.** An inline `{"config": ...}`
@@ -82,10 +89,20 @@ is saved (P-0129). A later refusal does not undo the save:
 `400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
 settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`
-of the materialized Tune config and of the search-space run gate (an
-inverted Range or a log Range with `low <= 0`). The search-space gate runs
-only at Tune time, so the same config is saved without complaint by
+of the materialized Tune config, of the Re-tune settings (P-0140, below) and of the
+search-space run gate (an
+inverted Range, a log Range with `low <= 0`, or no row left to search,
+P-0123; a config without any row or Fixed mark, as with a backend that has no
+catalog, is not refused). The search-space gate runs only at Tune time, so the same config is saved without complaint by
 `PUT /config`.
+
+**Re-tune settings on `POST /tune` (P-0140).** A `tuning.re_tune` that the Tune
+cannot use answers `422 VALIDATION_ERROR`, and no job is created. There is one
+entry per unusable setting, with the `path` `tuning.re_tune.n_rounds` (an integer
+from 1 to 20), `tuning.re_tune.n_trials` (an integer from 1 to 10000, or `null`)
+or `tuning.re_tune.boundary_threshold` (a number greater than 0 and less than
+0.5, or `null`). `PUT /config`, `PATCH /config`, `POST /config/upload` and
+`POST /config/validate` do not check these values.
 
 **Training memory budget on `POST /fit` (P-0118).** A Fit whose estimated
 memory is over `LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB` (GiB, default 4, `off`
@@ -161,11 +178,11 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/workspace/config/defaults` | Default config (query: `task`, `target`) |
 | GET | `/api/workspace/config` | Current config |
 | PUT | `/api/workspace/config` | Replace config. `200 {config, validation_errors}` when saved (`validation_errors` holds warnings only, for the submitted body); `422` Problem Details when a blocking entry refuses it; `409 WORKSPACE_LOCKED` while a job is pending, running or paused. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the body (P-0124). A body without a `tuning` key keeps the Tune overrides and the stored `tuning.re_tune`; a `tuning` block replaces both (P-0122) |
-| PATCH | `/api/workspace/config` | Partial config update. The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
-| POST | `/api/workspace/config/validate` | Validate config (dry run) |
-| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
-| GET | `/api/workspace/config/download` | Download config as YAML |
-| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109) |
+| PATCH | `/api/workspace/config` | Partial config update. The operations apply to the stored view; a changed `tuning` replaces the Tune settings as in `PUT /api/workspace/config`, and removing it restores the defaults. An `unset` of a path that is not there does nothing (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
+| POST | `/api/workspace/config/validate` | Validate config (dry run). Without a body: the stored view, with the data loaded at that moment (P-0139) |
+| POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). Its `tuning` replaces the Tune settings; a file without one restores the defaults (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
+| GET | `/api/workspace/config/download` | Download the stored view, the config of `GET /api/workspace/config`, as YAML. It includes the Tune settings (P-0139) |
+| GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109). A search-space row stored as `{"type": "fixed"}` is not searched: `tuning_effective.space` leaves it out, and `user_set_paths` names it (P-0123) |
 | PUT | `/api/workspace/config/tuning-overrides` | Replace everything the user set for the Tune. A setting that the body leaves out uses the default; one that it holds counts as set by the user, also when it equals the default or is `timeout: null`. An unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers `{tuning_effective}` (P-0109) |
 
 ### Workspace — Data
@@ -185,7 +202,7 @@ still answers `422` with the legacy envelope below, on every path.
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/workspace/fit` | Start a fit job → `{ "job_id": "..." }`. Optional body `{ "config": {...} }` overrides workspace config atomically (P-0086). `422` when its estimated memory is over the budget, or cannot be estimated (P-0118) |
-| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118) |
+| POST | `/api/workspace/tune` | Start a tune job → `{ "job_id": "..." }`. Same optional body semantics as `/fit`. A trial over the training memory budget is stopped before it trains; the job reports the count as one warning (P-0118). `422` with the path `tuning.optuna.space` when no row is left to search; a config without any row or Fixed mark, as with a backend that has no catalog, still starts (P-0123). `422` with the path `tuning.re_tune.<setting>` for an unusable Re-tune setting (P-0140) |
 
 ### Jobs
 
@@ -201,7 +218,7 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/jobs/{job_id}/learning-curve/metrics` | Eval metrics available for the learning-curve plot |
 | GET | `/api/jobs/{job_id}/plot/{plot_type}` | Plotly JSON visualization |
 | GET | `/api/jobs/{job_id}/plots` | Available plot types |
-| POST | `/api/jobs/{job_id}/export` | Export model artifacts |
+| POST | `/api/jobs/{job_id}/export` | Export model artifacts. `exported_path` is absolute, except for a relative name when neither the written path nor the full path of the submitted name is valid UTF-8 |
 | GET | `/api/jobs/{job_id}/export-code` | Download standalone code (ZIP) |
 | GET | `/api/jobs/{job_id}/log` | Execution log |
 | POST | `/api/jobs/{job_id}/cancel` | Cancel running job |
@@ -230,7 +247,7 @@ still answers `422` with the legacy envelope below, on every path.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/files` | Directory listing (query: `path`) — CSV/Parquet/TSV only |
+| GET | `/api/files` | Directory listing (query: `path`) — CSV/Parquet/TSV only, without hidden entries and links that lead to one or outside the root |
 
 ### Operations (health / metrics)
 
@@ -286,12 +303,14 @@ still answers `422` with the legacy envelope below, on every path.
 | `CONFIG_IMPORT_ERROR` | The uploaded config is not readable YAML or JSON, or its top level is not a mapping | 400 |
 | `INVALID_PARAM` | A value in the request is out of range or cannot be used for this job | 400 |
 | `FILE_INVALID` | File read error | 400 |
-| `PATH_NOT_FOUND` | Path does not exist | 400 |
+| `PATH_NOT_FOUND` | Path does not exist, or it leads outside `LIZYSTUDIO_FILES_ROOT` or to a hidden file or folder. For an export, also the files that it would write (P-0138) | 400 |
+| `HOST_NOT_ALLOWED` | Any path: the `Host` header is missing, malformed or not an allowed name. Allowed are `localhost`, IP addresses, the hosts of the two origin lists and `LIZYSTUDIO_ALLOWED_HOSTS` (P-0138) | 403 |
+| `ORIGIN_NOT_ALLOWED` | Any path, for methods other than `GET`, `HEAD` and `OPTIONS`: the `Origin` header names another origin that `LIZYSTUDIO_CORS_ALLOWED_ORIGINS` does not list. A request without `Origin` passes (P-0138) | 403 |
 | `BACKEND_ERROR` | ML backend library error | 500 |
 | `BACKEND_INPUT_REJECTED` | The backend refused the user's data, e.g. a column name an export-code project cannot hold or a category value or feature name a saved model cannot hold (P-0117 D2, #829), or, on a job, a seed outside 0 to 4294967295 (P-0135). `details`: `backend_code` (lizyml's code), `reason`, `recovery_hint`, `context` (an allowlisted subset). Also the WebSocket `error.code` of a Fit or Tune job that fails this way | 400 |
 | `TRAINING_MEMORY_REFUSED` | A training was stopped before it started: its estimated memory is over the budget, it cannot be estimated, or a Tune can reach a GPU, where the budget cannot be checked (P-0118). Only on a job: its `error` and the WebSocket `error.code`. `POST /fit` answers `422 VALIDATION_ERROR` instead. A Tune whose every trial was stopped fails with `TUNING_FAILED` | — |
 | `MODEL_ARTIFACT_INVALID` | The backend cannot read a stored model, in a shape lizyml names: an unknown `category_identity_version`, a corrupted `identity_columns`, a pickle whose checksum differs from the recorded one, a `format_version` it does not read (P-0117 D2), or an `analysis_context.pkl` that cannot be unpickled (`reason` `unreadable_analysis_context`, P-0121). Any other load failure (an I/O failure, a missing or unparsable file) keeps its earlier answer: 500 `BACKEND_ERROR` on the routes that go through `backend_error_from`, and 500 `EXPORT_ERROR` on `POST /api/jobs/{job_id}/export` (model or report). `details` as for `BACKEND_INPUT_REJECTED`; the message is fixed text and holds no local path | 409 |
-| `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); the output-path check runs before that catch and is not covered. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |
+| `EXPORT_ERROR` | An unclassified exception that reaches the generic catch of the export handler of `POST /api/jobs/{job_id}/export` (model or report) (P-0121); a refused output path answers `PATH_NOT_FOUND` instead. The message is fixed text, `Export failed (<ExceptionType>)`, and never carries the exception's own text; `details` is `{}`. The exception and its traceback are logged on the server. Classified refusals keep their own codes | 500 |
 | `INTERNAL_ERROR` | Unexpected server error | 500 |
 
 ## TypeScript type generation
@@ -307,4 +326,4 @@ Never hand-write API types — always regenerate from the backend.
 
 ---
 
-_Last reconciled: 2026-12-26 for 0.13.0 (#629). `tests/contract/test_api_reference_routes.py` fails when a route is missing from the endpoint tables above, or when a row names a route that does not exist._
+_Last reconciled: 2026-12-30 for 0.14.0. `tests/contract/test_api_reference_routes.py` fails when a route is missing from the endpoint tables above, or when a row names a route that does not exist._

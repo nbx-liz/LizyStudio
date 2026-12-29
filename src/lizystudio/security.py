@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from pathlib import Path
 
 import pandas as pd
 from fastapi import UploadFile
 
-from lizystudio.api.errors import FileInvalidError
+from lizystudio.api.errors import FileInvalidError, PathNotFoundError
 
 # Maximum upload size: 100 MB
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -80,6 +81,38 @@ def validate_path_within(path: Path, allowed_root: Path) -> Path:
     if not resolved.is_relative_to(root):
         msg = f"Path {resolved} is outside allowed root {root}"
         raise ValueError(msg)
+    return resolved
+
+
+def resolve_user_path(path: Path) -> Path:
+    """Resolve a user path and enforce the configured root and hidden-name policy."""
+    root = ALLOWED_FILES_ROOT.resolve()
+    displayed_root = (
+        str(root).encode("utf-8", errors="backslashreplace").decode("utf-8")
+    )
+    outside = (
+        f"Choose a path within allowed root {displayed_root} (LIZYSTUDIO_FILES_ROOT)."
+    )
+    try:
+        # Strict resolution reports loops and filesystem errors. Missing
+        # destinations are valid for exports, so resolve those non-strictly.
+        try:
+            resolved = Path(os.path.realpath(path, strict=True))
+        except FileNotFoundError:
+            resolved = Path(os.path.realpath(path))
+            # A missing component followed by ".." can expose another
+            # symlink. Ensure the resulting path has no resolution error.
+            with suppress(FileNotFoundError):
+                resolved = Path(os.path.realpath(resolved, strict=True))
+    except (OSError, RuntimeError, ValueError):
+        raise PathNotFoundError(outside) from None
+    if not resolved.is_relative_to(root):
+        raise PathNotFoundError(outside)
+    if any(part.startswith(".") for part in resolved.relative_to(root).parts):
+        raise PathNotFoundError(
+            "Hidden files and folders are not allowed. Choose a visible path "
+            "or configure LIZYSTUDIO_FILES_ROOT."
+        )
     return resolved
 
 

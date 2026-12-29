@@ -1,0 +1,13 @@
+language js
+
+// Issue #537: bare assertions hid callbacks firing more times than expected.
+or {
+  `$x.toHaveBeenCalled()` as $c where {
+    $x <: not `$y.not`,
+    register_diagnostic(span = $c, message = "Assert the call count with toHaveBeenCalledTimes(N). When N is not 1, add a one-line comment explaining why.")
+  },
+  `$x.toBeCalled()` as $c where {
+    $x <: not `$y.not`,
+    register_diagnostic(span = $c, message = "Assert the call count with toHaveBeenCalledTimes(N). When N is not 1, add a one-line comment explaining why.")
+  }
+}

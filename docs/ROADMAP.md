@@ -6,7 +6,7 @@
 - このファイルは **横串インデックス** であり、詳細はリンク先で確認すること。
 - 着手する際は HISTORY に Proposal を起票（変更ゲート対象の場合）→ PLAN にフェーズ追加 → 実装、の順で進める。
 
-最終更新: 2026-12-26（**v0.13.0 の release 準備**: P-0135（#878、Issue #876）・P-0136（#881、Issue #733）・P-0137（#883、Issue #626。test は #887〔#886〕と #889〔#862〕）と、#870（#874）・#862 の P-0130 の test（#890）・#854（#888）を 0.13.0 で出す。次の計画は §5。過去の release の内容は `CHANGELOG.md`、決定の経緯は `HISTORY.md` にある）
+最終更新: 2026-12-30（**v0.14.0 の release 準備**: P-0138（#897、Issue #620）・P-0139（#898、Issue #799）・P-0123（#912、Issue #788）・P-0141（#914、Issue #896）・P-0140（#915、Issue #804）を 0.14.0 で出す。CI と test だけの変更は #893（#717）・#894（#618）・#895（#619）・#908（#905）。次の計画は §5。過去の release の内容は `CHANGELOG.md`、決定の経緯は `HISTORY.md` にある）
 
 ---
 
@@ -163,7 +163,7 @@
 
 ## 3. アクティブ：仕様変更を伴う Proposal
 
-> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は 0.12.0 で release した（PLAN v3-33〜v3-40）。P-0135〜P-0137 は merge 済みで、0.13.0 で release する（PLAN v3-41〜v3-43）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。
+> **状態サマリ**: P-0122（#734）と P-0124（#799 root 1）は PR #803（`8d0c360`、2026-11-29）で merge し、0.10.0 で release した（PLAN v3-29）。P-0118（#729）・P-0125（#625）・P-0126（#621）は 0.11.0 で release した（PLAN v3-30〜v3-32）。P-0127〜P-0134 は 0.12.0 で release した（PLAN v3-33〜v3-40）。P-0135〜P-0137 は 0.13.0 で release した（PLAN v3-41〜v3-43）。P-0138・P-0139・P-0123・P-0141・P-0140 は merge 済みで、0.14.0 で release する（PLAN v3-44〜v3-48）。それより前のアクティブ Proposal はすべて Decision 確定 + 着地済（P-0099 / P-0102 / P-0103 = v0.5.0、P-0104 / P-0105 / P-0106 = Tune workflow & metric-compat）。新規 Proposal の番号は、HISTORY.md にある最後の P 番号の次。
 
 ### 3.-1 v0.5 R-1 / R-2 / R-4 Proposal 群（P-0099, P-0102, P-0103 — すべて着地済）
 
@@ -187,6 +187,11 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
+- **P-0140** (✅ merged to develop 2026-12-29、PR #915 `d2f2545`、0.14.0 で release, Issue #804 closed, PLAN v3-48): 使えない `tuning.re_tune` を持つ Tune を、job を作る前に 422 で断り、理由を Tune の tab に残す（Change Gate: API の拒否、Protocol）。
+- **P-0141** (✅ merged to develop 2026-12-29、PR #914 `f8db0a3`、0.14.0 で release, Issue #896 closed, PLAN v3-47): Tune の指標を選んでいないとき、job は画面に出ている指標を最適化する。回帰は `rmse`、多クラスは `auc` を server の既定にする（Change Gate: 既定の値）。
+- **P-0123** (✅ merged to develop 2026-12-29、PR #912 `f9673b2`、0.14.0 で release, Issue #788 closed, PLAN v3-46): 探索範囲は、利用者が触った行だけを保存する。既定で探索する行を Fixed にでき、探索する行が残らない Tune は始める前に断る（Change Gate: 共有状態の不変条件）。
+- **P-0139** (✅ merged to develop 2026-12-28、PR #898 `2d41b23`、0.14.0 で release, Issue #799 closed, PLAN v3-45): Tune の設定の置き場所を 1 つにする。import と `PATCH /config` で入れた Tune の設定が効き、書き出しに入る。使えない項目は警告で示す（Change Gate: 共有状態の不変条件、API）。
+- **P-0138** (✅ merged to develop 2026-12-27、PR #897 `793150e`、0.14.0 で release, Issue #620 closed, PLAN v3-44): 開いた Web ページから、手元の server を操作させない。`Host` と `Origin` を入り口で確かめ、利用者が指定した path では隠しファイルと隠し folder を使えなくする（Change Gate: API、初期設定）。
 - **P-0137** (✅ merged to develop 2026-12-26、PR #883 `7aa5eeb`、0.13.0 で release, Issue #626 closed, PLAN v3-43): 削除は、対象の job に書く worker と要求が終わるのを待ってから directory を消す。12 秒で終わらなければ何も消さずに断る（Change Gate: 状態遷移、所有権、共有状態の不変条件、API）。
 - **P-0136** (✅ merged to develop 2026-12-26、PR #881 `b8b66d3`、0.13.0 で release, Issue #733 closed, PLAN v3-42): 失敗した Tune の Resume は、元の job の study を写して持ち、残りの試行だけを続ける。試行数は受け取らない（Change Gate: 状態遷移、所有権）。
 - **P-0135** (✅ merged to develop 2026-12-25、PR #878 `5e396c0`、0.13.0 で release, Issue #876 closed, PLAN v3-41): lizyml 0.27 に追従する。再開した Tune が試行を繰り返さない。範囲外の seed を学習の前に直し方つきで断り、起動を断られた理由を画面に出す（Change Gate: 外部依存・API のエラー契約）。
@@ -198,7 +203,7 @@
 - **P-0129** (✅ merged to develop 2026-12-24、PR #852 `8f3526a` と PR #853 `9319c0d`、0.12.0 で release, Issue #843 closed, PLAN v3-35): 学習中の Workspace の lock を、開き直した画面と残りの書き込み口にも効かせる（Change Gate: API の拒否と応答・共有状態の不変条件）。Re-tune / Resume / unpause の起動中のデータの変化は P-0133（#851）。
 - **P-0128** (✅ merged to develop 2026-12-23、PR #850 `b40bdd7`、0.12.0 で release, Issue #719 closed, PLAN v3-34): Tune の一時停止を、実行中の round の次の試行の終わりで効かせる（Change Gate: 状態遷移）。Re-tune / Resume の子 job は一時停止を受け付けない。残り: 子 job の対応は #848、最初の試行の前の 2 回の一時停止は P-0134（#849）、再開後の試行の重複は nbx-liz/LizyML#482。
 - **P-0127** (✅ merged to develop 2026-12-23、PR #844 `d1d7b22`、0.12.0 で release, Issue #617, PLAN v3-33): 学習を始めた時点で workspace の `current_job_id` をその job にし、学習中に開き直した Workspace がその job に戻るようにする（Change Gate: 共有状態の不変条件）。残り: `reload-restore.spec.ts` の 2 本が Nightly で 10 回続けて 1 度目で通ってから `@ci-flaky` を外す（#617 はそれまで open）。学習中に戻った画面の操作の lock は #843。
-- **P-0117** (✅ merged to develop 2026-11-05, release 待ち = v0.8.0, Issue #748, PR #749〜#752): lizyml 0.21.1 に追従する。D1 (0.20 の corpus) / D2 (拒否のエラー分類) / D3 (版をまたぐ unpause の拒否) / D4 (メモリ警告) / D5 (機械的な変更) を実装済み。残課題は #719、#729、#733、#734（0.9.0 から外した。owner 2026-11-27）、#717、上流 nbx-liz/LizyML#406。
+- **P-0117** (✅ merged to develop 2026-11-05, release 待ち = v0.8.0, Issue #748, PR #749〜#752): lizyml 0.21.1 に追従する。D1 (0.20 の corpus) / D2 (拒否のエラー分類) / D3 (版をまたぐ unpause の拒否) / D4 (メモリ警告) / D5 (機械的な変更) を実装済み。残課題は #719、#729、#733、#734（0.9.0 から外した。owner 2026-11-27）、上流 nbx-liz/LizyML#406。
 - **P-0116** (✅ shipped 2026-10-22 as v0.7.0, PR #722, Issue #721): lizyml 0.20.0 に追従する。残課題は #733（0.20 での `/resume`）、#734（`tuning.re_tune` が job に届かない）、#737（CLI の `--jobs-dir`）、#727、#729、#732。
 - **P-0114** (✅ shipped 2026-10-19, PR #709, Issue #701): workspace の reset を、それより前に起動した worker の書き込みから守る。`WorkspaceState` に reset の世代番号を持たせ、launcher が起動時に取得した番号と一致しない `record_completion` / `note_current_job` / `register_job_thread` を捨ててログに残す。Epic #635（古い書き手の問題）の一部。
 
@@ -310,9 +315,8 @@ open の Issue は [GitHub](https://github.com/nbx-liz/LizyStudio/issues) が正
 
 | release | Issue（着手順） |
 |---|---|
-| v0.14.0 | #620 → #799 → #788 → #804 |
 | v0.15.0 | #628 → #732・#871・#868・#861 → #827 → #875 |
-| 並行 | #618・#619・#717、Dependabot の更新 |
+| 並行 | Dependabot の更新 |
 | 記録を待つ | #617（Nightly で 10 回続けて 1 度目で通る）、#729（W の記録） |
 | いまは着手しない | #623・#624・#762・#488・#579・#848 |
 
@@ -327,7 +331,7 @@ open の Issue は [GitHub](https://github.com/nbx-liz/LizyStudio/issues) が正
 | `BLUEPRINT.md` | ✅ 2026-05-12 reconciled (Issue #453) | — | P-0099（`paused` state + INV-1〜7 + pause/unpause API + `WsPaused` + startup reconcile）/ P-0102（reload restoration）/ P-0103（`LegacyFormatProtectionError` + format-version matrix）/ P-0104〜P-0106 を §3.4 / §5.3 / §5.5 / §6.1 に反映。`tune(storage, study_name)` を §3.3.2 に追記 |
 | `HISTORY.md` Decision 記録 | ✅ 2026-05-12 P-0106 まで | — | v0.5.0 の P-0099〜P-0103、Tune workflow の P-0104〜P-0106 まで Decision 記録済 |
 | `PLAN.md` v3-N | ✅ 2026-05-13 v3-26 完了 | — | v3-16〜v3-26 全て着地（v3-26: P-0107 envelope + nightly pickle-compat matrix） |
-| `docs/architecture.md` / `api.md` / `adapter-guide.md` | ✅ 2026-05-01 reconciled（`api.md` は 2026-12-26） | — | `tests/contract/test_api_reference_routes.py` が `api.md` の endpoint の行と実装のずれを止める。`tests/contract/test_adapter_guide_method_names.py` で adapter-guide.md ↔ Protocol の drift を gating |
+| `docs/architecture.md` / `api.md` / `adapter-guide.md` | ✅ 2026-05-01 reconciled（`api.md` は 2026-12-30） | — | `tests/contract/test_api_reference_routes.py` が `api.md` の endpoint の行と実装のずれを止める。`tests/contract/test_adapter_guide_method_names.py` で adapter-guide.md ↔ Protocol の drift を gating |
 | `docs/architecture-as-implemented.md` | ✅ 2026-05-13 reconciled (Issue #453 / S-4 / #451) | — | `paused` state + INV-1〜7 を state diagram に反映、§5 を #451 後の `JobStore` → `_job_metadata`/`_job_active_slot`/`_job_control_flags`/`_job_lineage` 4-module 構成に更新 |
 | `docs/v0.4-business-readiness-plan.md` | ✅ 2026-05-13 (R-4.2 done) | — | R-1 / R-2 / R-4.1 / R-4.2 全て着地（R-4.2 は P-0107 envelope + nightly matrix）。残るは R-3.1〜R-3.3 (v0.6+ deferred) のみ。Tier 5 相当（ファイル移動はしない） |
 | `docs/issue-cleanup-plan-2026-05-10.md` | 🟡 2026-05-13 | 低 | Wave 1〜6 完了。残るは #452-b（2nd-adapter gated）+ #495（deferred tier-3）のみ。それらが片付いたら header に `Status: ✅ shipped` を付けて Tier 5 へ |

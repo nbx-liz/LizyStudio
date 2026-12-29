@@ -1,0 +1,9 @@
+[
+  "learning-curve",
+  "roc-curve",
+  "importance",
+  "oof-distribution",
+  "probability-histogram",
+  "calibration",
+  "shap-summary"
+]

@@ -403,10 +403,6 @@ async def websocket_progress(
     broadcaster: ProgressBroadcaster,
 ) -> None:
     """WebSocket handler for ``/ws/jobs/{job_id}/progress``."""
-    origin = websocket.headers.get("origin", "")
-    if origin and origin not in get_allowed_ws_origins():
-        await websocket.close(code=1008)
-        return
     await websocket.accept()
     queue = broadcaster.subscribe(job_id)
     try:

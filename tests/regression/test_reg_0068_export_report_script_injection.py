@@ -25,6 +25,11 @@ from tests.lifecycle_seed import seed_job
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def allowed_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lizystudio.security.ALLOWED_FILES_ROOT", tmp_path)
+
+
 def _make_job(job_store: JobStore) -> str:
     job = job_store.create(
         backend_name="lizyml",

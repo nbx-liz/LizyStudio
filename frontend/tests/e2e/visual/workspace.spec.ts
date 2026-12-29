@@ -120,8 +120,15 @@ test.describe("Workspace visual regression @visual", () => {
     const defaultsRes = await request.get(
       `${API}/workspace/config/defaults?task=binary&target=target`,
     );
-    const config = await defaultsRes.json();
-    await request.put(`${API}/workspace/config`, { data: config });
+    const defaults = await defaultsRes.json();
+    const config = {
+      ...defaults,
+      data: { ...defaults.data, path: csvPath, target: "target" },
+    };
+    const putRes = await request.put(`${API}/workspace/config`, {
+      data: config,
+    });
+    expect(putRes.status()).toBe(200);
 
     const fitRes = await request.post(`${API}/workspace/fit`);
     expect(fitRes.status()).toBe(200);
@@ -135,6 +142,13 @@ test.describe("Workspace visual regression @visual", () => {
     await page.waitForTimeout(2000);
     await page.reload();
     await waitForStableUI(page);
+
+    await expect(
+      page.getByText("100 rows × 4 columns", { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Completed", { exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
 
     // Wait for any Plotly charts to render
     await waitForPlotly(page);

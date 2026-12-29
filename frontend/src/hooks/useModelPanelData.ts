@@ -27,9 +27,17 @@ import {
   useUiSchema,
 } from "@/api/queries";
 import { queryKeys } from "@/api/queryKeys";
-import { type ConfigError, isBlockingError } from "@/api/types";
+import {
+  type ConfigError,
+  type ConfigUpdateResponse,
+  isBlockingError,
+} from "@/api/types";
 import { updateConfig, uploadConfig, validateConfig } from "@/api/workspace";
-import { findEmptyChoiceKeys } from "@/components/workspace/search-space-utils";
+import {
+  findEmptyChoiceKeys,
+  getCatalogDefaultSpace,
+  getDisplayedSpace,
+} from "@/components/workspace/search-space-utils";
 import {
   answeredConfig,
   readWriteAnswer,
@@ -55,6 +63,15 @@ import {
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 
 const VALIDATION_DEBOUNCE_MS = 500;
+
+function unusedTunePaths(errors: ConfigError[]): string[] {
+  return errors
+    .filter(
+      (entry) =>
+        entry.severity === "warning" && entry.path.startsWith("tuning"),
+    )
+    .map((entry) => entry.path);
+}
 
 const isLockedResult = (err: unknown): err is WriteResult =>
   typeof err === "object" &&
@@ -207,7 +224,11 @@ export function useModelPanelData({
   const handleConfigChange = useCallback(
     async (
       newConfig: Record<string, unknown>,
-      options?: { automatic?: boolean; reason?: WriteReason },
+      options?: {
+        automatic?: boolean;
+        reason?: WriteReason;
+        onSaved?: (errors: ConfigError[]) => void;
+      },
     ): Promise<boolean> => {
       const reason = options?.reason ?? "config-form-edit";
       if (locked) return false;
@@ -268,6 +289,7 @@ export function useModelPanelData({
       // cache) is the answered stored view, not `newConfig`. On a malformed
       // 2xx this writer keeps develop's behaviour and caches the body.
       let answered: Record<string, unknown> | null;
+      let saved: ConfigUpdateResponse;
       try {
         if (writeFunnel) {
           const result = await writeFunnel.enqueueWrite({
@@ -287,12 +309,11 @@ export function useModelPanelData({
           }
           // The funnel's `onWriteCommitted` already cached the view and
           // reported a malformed answer, so read it without logging.
-          answered = answeredConfig(result.saved);
+          saved = result.saved;
+          answered = answeredConfig(saved);
         } else {
-          answered = readWriteAnswer(
-            await updateConfig(newConfig),
-            "handleConfigChange",
-          );
+          saved = await updateConfig(newConfig);
+          answered = readWriteAnswer(saved, "handleConfigChange");
         }
       } catch (err) {
         rejectWrite(err);
@@ -309,6 +330,7 @@ export function useModelPanelData({
       setErrors([]);
 
       validateSoon(newConfig);
+      options?.onSaved?.(saved?.validation_errors ?? []);
       return true;
     },
     [
@@ -329,7 +351,7 @@ export function useModelPanelData({
     async (file: File) => {
       if (locked || isWritePending(writeFunnel)) return;
       try {
-        await replaceConfig(async () => {
+        const unusedPaths = await replaceConfig(async () => {
           const result = await uploadConfig(file);
           invalidateValidation();
           setErrors(result.validation_errors);
@@ -338,8 +360,13 @@ export function useModelPanelData({
           if (answered === null || !showConfig(answered, "answer")) {
             queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           }
+          return unusedTunePaths(result.validation_errors);
         });
-        toast.success("Config imported");
+        if (unusedPaths.length) {
+          toast.warning(`Config imported. Not used: ${unusedPaths.join(", ")}`);
+        } else {
+          toast.success("Config imported");
+        }
       } catch (err) {
         if (isWorkspaceLocked(err)) {
           toast.info(LOCKED_MESSAGE);
@@ -582,10 +609,23 @@ export function useModelPanelData({
       }
       // P-0110: claim success only once the backend saved the preset. A
       // refused write already shows its own toast in handleConfigChange.
+      let unusedPaths: string[] = [];
       const saved = await replaceConfig(() =>
-        handleConfigChange(merged, { reason: "preset-load" }),
+        handleConfigChange(merged, {
+          reason: "preset-load",
+          onSaved: (errors) => {
+            unusedPaths = unusedTunePaths(errors);
+          },
+        }),
       );
-      if (saved) toast.success(`Preset "${name}" loaded`);
+      if (saved) {
+        const message = `Preset "${name}" loaded`;
+        if (unusedPaths.length) {
+          toast.warning(`${message}. Not used: ${unusedPaths.join(", ")}`);
+        } else {
+          toast.success(message);
+        }
+      }
     },
     [
       loadPreset,
@@ -609,22 +649,25 @@ export function useModelPanelData({
     hasData && !!config && !locked && blockingErrors.length === 0;
   const allowEmptySpace =
     uiSchema?.capabilities?.tune?.allow_empty_space === true;
-  const tuningSpace =
-    ((
-      (config?.tuning as Record<string, unknown> | undefined)?.optuna as
-        | Record<string, unknown>
-        | undefined
-    )?.space as Record<string, unknown> | undefined) ?? {};
+  const tuningSpace = (
+    (config?.tuning as Record<string, unknown> | undefined)?.optuna as
+      | Record<string, unknown>
+      | undefined
+  )?.space as Record<string, unknown> | undefined;
+  const displayedSpace = useMemo(
+    () => getDisplayedSpace(getCatalogDefaultSpace(uiSchema), tuningSpace),
+    [uiSchema, tuningSpace],
+  );
   // Issue #266: any Choice-mode entry with no choices is rejected by the
   // backend. Surface as a client-side block so the user gets a clear
   // signal (banner + disabled Tune) instead of a 422 round-trip.
   const emptyChoiceKeys = useMemo(
-    () => findEmptyChoiceKeys(tuningSpace),
+    () => findEmptyChoiceKeys(tuningSpace ?? {}),
     [tuningSpace],
   );
   const tuneEnabled =
     fitEnabled &&
-    (allowEmptySpace || Object.keys(tuningSpace).length > 0) &&
+    (allowEmptySpace || Object.keys(displayedSpace).length > 0) &&
     emptyChoiceKeys.length === 0;
 
   const disabledReason = (() => {

@@ -63,7 +63,7 @@ from lizystudio.backends.types import TuningOverrides
 from lizystudio.security import (
     check_dataframe_memory,
     read_upload_checked,
-    validate_path_within,
+    resolve_user_path,
 )
 from lizystudio.services._training_core import LaunchData
 from lizystudio.services.data import (
@@ -84,6 +84,7 @@ from lizystudio.services.training import (
 )
 from lizystudio.services.workspace import (
     WorkspaceState,
+    _same_json,
     absorb_legacy_tuning,
     apply_config_patch,
     get_backend_name,
@@ -92,11 +93,13 @@ from lizystudio.services.workspace import (
     get_legacy_config_view,
     get_tuning_snapshot,
     get_workspace,
+    legacy_config_from_view,
     load_config_from_file,
     materialize_tuning_for_job,
     relaunch_rule_errors,
     update_tuning_overrides,
     validate_config,
+    validate_nonempty_search_for_tune,
     validate_search_space_for_tune,
 )
 from lizystudio.ws.progress import ProgressBroadcaster
@@ -245,7 +248,7 @@ def data_load_path(
 ) -> dict[str, Any]:
     """Load data from a local file path.
 
-    Uses the resolved path from ``validate_path_within`` for the
+    Uses the resolved path from ``resolve_user_path`` for the
     subsequent exists / read operations so a symlink swap between the
     allow-list check and the actual load cannot redirect to a file
     outside ``ALLOWED_FILES_ROOT``.
@@ -254,10 +257,7 @@ def data_load_path(
     running. A paused Tune admits it, because it needs the data to resume.
     """
     require_data_unlocked(job_store)
-    try:
-        resolved = validate_path_within(Path(body.path), security.ALLOWED_FILES_ROOT)
-    except ValueError as exc:
-        raise PathNotFoundError(str(exc)) from exc
+    resolved = resolve_user_path(Path(body.path))
     if not resolved.exists():
         raise PathNotFoundError(str(resolved))
     try:
@@ -478,7 +478,7 @@ def config_update(
     # consistent, then store the stripped config so the workspace
     # never holds two copies of the same intent.
     with workspace_write(ws, job_store, epoch=epoch):
-        ws.set_config(absorb_legacy_tuning(ws, body))
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, body))
     # P-0124 (INV-W1): answer with the stored view, the same function
     # GET /config uses, never the request body. ``validation_errors``
     # stays the result for the submitted body, computed before absorb.
@@ -513,10 +513,18 @@ def config_patch(
         if not isinstance(ops, list):
             raise InvalidPatchError("'ops' must be a list")
         try:
-            patched = apply_config_patch(ws.config, ops)
+            stored = get_legacy_config_view(ws)
+            patched = apply_config_patch(stored, ops)
         except ValueError as exc:
             raise InvalidPatchError(str(exc)) from exc
-        ws.set_config(patched)
+        # Presence and value both matter: absent and null are distinct.
+        if ("tuning" in stored) == ("tuning" in patched) and _same_json(
+            stored.get("tuning"), patched.get("tuning")
+        ):
+            patched.pop("tuning", None)
+        else:
+            patched.setdefault("tuning", None)
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, patched))
     # P-0124 (INV-W1): the stored view, as GET /config returns it.
     return {"config": get_legacy_config_view(ws)}
 
@@ -577,9 +585,15 @@ def config_validate(
 
     If no body is provided, validates the current workspace config.
     """
-    config = body if body is not None else ws.config
-    if not config:
-        raise WorkspaceNoConfigError()
+    if body is None:
+        ws = ws.launch_view()
+        if not ws.config:
+            raise WorkspaceNoConfigError()
+        config = legacy_config_from_view(ws)
+    else:
+        config = body
+        if not config:
+            raise WorkspaceNoConfigError()
     errors = validate_config(ws, config)
     return {"valid": len(_blocking_errors(errors)) == 0, "errors": errors}
 
@@ -616,7 +630,8 @@ async def config_upload(
     errors = validate_config(ws, config)
     _raise_if_blocking(errors)
     with workspace_write(ws, job_store, epoch=epoch):
-        ws.set_config(config)
+        config.setdefault("tuning", None)
+        ws.set_config_and_overrides(*absorb_legacy_tuning(ws, config))
     # P-0124 (INV-W1): the stored view, as GET /config returns it;
     # ``validation_errors`` is the result for the file that was read.
     return {"config": get_legacy_config_view(ws), "validation_errors": errors}
@@ -627,9 +642,15 @@ def config_download(
     ws: WorkspaceState = Depends(get_workspace),
 ) -> Response:
     """Download the current config as YAML."""
-    if not ws.config:
+    view = ws.launch_view()
+    if not view.config:
         raise WorkspaceNoConfigError()
-    content = yaml.dump(ws.config, default_flow_style=False, allow_unicode=True)
+    content = yaml.dump(
+        legacy_config_from_view(view),
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
+    )
     return Response(
         content=content,
         media_type="application/x-yaml",
@@ -692,7 +713,7 @@ def workspace_fit(
         # the storage rename stays consistent through every config-set
         # entry point.
         with launch_write(ws, job_store, epoch=epoch):
-            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            ws.set_config_and_overrides(*absorb_legacy_tuning(ws, candidate))
             view = ws.launch_view()
     else:
         view = ws.launch_view()
@@ -778,7 +799,7 @@ def workspace_tune(
         # P-0109 PR-4b: divert any ``tuning`` block into
         # ``ws.tuning_overrides``; same compat shim as workspace_fit.
         with launch_write(ws, job_store, epoch=epoch):
-            ws.set_config(absorb_legacy_tuning(ws, candidate))
+            ws.set_config_and_overrides(*absorb_legacy_tuning(ws, candidate))
             view = ws.launch_view()
     else:
         view = ws.launch_view()
@@ -799,6 +820,11 @@ def workspace_tune(
     blocking = _blocking_errors(errors)
     if blocking:
         raise ValidationError(blocking)
+    re_tune = job_config["tuning"].get("re_tune")
+    if isinstance(re_tune, dict):
+        re_tune_errors = view.backend.validate_re_tune(re_tune)
+        if re_tune_errors:
+            raise ValidationError(re_tune_errors)
     # P-0108 / Issue #474: run-gate-only check for structurally-broken
     # tuning.optuna.space entries (inverted Range, log+low<=0). Kept out
     # of ``validate_config`` so the save gate (``PUT /config``) stays
@@ -806,6 +832,9 @@ def workspace_tune(
     space_errors = validate_search_space_for_tune(view, job_config)
     if space_errors:
         raise ValidationError(space_errors)
+    search_errors = validate_nonempty_search_for_tune(view, job_config)
+    if search_errors:
+        raise ValidationError(search_errors)
     # CRITICAL-2: atomic create + slot claim, see workspace_fit above.
     # P-0119: the reservation and the request's lifecycle reset generation
     # are taken in one lock section; the launcher admits with them.

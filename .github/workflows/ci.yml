@@ -183,22 +183,17 @@ jobs:
   # P-0103 v3-25b / R-4.1: format_version migration matrix gate. Runs
   # the runtime-fixture matrix (`test_format_version_migration_matrix`)
   # AND the captured-fixture round-trip
-  # (`test_legacy_workspace_fixtures`) on every PR so a structural
-  # bump cannot ship without:
+  # (`test_legacy_workspace_fixtures`) when backend paths changed or the
+  # path filter could not decide, so a structural bump cannot ship without:
   #
   # 1. updating the migration chain in `lizystudio.storage.migrations`
   # 2. adding a fixture under `tests/fixtures/legacy_workspaces/v<N>/`
   #
   # The same tests already run inside the `backend` job; this dedicated
   # job exists for observability — a red `format-version-matrix` check
-  # tells the reviewer the failure is in the storage compat surface,
-  # not the broader regression suite. Required check (configure in
-  # branch protection alongside backend / frontend / e2e).
-  #
-  # Path-filtered: docs-only / frontend-only PRs skip
-  # this job. Despite the comment above, this job is NOT currently in
-  # the `Protect main` ruleset's required list (verified 2026-05-23) —
-  # safe to gate.
+  # tells the reviewer the failure is in the storage compat surface.
+  # This job is optional: both required backend matrix jobs run the same
+  # three test files. It is safe to skip when backend paths are unchanged.
   format-version-matrix:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
@@ -409,23 +404,6 @@ jobs:
       - name: Scan frontend/src for retired apiFetch usage
         working-directory: frontend
         run: bash scripts/check-no-apifetch.sh
-
-  # Issue #537: the v0.6.2 Target-select bug cluster passed the unit suite
-  # because assertions checked that a mock was called, not how many times.
-  # This grep guard stops a new bare ``.toHaveBeenCalled()`` from landing —
-  # callback assertions must use the count-precise ``.toHaveBeenCalledTimes(N)``.
-  #
-  # Path-filtered: docs-only / backend-only PRs skip
-  # this job. Non-required, so a skipped run cannot affect mergeability.
-  tohavebeencalled-guard:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Scan frontend/src test files for bare .toHaveBeenCalled()
-        working-directory: frontend
-        run: bash scripts/check-tohavebeencalled.sh
 
   # C-1 / INV-CI-1: committed schema.d.ts must match freshly-generated
   # output. Prevents drift between backend response_model declarations

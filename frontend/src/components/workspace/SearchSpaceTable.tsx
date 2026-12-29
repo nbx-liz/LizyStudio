@@ -15,14 +15,17 @@ import {
   resolveCatalogDefault,
   toSpaceEntry,
 } from "./search-space-utils";
+import { useSendField } from "./useSendField";
 
 // Re-export for backward compatibility
 export { groupToCategory } from "./search-space-utils";
 
 interface SearchSpaceTableProps {
+  /** Displayed search rows, with catalog defaults and without Fixed marks. */
   space: Record<string, unknown>;
   modelParams: Record<string, unknown>;
-  onChange: (space: Record<string, unknown>) => void;
+  /** The edited row. A null row means the user selected Fixed. */
+  onChange: (key: string, row: SpaceEntry | null) => unknown;
   catalog?: SearchSpaceCatalogEntry[];
   stepMap?: Record<string, number>;
   task?: string | null;
@@ -36,7 +39,7 @@ interface SearchSpaceTableProps {
   /** Per-parameter option sets for generic choice mode (keyed by param name). */
   paramOptionSets?: Record<string, string[]>;
   /** Called when the user edits a fixed-mode parameter value. */
-  onModelParamChange?: (key: string, value: unknown) => void;
+  onModelParamChange?: (key: string, value: unknown) => unknown;
   /** Conditional visibility rules: {paramKey: {depKey: requiredValue}} */
   conditionalVisibility?: Record<string, Record<string, unknown>>;
   /** Special field rendering hints: {paramKey: "objective"|"metric"|"inner_valid_picker"} */
@@ -56,17 +59,7 @@ interface SearchSpaceTableProps {
    * current task, resolved from ``uiSchema.parameter_bounds[task]``.
    * Forwarded per-row to clamp the Range Min/Max NumberInputs. */
   parameterBounds?: Record<string, { min?: number; max?: number }>;
-  /**
-   * P-0109 PR-6c: keys of ``space.*`` entries the user has explicitly
-   * touched (derived from ``tuning_effective.user_set_paths`` in the
-   * Tune-tab snapshot — entries prefixed with ``"space."`` are
-   * stripped to the bare param name). Per row, when the param key is
-   * a member of this set, ``SearchSpaceRow`` renders a "Modified"
-   * badge so users can distinguish their explicit edits from catalog
-   * defaults. ``undefined`` is treated as the empty set (no row gets
-   * the badge — same behaviour as before this PR) so callers that
-   * have not yet wired the snapshot keep working.
-   */
+  /** Keys in the stored space, including Fixed marks, get a Modified badge. */
   userSetSpaceKeys?: ReadonlySet<string>;
 }
 
@@ -92,18 +85,20 @@ export function SearchSpaceTable({
   parameterBounds,
   userSetSpaceKeys,
 }: SearchSpaceTableProps) {
+  const sendField = useSendField();
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
-  // Initialize addedParams from space keys that exist in additionalParams
-  // but not in the base catalog (survives remount)
+  // Include added rows on remount even if a Fixed mark hides them from space.
   const [addedParams, setAddedParams] = useState<string[]>(() => {
     if (!additionalParams) return [];
     const catalogKeys = new Set((catalog ?? []).map((c) => c.key));
-    return additionalParams.filter((p) => p in space && !catalogKeys.has(p));
+    return additionalParams.filter(
+      (p) => (p in space || userSetSpaceKeys?.has(p)) && !catalogKeys.has(p),
+    );
   });
   // The UI schema may arrive after the config (P-0131).
   const lateParams = (additionalParams ?? []).filter(
     (p) =>
-      p in space &&
+      (p in space || userSetSpaceKeys?.has(p)) &&
       !addedParams.includes(p) &&
       !catalog?.some((c) => c.key === p),
   );
@@ -210,7 +205,7 @@ export function SearchSpaceTable({
         step: stepMap?.[key],
         category: groupToCategory(param?.group ?? "model_params"),
       };
-      onChange({ ...space, [key]: entry });
+      onChange(key, entry);
       setExpandedRows((prev) => new Set([...prev, key]));
     } else if (mode === "choice") {
       const param = fullCatalog.find((p) => p.key === key);
@@ -237,11 +232,10 @@ export function SearchSpaceTable({
         choices: initChoices,
         category: groupToCategory(param?.group ?? "model_params"),
       };
-      onChange({ ...space, [key]: entry });
+      onChange(key, entry);
       setExpandedRows((prev) => new Set([...prev, key]));
     } else {
-      const { [key]: _, ...rest } = space;
-      onChange(rest);
+      onChange(key, null);
       setExpandedRows((prev) => {
         const next = new Set(prev);
         next.delete(key);
@@ -253,8 +247,17 @@ export function SearchSpaceTable({
   const updateEntry = (key: string, patch: Partial<SpaceEntry>) => {
     const current = toSpaceEntry(space[key]);
     if (!current) return;
-    const updated = { ...current, ...patch };
-    onChange({ ...space, [key]: updated });
+    const fields = Object.keys(patch) as (keyof SpaceEntry)[];
+    const changed = fields.some((field) => {
+      if (field !== "choices") return patch[field] !== current[field];
+      const { choices } = patch;
+      return (
+        choices?.length !== current.choices?.length ||
+        choices?.some((choice, index) => choice !== current.choices?.[index])
+      );
+    });
+    const field = `${key}:${fields.join(",")}`;
+    sendField(field, changed, () => onChange(key, { ...current, ...patch }));
   };
 
   const handleDistributionChange = (key: string, value: string) => {
