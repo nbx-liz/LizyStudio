@@ -405,6 +405,25 @@ it.each([
   },
 );
 
+it("sends the original minimum while a second save is still unanswered", async () => {
+  const { sent, answer } = mountUnanswered(configWith(), {
+    search_space_catalog: catalog,
+  } as never);
+  openRow("learning_rate");
+  editNumber("learning_rate min", "0.05");
+  editNumber("learning_rate min", "0.07");
+  await answer(false);
+  editNumber("learning_rate min", "0.01");
+
+  // Both edits and the return to the original minimum each need a save.
+  expect(sent).toHaveBeenCalledTimes(3);
+  expect(sent).toHaveBeenLastCalledWith(
+    configWith({ learning_rate: modelRange }),
+  );
+  await answer(true);
+  await answer(true);
+});
+
 it("sends no unchanged edit after refused saves", async () => {
   const { sent, answer } = mountUnanswered(configWith(), {
     search_space_catalog: catalog,

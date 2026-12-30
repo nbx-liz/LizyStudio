@@ -7,12 +7,19 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 
+from lizystudio.api import workspace as ws_api
 from lizystudio.backends.base import BackendAdapter, BackendCore
 from lizystudio.backends.lizyml import LizyMLAdapter
 from lizystudio.backends.lizyml_ui_schema import _SEARCH_SPACE_CATALOG
 from lizystudio.backends.types import TuningDefaults, TuningOverrides
 from tests.lifecycle_seed import reserve_for_launch
-from tests.regression.p0119_harness import Env, join_worker, seed_persisted_job
+from tests.regression.p0119_harness import (
+    Call,
+    Env,
+    Gate,
+    join_worker,
+    seed_persisted_job,
+)
 from tests.regression.test_reg_0799_one_tune_store import URL, env, job_config, put
 from tests.test_retune_api import _make_completed_tune_job, _make_failed_tune_job
 
@@ -53,6 +60,36 @@ def assert_empty_search(env: Env, response: Any) -> None:
     assert "Range or Choice" in error["suggested_fix"]
     assert env.store.list() == []
     assert env.store.active_job_id is None
+
+
+@pytest.mark.parametrize(
+    ("space", "reason"),
+    [
+        (ALL_FIXED, "searches no row"),
+        ({"early_stopping_rounds": FIXED}, "both set the lizyml parameter"),
+    ],
+)
+def test_search_checks_use_the_launch_view(
+    env: Env, monkeypatch: pytest.MonkeyPatch, space: dict[str, Any], reason: str
+) -> None:
+    put(env, {"optuna": {"space": space}})
+    gate = Gate()
+    monkeypatch.setattr(
+        ws_api,
+        "materialize_tuning_for_job",
+        gate.wrap(ws_api.materialize_tuning_for_job),
+    )
+    launch = Call(lambda: env.post(f"{URL}/tune"))
+    gate.wait_reached()
+    # Remove the marks from the live workspace after the launch took its view.
+    put(env, {"optuna": {"space": {"learning_rate": RATE}}})
+    gate.release.set()
+
+    response = launch.result()
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["validation_errors"]
+    assert reason in error["message"]
+    assert env.store.list() == []
 
 
 def test_launch_body_decides_which_rows_are_searched(env: Env) -> None:

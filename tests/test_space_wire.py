@@ -269,6 +269,15 @@ class TestOwnerRules:
         assert ("early_stopping_rounds" in wire) is early_stopping_enabled
         assert ("validation_ratio" in wire) is early_stopping_enabled
 
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_fixed_owner_uses_its_config_value_but_is_not_searched(
+        self, enabled: bool
+    ) -> None:
+        space = {"auto_num_leaves": {"type": "fixed"}, "num_leaves_ratio": RANGE}
+        wire = to_wire_space(space, _config(space, auto_num_leaves=enabled))
+        assert "auto_num_leaves" not in wire
+        assert ("num_leaves_ratio" in wire) is enabled
+
     def test_missing_owner_settings_count_as_lizyml_defaults(self) -> None:
         # lizyml defaults auto_num_leaves and early_stopping.enabled to true,
         # so an absent setting must not drop the dims.
