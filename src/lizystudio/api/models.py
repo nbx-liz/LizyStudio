@@ -149,6 +149,25 @@ class ConfigUpdateResponse(BaseModel):
     validation_errors: list[ValidationEntry]
 
 
+def _omit_schema_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
+class ConfigFromJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str
+    replace: bool = Field(
+        default=False,
+        description="Replace existing workspace inputs. False when omitted.",
+        json_schema_extra=_omit_schema_default,
+    )
+
+
+class ConfigFromJobResponse(ConfigUpdateResponse):
+    data: Literal["kept", "loaded", "loaded_changed"]
+
+
 class ProblemDetails(BaseModel):
     """RFC 9457 error body of the workspace endpoints (P-0110).
 
@@ -189,6 +208,7 @@ class LegacyErrorEnvelope(BaseModel):
 
 _PROBLEM_DESCRIPTIONS: dict[int, str] = {
     400: "Request refused (RFC 9457 Problem Details)",
+    404: "Not found (RFC 9457 Problem Details)",
     409: "Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details)",
     422: (
         "Blocking config validation: application/problem+json VALIDATION_ERROR "

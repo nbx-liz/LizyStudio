@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An endpoint that puts a job's data and settings into the workspace (P-0142, #628).** `POST /api/workspace/config/from-job` takes the id of a completed or failed job. It uses the loaded data when it is the job's, and reads the job's file otherwise; the answer says which, and whether the file has changed since. A completed Tune brings its best values. The Tune settings of the workspace stay, and a request that is refused changes nothing. The `Re-fit` button does not use it yet.
+
 ## [0.14.0] - 2026-12-30
 
 A release about the Tune settings and the local server: a config file carries the Tune settings (P-0139), a search-space row that is not in the saved settings follows the defaults (P-0123), a Tune without a stored metric setting optimizes the metric that its tab shows (P-0141), a Tune with nothing to search or with an unusable Re-tune setting is refused before a job is made (P-0123, P-0140), and a web page from an origin that you did not allow can no longer drive the server (P-0138). The storage format does not change: `STUDIO_FORMAT_VERSION` stays at 2.

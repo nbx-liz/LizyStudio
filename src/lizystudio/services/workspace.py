@@ -28,14 +28,25 @@ from lizystudio.backends.types import (
 _logger = logging.getLogger(__name__)
 
 
-def _same_json(a: Any, b: Any) -> bool:
-    """Equality of JSON values that tells ``0``, ``0.0`` and ``False`` apart."""
+def _same_json(a: Any, b: Any, *, nan_equal: bool = False) -> bool:
+    """Compare JSON values by type and value.
+
+    ``0``, ``0.0`` and ``False`` are distinct.
+    ``nan_equal=True`` treats pairs of float NaNs as equal at any depth.
+    """
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(
+            _same_json(a[key], b[key], nan_equal=nan_equal) for key in a
+        )
     if isinstance(a, list):
-        return len(a) == len(b) and all(map(_same_json, a, b))
+        return len(a) == len(b) and all(
+            _same_json(left, right, nan_equal=nan_equal)
+            for left, right in zip(a, b, strict=True)
+        )
+    if nan_equal and isinstance(a, float) and a != a and b != b:
+        return True
     return bool(a == b)
 
 
@@ -159,6 +170,21 @@ class WorkspaceState:
             self.config = config
             self.tuning_overrides = overrides
 
+    def replace_inputs(
+        self,
+        config: dict[str, Any],
+        overrides: TuningOverrides | None,
+        dataframe: pd.DataFrame,
+        data_ref: DataRef,
+    ) -> WorkspaceState:
+        """Publish the config and data together and return their committed view."""
+        with self._lock:
+            self.config = config
+            self.tuning_overrides = overrides
+            self.dataframe = dataframe
+            self.data_ref = data_ref
+            return copy.copy(self)
+
     # --- Launch inputs (P-0129) ---
 
     def launch_view(self) -> WorkspaceState:
@@ -170,17 +196,23 @@ class WorkspaceState:
         with self._lock:
             return copy.copy(self)
 
-    def has_inputs_of(self, view: WorkspaceState) -> bool:
+    def has_inputs_of(self, view: WorkspaceState, *, nan_equal: bool = False) -> bool:
         """True while the config, the Tune settings and the data equal those
-        of *view* and no reset ran since."""
+        of *view* and no reset ran since.
+
+        Re-fit passes ``nan_equal=True`` to match pairs of float NaNs in the
+        config and Tune settings. The default keeps a stored NaN unequal so
+        a job start still refuses it (P-0140).
+        """
         with self._lock:
             return (
                 self._epoch == view._epoch
                 and self.data_ref == view.data_ref
-                and _same_json(self.config, view.config)
+                and _same_json(self.config, view.config, nan_equal=nan_equal)
                 and _same_json(
                     _tune_intent(self.tuning_overrides),
                     _tune_intent(view.tuning_overrides),
+                    nan_equal=nan_equal,
                 )
             )
 
@@ -249,11 +281,11 @@ class WorkspaceState:
         Fit / tune / retune launchers write three related fields when a
         job finishes: the fit summary, the tune summary, and the active
         job id. This method writes them together, under the workspace lock;
-        ``/workspace/status`` reads them one by one, without it. While a job
-        runs the three do not match: the id names that job, and the summaries
-        are still the previous job's (P-0127). Returns ``False`` without
-        writing when the workspace was reset after the launcher captured
-        *epoch*.
+        ``/workspace/status`` reads them from a view taken under that lock.
+        While a job runs the three do not match: the id names that job, and the
+        summaries are still the previous job's (P-0127). Returns ``False``
+        without writing when the workspace was reset after the launcher
+        captured *epoch*.
         """
         with self._lock:
             if self._is_stale_locked(epoch, kind="record_completion", job_id=job_id):
@@ -306,6 +338,7 @@ def validate_config(ws: WorkspaceState, config: dict[str, Any]) -> list[dict[str
     Normalizes Pydantic v2 error dicts to
     ``{path, message, severity, suggested_fix}`` for the frontend.
     """
+    ws = WorkspaceState.launch_view(ws)
     raw_errors = ws.backend.validate_config(config)
     normalized: list[dict[str, Any]] = []
     for err in raw_errors:

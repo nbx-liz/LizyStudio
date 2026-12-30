@@ -187,6 +187,7 @@
 - **P-0118** (✅ merged to develop 2026-12-22、PR #838 `3596cbe`、0.11.0 で release, Issue #729, PLAN v3-30): 学習のメモリの見積もりが予算（`LIZYSTUDIO_TRAINING_MEMORY_BUDGET_GIB`、既定 4 GiB）を超える Fit と、Tune の試行を、学習の前に止める。残り: W で server と子が使った値の記録（受け入れ条件 8。V は 2026-12-22 に記録済み）、発火率の計測（server の log の `training_memory.decision`）。上流は LizyML#475。
 - **P-0125** (✅ merged to develop 2026-12-23、PR #839 `61e8a66`、0.11.0 で release, Issue #625 closed, PLAN v3-31): 読み込んだデータが job の `data_ref` と違うとき、unpause・retune・resume を始める前に 409 `DATA_MISMATCH` で拒否し、worker が学習の直前にもう一度照合する。
 - **P-0126** (✅ merged to develop 2026-12-23、PR #840 `afb4f77`、0.11.0 で release, Issue #621 closed, PLAN v3-32): 学習の子 process を、それを起動した server とともに終わらせる（Change Gate: 子 process の所有）。
+- **P-0142** (🚧 実装中、Issue #628, PLAN v3-49): Jobs 画面の `Re-fit` で、job のデータと設定を Workspace に読み込む。server の API と画面の 2 つの PR に分ける（Change Gate: API・画面間のデータフロー・共有状態の不変条件）。
 - **P-0140** (✅ merged to develop 2026-12-29、PR #915 `d2f2545`、0.14.0 で release, Issue #804 closed, PLAN v3-48): 使えない `tuning.re_tune` を持つ Tune を、job を作る前に 422 で断り、理由を Tune の tab に残す（Change Gate: API の拒否、Protocol）。
 - **P-0141** (✅ merged to develop 2026-12-29、PR #914 `f8db0a3`、0.14.0 で release, Issue #896 closed, PLAN v3-47): Tune の指標を選んでいないとき、job は画面に出ている指標を最適化する。回帰は `rmse`、多クラスは `auc` を server の既定にする（Change Gate: 既定の値）。
 - **P-0123** (✅ merged to develop 2026-12-29、PR #912 `f9673b2`、0.14.0 で release, Issue #788 closed, PLAN v3-46): 探索範囲は、利用者が触った行だけを保存する。既定で探索する行を Fixed にでき、探索する行が残らない Tune は始める前に断る（Change Gate: 共有状態の不変条件）。

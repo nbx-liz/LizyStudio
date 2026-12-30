@@ -188,6 +188,14 @@ class JobStore(JobStoreLifecycle):
         """Load a job by ID, or ``None``. See :meth:`JobMetadataStore.get`."""
         return self._meta.get(job_id)
 
+    def read_row(self, job_id: str) -> Job | None:
+        """Read a job without opening result files."""
+        return self._meta.read_row(job_id)
+
+    def read_best_params(self, job_id: str) -> dict[str, Any] | None:
+        """Read the best values from the job's Tune result."""
+        return self._meta.read_best_params(job_id)
+
     def list(
         self,
         *,

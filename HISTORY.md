@@ -8184,3 +8184,140 @@ P-0139 の INV-TS3 の例（回帰の `r2` に明示の `minimize` は、書き�
 - Codex critique: 4 round。最後の round で APPROVE（軽微 1 件は、言葉だけを直した）。
 - 2026-12-29 **Accepted**（owner、[#896 comment 8178095168](https://github.com/nbx-liz/LizyStudio/issues/896#issuecomment-8178095168)）。
 - **Implementation（2026-12-29）:** PR #914（`f8db0a3`、2026-12-29 merge、0.14.0 で release）で実装した。
+
+### P-0142: Re-fit は、job のデータと設定を Workspace に読み込む（Change Gate: API・画面間のデータフロー・共有状態の不変条件、Issue #628）
+
+- **Date**: 2026-12-30
+- **Status**: Accepted
+- **Related**: Issue #628、P-0089（終わった job は lock しない）、P-0125（データの照合）、P-0127（開き直しで job に戻る）、P-0129（Workspace の lock と `launch_view`）、P-0131（Config 全体の置き換え）、P-0138（読める path）、P-0139（Tune の設定の置き場所）
+
+Gate-category: shared-state-invariant
+
+#### Purpose
+
+Jobs 画面の `Re-fit` は、job の設定を Workspace に読み込むボタンである（BLUEPRINT §4.3.3）。いまは `/` に移るだけで、渡した `refitJobId` を読む側がない。完了した job でも失敗した job でも、利用者には何も起きないように見える。
+
+owner の決定（2026-12-30、[#628 comment 8193579659](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8193579659)）:
+
+1. job のデータと設定を読み込む。job のデータが読み込まれていなければ、job が使ったファイルを読む。中身が変わっていたら、いまの中身を読み込み、違うことを知らせる。ファイルがなければ何も変えず、先にデータを読み込むよう案内する。
+2. 完了した Tune の job では、最良の値を入れる（Workspace の `Apply to Fit` と同じ結果）。失敗した Tune では、元の設定を入れる。Tune の tab の設定は変えない。
+3. Workspace にデータか設定があるときだけ、置き換える前に確認する。
+4. Workspace が開いたときにする自動の補正は、Re-fit のあとも残す（[comment](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8194540100)）。
+
+#### 測定（`bf3cf45`、いまの API で）
+
+| 確かめたこと | 結果 |
+|---|---|
+| 完了した Fit の job と、失敗した Tune の job の config から `tuning` を除いて `PUT /config` する | 200。`GET /config` は、`tuning` を除いて送ったものと等しい。`tuning` は PUT の前と等しい |
+| データを読み込んでいない Workspace に、job の config を PUT する | 200。`has_data` は false のままで、config だけが入る |
+| 読める範囲の外にある upload の一時ファイルを `POST /data/path` で読む | 400。reset のあとは、ファイルも消えている |
+| lizyml 0.15、0.20、0.21、0.24 で作った job の config（各 3 件、一時停止中の Tune を含む）を検証する | すべて通る |
+
+#### 設計
+
+**server。** `POST /api/workspace/config/from-job` を足す。body は `{"job_id": "…", "replace": false}`（`replace` は省けて、既定は false。知らない項目は断る）。データと config を 1 つの要求で置き換える。
+
+1. job の行だけを読む（結果の file は開かない）。ないか、行が読めなければ 404 `JOB_NOT_FOUND`。状態が `completed` か `failed` でなければ 400 `JOB_NOT_REFITTABLE`。
+2. Workspace を lock している job があれば 409 `WORKSPACE_LOCKED`（`require_config_unlocked`。`paused` を含み、P-0089 のとおり、終わった job は slot を離す前でも lock しない）。
+3. `launch_view()` で Workspace の写しを 1 つ取り、以降はこの写しだけを見る。`replace` が false で、写しにデータか config があれば、409 `WORKSPACE_NOT_EMPTY`。
+4. config を作る。job の config の写しから `tuning` を除く。完了した Tune だけは、結果の file を読み、`Apply to Fit`（`buildFitConfig`）と同じに、`model.params` に最良の値を重ね、`training.early_stopping.inner_valid_explicit` を `false` にする（途中の object がなければ作り、ほかの項目は残す）。結果がない、読めない、または最良の値が object でないときは 409 `JOB_RESULT_UNAVAILABLE`。Fit と失敗した Tune では、結果を読まず、この 2 つも変えない。
+5. データを決める。上から順に、最初に当てはまるものを使う。
+   1. 写しのデータが job のデータと一致する（P-0125 の照合）。そのまま使う。answer の `data` は `kept`。
+   2. job の `data_ref.path` のファイルを読む。`source_type` が `path` なら `resolve_user_path` が返す path を読む。`upload` なら、この Workspace が持つ一時ファイル（`is_tracked_temp_file`）のときだけ読み、元のファイル名と `source_type` を保つ。job のデータと一致すれば `loaded`、しなければ `loaded_changed`。どちらでも、保存する `data_ref` は job のものを写さず、読んだデータと実際の path から `make_data_ref` で作る。
+   3. ファイルがない、読める範囲の外、または持っていない一時ファイルなら、409 `JOB_DATA_UNAVAILABLE`。`detail` は、job のデータを Workspace に読み込んでから Re-fit し直すことを、ファイル名を挙げて伝える。中身が読めないときと大きすぎるときは、いまの読み込みと同じ 400 `FILE_INVALID`。
+6. config の `data.path` を、使うデータの path にする。使うデータとその `data_ref` を入れた写しの上で `validate_config` を動かす。error があれば、いまの `PUT /config` と同じ形の 422。warning は answer の `validation_errors` に入れる。
+7. 保存する。`workspace_write`（config の lock、受け付けたときの epoch）の中で、`replace` が false なら Workspace がまだ空であることを確かめ（空でなければ `WORKSPACE_NOT_EMPTY`）、入力が写しと同じであること（`has_inputs_of`）を確かめる。違えば 409 `WORKSPACE_CHANGED`。通れば、`absorb_legacy_tuning` を通した config、Tune の設定、データ、`data_ref` を、1 回の Workspace の lock の中でまとめて入れ替え、同じ lock の中で答えのための写しを取る。
+
+answer は `{"config": …, "validation_errors": […], "data": "kept" | "loaded" | "loaded_changed"}`。`config` は、7 で取った写しから作る、`GET /config` と同じ形の stored view（残した Tune の設定があれば `tuning` に出る）。
+
+**読む側。** 分割の preview（`GET /data/split-preview`）と `GET /status` は、いまは config とデータを別々に読む。`validate_config`（`POST /config/validate`、`PUT /config` などが使う）も、受け取った config を確かめる間に、`data_ref` の行数とデータの中身を別々に読む。3 つとも、1 つの `launch_view()` から読むように変え（検証は `validate_config` の入り口で写しを取る）、片方だけ新しい組で答えないようにする。ほかの読み口は、データだけか config だけを読む。
+
+**不変条件。**
+
+- **INV-RF1:** 2xx 以外で終わった要求は、Workspace のデータ、config、Tune の設定を 1 つも変えない。
+- **INV-RF2:** 2xx で終わった要求は、互いに検証しあったデータと config を同時に入れる。ほかの要求が、片方だけ新しい Workspace を見ることはない。ファイルの読み込みと照合は lock の外で行い、その間に入力が変わったら保存しない。
+- **INV-RF3:** 保存してある Tune の設定（`tuning_overrides` と `re_tune`）は、どの job の Re-fit でも、そのあとの Fit の設定の自動の補正でも変わらない。
+- **INV-RF4:** `replace` が false の要求は、データか config のある Workspace を置き換えない。
+
+**画面。** Jobs の `Re-fit` は次の順に動く。終わるまで、ボタンは押せない。
+
+1. 同じ tab で、離れた Workspace が始めた config の書き込み（write funnel の待ち行列と、実行中の PUT、取り込み）が、答えを cache に入れ終わるまで待つ。funnel は、離れたあとも待ち行列を最後まで送るためである。待つ条件は、いまの `whenWritesSettle`（待ち行列、実行中の PUT、取り込みなどの hold がすべて終わる）で、前の画面の funnel のものを、離れたあとも待てる場所に残す。`enqueueWrite` の答えは、離れた時点で `aborted` になるので使わない。Fit と Tune の開始の要求も config を保存するので、同じ tab で押したものは、押したときから（送る前に config を読み直している間も含めて）答えが届くまで、同じく待つ（始まった job があれば、Re-fit は `WORKSPACE_LOCKED` で断られる）。
+2. `replace: false` で 1 回送る。`WORKSPACE_NOT_EMPTY` なら、データと設定を置き換えること、Undo で戻せないことを示して確認する。Cancel なら終わる。続けるなら `replace: true` で 1 回送る。
+3. 成功したら、config、データの列、Tune の snapshot、status の cache の読み込みを止めて捨て、`/` に移る。Workspace は、開き直したときと同じ処理で server の状態を読む（preview と分割の preview は cache を使わず、開いたときに読む）。Workspace が開いたあとにする Fit の設定の自動の補正（write funnel の `auto-reset`、評価指標の補い、Tune の tab を開いたときの inner validation の補正）は、PUT に `tuning` を載せない。`tuning` のない PUT は保存してある Tune の設定を保つという、いまの決まりをそのまま使う。router state も query も使わないので、再読み込みしても置き換えは繰り返されない。`loaded_changed` なら、データが job のときと違うことを warning の toast で知らせる。
+4. 失敗したら Jobs 画面に残り、理由を toast で示す。`WORKSPACE_LOCKED` は、いまの決まり（BLUEPRINT §6.3）の info の toast にする。
+
+Results 欄は変えない。`?job_id=` のない `/` は、いまと同じく、Workspace が最後に始めた job（`current_job_id`）を示す。
+
+#### 発火率
+
+設計 4（完了した Tune だけ結果の file を読む）、設計 5 の 1（一致すればファイルを読まない）、設計 3 の断り（空のときだけ確認なしで通す）は、仕事を省くか、条件を満たす入力だけを通すものに当たる。
+
+Firing rate: unmeasurable before implementation (no Re-fit has ever reached the server, because the button sends nothing today, so no history of requests with their Workspace state exists; measurable when a release counts, per evaluation, whether the job is a completed Tune, the outcome of the data match and that of each check for an empty Workspace)
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 読み込まれているデータが job のデータと一致する（母集団: 設計 5 の 1 の照合の回数） | no | not measured: Re-fit の履歴がない | — | — |
+| 完了した Tune の job である（母集団: 設計 4 に届いた要求） | no | not measured: 同上 | — | — |
+| 最初の確認で、Workspace にデータも config もない（母集団: `replace: false` で設計 3 に届いた要求） | no | not measured: 同上 | — | — |
+| 保存の直前の確認で、まだ空である（母集団: `replace: false` で設計 7 に届いた要求） | no | not measured: 同上 | — | — |
+
+条件が外れたときは、設計のとおり、ファイルを読む（`loaded`、`loaded_changed`、`JOB_DATA_UNAVAILABLE`、`FILE_INVALID`）、`WORKSPACE_NOT_EMPTY` で断る、結果の file を読まない、のいずれかになる。
+
+#### 覆えない範囲
+
+- **Workspace の自動の補正。** Workspace は、開いたときに、task に合わない objective と metric、CV に合わない inner validation、空の評価指標を、いまも自動で直して保存する。`features` に `exclude` や `categorical` のない config では、Fit のときに列の分析の提案を入れる。再読み込み、取り込み、`Apply to Fit` でも同じで、P-0131 が残すと決めた動きである。owner は、Re-fit でも残すと決めた。このような config を持つ job（API で作った job や、評価指標が空の job）では、開いたあとに既定の値が入る。画面から作った job の config には、直すものがない。CHANGELOG と BLUEPRINT に書く。
+- **upload した、いまは一時ファイルのない job で、更新したデータを使うこと。** 読み込んだデータが job のものと一致しないと `JOB_DATA_UNAVAILABLE` になる。別のデータを job のデータと取り違えないためである。config を書き出して取り込むことはできるが、取り込みは Tune の設定も置き換える。
+- **データの列が変わり、設定が合わなくなったとき。** 目的変数の列がないなどの食い違いは、いまの読み込みと同じく、Fit を始めるときに分かるものがある。Re-fit は、`PUT /config` が断るものだけを断る。
+- **古い job のデータの照合。** P-0125 より前の fingerprint は、列名と、bit が同じ数値の型の違いを見分けない。それだけが変わったデータは、P-0125 と同じく、一致と扱われる。
+- **upload したデータの表示。** server は `source_type` と元のファイル名を保つが、開き直した Workspace は、いまの再読み込みと同じく、Path の欄に一時ファイルの path を示す。
+- **別の tab や API からの、あとからの書き込み。** Re-fit のあとに届けば、いまと同じく、その書き込みが残る。前の画面で始めたデータの読み込みが、Re-fit のあとに終わったときも同じである。
+- **幅の狭い画面で、読み終わる前に tab を切り替えたとき。** Data の欄が空のままになる、Fit が押せないなど、再読み込みでも起きるいまの不具合は、#918 で直す（owner の決定）。
+- **利用者の編集の保存。** 利用者が画面で設定を変えたときの PUT は、いまと同じく `GET /config` の `tuning` を一緒に送る。API で保存した `evaluation_metrics` の明示の `null` は view に出ないので、「未設定」に変わる。どちらも既定が使われ、Tune の動きは同じである。
+- 残した Tune の設定が、読み込んだ config の task と合わないことがある。`Apply to Fit` と同じである。
+
+#### 互換性
+
+新しい API と、いまは何もしないボタンの動きを足す。保存する形式、job、いまの API の形と、1 つずつ呼んだときの動きは変わらない。変わるのは、同時に入れ替えがあったときの答えである。`GET /status` のデータと config の項目（`active_job` は別に読む）、`GET /data/split-preview`、config を受け取って確かめる処理が、1 つの時点の Workspace で答える。自動の補正の PUT は `tuning` を載せなくなるが、保存される設定は、上の明示の `null` が残ることのほかは変わらない。版は次の minor（v0.15.0）。
+
+文書: BLUEPRINT の Re-fit の動作（§4.3.3）、API の表、lock・config 全体の置き換え・error の決まり。`docs/api.md`（型と、新しい error code 5 つ）。CHANGELOG。OpenAPI の型を作り直す。
+
+#### Test の扱い
+
+- `JobDetail.test.tsx` の 2 件（`navigates to workspace for re-fit` と `navigates to workspace with refitJobId for failed job Re-fit`）は、誰も読まない router state を渡すことを確かめている。不具合そのものを守る test なので、API を送って `/` に移ることの確認に変える。
+- `frontend/tests/e2e/jobs-refit.spec.ts` の `UI: Re-fit button on a completed job navigates to the Workspace` は、データのある Workspace で押してすぐ移ることを見ている。確認が挟まるので、受け入れ条件 9 の test に変える。同じ file の API の 2 件は変えない。
+
+#### Alternatives considered
+
+- **`/?refit_job_id=` を渡し、Workspace が `GET /jobs/{id}/config`、`POST /data/path`、`PUT /config` を順に送る。** 途中で失敗すると、データだけが変わった Workspace が残る。いま画面が読む job と status の answer では、job のデータと同じかどうかも決められない。再読み込みのたびに置き換えが走ることも防がなければならない。
+- **画面が status を見てから確認する。** 見たあとに別の書き込みが入ると、確認なしで消してしまう。server が空かどうかを決めれば、間が空かない。
+- **config だけを入れ、データは利用者に任せる。** BLUEPRINT は data を含む全体の反映を求めており、owner も選ばなかった。
+- **ボタンをなくす。** owner が採らなかった（2026-11-29）。
+
+#### 受け入れ条件
+
+比べる config は、どの行も、`GET /config` から `tuning` を除いたものと、期待する config の `data.path` を、使ったデータの path に置き換えたものである。
+
+1. **Fit の job。** 完了した job と失敗した job のそれぞれで、Workspace を別のデータと設定に変えてから Re-fit すると、データは job のもの、config は job の config と等しく、`data` は `loaded`。job のデータが読み込まれていれば `kept` で、`data_ref` は変わらない。別の path から読んだ同じ中身のデータでも `kept`。answer の `config` は、`tuning` も含めて、直後の `GET /config` と等しい。
+2. **Tune の job。** 完了した Tune では、config は同じ job の `buildFitConfig` が作るものと等しく（同じ入力の表を、server と画面の両方の test で使う）、`inner_valid_explicit` を `true` にして始めた Tune でも `false` になる。失敗した Tune では、`true` の印も含めて元の設定のままである。どちらも、前もって保存した探索範囲、試行回数、`re_tune` が変わらない。
+3. **結果の壊れた job。** 完了した Tune の結果の file がない、JSON でない、最良の値が object でない、の 3 つは、どれも 409 `JOB_RESULT_UNAVAILABLE`。別のデータ、config、Tune の設定を入れて始め、断ったあとに 3 つとも前のままである。JSON の壊れた job は一覧に出ないので、3 つとも API を直接呼ぶ。Fit の job と失敗した Tune は、結果の file が壊れていても Re-fit できる。
+4. **データ。** Workspace に別のデータを読み込んだ状態で始める。
+   - 行数と列数を変えずに 1 つの値を変えたファイル: 200、`loaded_changed`、preview に新しい値が出る。`data_ref.fingerprint` は新しいデータのもので、そのまま Fit すると完了する。
+   - ファイルがない、読める範囲の外へ出る symlink、隠し directory の中、持っていない upload の一時ファイル（ファイルは、読める範囲の中の見える場所にある）、reset のあとの upload: 409 `JOB_DATA_UNAVAILABLE`、`detail` にファイル名がある。
+   - 読めない中身、読みながら上限を超える CSV、読んだあとの上限の確認で超えるデータ: 400 `FILE_INVALID`。
+   - 持っている upload の一時ファイル（読める範囲の外にある）: 200、`loaded`、元のファイル名と `source_type`。
+   - 行数が `n_splits` より少なくなったファイル（いま読み込まれているデータは十分な行数）: 422。
+5. **断るとき。** Re-fit できる job を選び、別の job が pending、running、`paused` のとき、どれも 409 `WORKSPACE_LOCKED`。終わった job がまだ slot を持っているときは通る。`cancelled`、pending、running、`paused` の job を選ぶと 400、ない job は 404。4 と 5 の断りでは、データ、config、Tune の設定が前のままである。
+6. **空の Workspace。** `replace: false` は、データだけ、config だけのどちらでも 409 `WORKSPACE_NOT_EMPTY`、空なら 200。空と見たあと、保存の前に別の要求がデータか config を入れると、`WORKSPACE_NOT_EMPTY` で断り、入れたものが残る。
+7. **間に入る操作。** `replace: true` の要求を、読み終えて保存する前で止め、次を 1 つずつ行う。どれも、間に行ったものがそのまま残り、そのあとの新しい Re-fit は成功する: reset（`WORKSPACE_RESET`）、config の保存、`PUT /config/tuning-overrides` だけ、データの読み込み（どれも `WORKSPACE_CHANGED`）、job の開始（保存を試みるまで job を終わらせない。`WORKSPACE_LOCKED`）。読む間に Re-fit の保存を挟んでも、次の 3 つは、古い組か新しい組のどちらかだけで答える。分割の preview は、行数と fold の数がどちらも違う 2 つの `kfold` の組を使い、分割の設定を読んだあと行数を数える前に保存を挟む。答え全体が、どちらかの組だけの答えと等しい。status は、データだけがあって config のない Workspace から始め、2 つのデータの形を変え、`has_config` を読んだあと `data_ref` を読む前に保存を挟む。答えは、（false、古い形）か（true、新しい形）のどちらかだけである。`POST /config/validate` は、body に config を載せて呼び、行数を見たあと目的変数の値を見る前に保存を挟む。古いデータは行が少なく目的変数が正、新しいデータは行が多く目的変数に 0 があり、body は MAPE と、新しいデータでだけ足りる fold の数を持つ。答え全体が、古いデータだけで検証した答えか、新しいデータだけで検証した答えのどちらかと等しい。
+8. **画面（Vitest）。** 空なら 1 回送って移る。`WORKSPACE_NOT_EMPTY` なら確認を出し、Cancel ではそれ以上送らず、続けると `replace: true` で 1 回送る。続けて 2 回押しても増えない。失敗では移らず、理由を示す。`loaded_changed` では warning の toast が出る。離れた Workspace の PUT が 1 つ止まり、もう 1 つ待っている間に押すと、2 つが終わるまで送らず、移ったあとの画面は Re-fit の config を示す。取り込みの答えが遅れているとき、Fit を押して、送る前の `GET /config` が止まっているとき、Fit の開始の答えが遅れているときも、それが終わるまで送らない。
+9. **browser test。** 画面から作った Fit の job（既定と違う目的変数、除いた列、fold の数、`learning_rate`）のあと、別のデータと設定に変え、Jobs で Re-fit して確認を続ける。2 つのデータは、列名と preview の値が違い、別のデータの列と preview は、前の Workspace で一度表示しておく。移った直後の画面で、Workspace の各欄、preview の値、Model の欄の列の選択肢が job のものになり、再読み込みしても同じで、そこまで `PUT /config` は 1 回も送られない。そのまま Fit した新しい job の config は、元の job の config と等しい。
+   - Feature Weights を使う config の job で確かめる。前のデータには、job のデータにない列があり、その列は、job の config でも除かれず、目的変数でも重みの付いた列でもない（古い一覧が残っていれば、移ったあとも選べる）。Re-fit の前に、Model の欄でその列が選択肢に出ることを見て、cache に入れておく。移る前から、移ったあとに Model の欄が送る最初の列の一覧の答えを止める。止めている間、Feature Weights は on で欄が見えていて、列を足すボタンは出ない。答えを通すとボタンが出て、選択肢は job のデータの列になる。
+   - 決定 4 の補正は、Re-fit のあとも 1 つずつ働く。server の検証は通る config で、評価指標が空、`model.params.objective` がない、`model.params.metric` がない、inner validation が CV に合わない、の 4 つのそれぞれを Re-fit し、開いたあとに直した値が保存される。前もって `PUT /config/tuning-overrides` で `n_trials: 7` と `evaluation_metrics: null` を保存しておくと、4 つのどれでも、また、inner validation のない config を Re-fit して Tune の tab を開いたときの補正でも、保存のあとの `tuning-snapshot` の `user_set_paths` に 2 つとも残り、値も変わらない。
+10. **古い版の job。** lizyml 0.15、0.20、0.21、0.24 の fixture のそれぞれで、完了した Fit と完了した Tune を、`data_ref.path` を test のデータに付け替えて Re-fit し、保存された config（Tune は最良の値を含む）が期待と等しい。
+11. BLUEPRINT、`docs/api.md`、CHANGELOG、OpenAPI の型が実装と同じに書いている。
+
+#### Decision
+
+- Codex critique: 8 round。最後の round で APPROVE（指摘なし）。
+- 2026-12-30 **Accepted**（owner、[#628 comment 8207464659](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8207464659)）。
+- 実装は 2 つの PR に分ける。server（受け入れ条件 1〜7 と 10）と、画面（8 と 9）。11 は、それぞれの PR で書く。

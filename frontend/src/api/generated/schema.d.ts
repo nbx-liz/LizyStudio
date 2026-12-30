@@ -322,6 +322,26 @@ export interface paths {
         patch: operations["config_patch_api_workspace_config_patch"];
         trace?: never;
     };
+    "/api/workspace/config/from-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Config From Job
+         * @description Put a completed or failed job's inputs into the workspace for Re-fit.
+         */
+        post: operations["config_from_job_api_workspace_config_from_job_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/config/tuning-snapshot": {
         parameters: {
             query?: never;
@@ -1446,6 +1466,30 @@ export interface components {
             other_proba?: components["schemas"]["ComparisonGroupStats"] | null;
         } & {
             [key: string]: unknown;
+        };
+        /** ConfigFromJobRequest */
+        ConfigFromJobRequest: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Replace
+             * @description Replace existing workspace inputs. False when omitted.
+             */
+            replace?: boolean;
+        };
+        /** ConfigFromJobResponse */
+        ConfigFromJobResponse: {
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /** Validation Errors */
+            validation_errors: components["schemas"]["ValidationEntry"][];
+            /**
+             * Data
+             * @enum {string}
+             */
+            data: "kept" | "loaded" | "loaded_changed";
         };
         /**
          * ConfigPatchResponse
@@ -3009,6 +3053,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    config_from_job_api_workspace_config_from_job_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigFromJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigFromJobResponse"];
+                };
+            };
+            /** @description Request refused (RFC 9457 Problem Details) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found (RFC 9457 Problem Details) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Conflict, e.g. WORKSPACE_LOCKED or JOB_CONFLICT (RFC 9457 Problem Details) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Blocking config validation: application/problem+json VALIDATION_ERROR with validation_errors (RFC 9457 Problem Details). A request body that fails to parse answers application/json with the legacy error envelope instead. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                    "application/json": components["schemas"]["LegacyErrorEnvelope"];
                 };
             };
         };

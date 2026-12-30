@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from copy import copy
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,13 +39,19 @@ from lizystudio.api.errors import (
     FileInvalidError,
     InvalidPatchError,
     JobConflictError,
+    JobNotFoundError,
+    JobNotRefittableError,
     PathNotFoundError,
     ValidationError,
+    WorkspaceChangedError,
     WorkspaceNoConfigError,
     WorkspaceNoDataError,
+    WorkspaceNotEmptyError,
 )
 from lizystudio.api.models import (
     ColumnsResponseModel,
+    ConfigFromJobRequest,
+    ConfigFromJobResponse,
     ConfigPatchResponse,
     ConfigUpdateResponse,
     DataLoadResponse,
@@ -102,6 +109,7 @@ from lizystudio.services.workspace import (
     validate_nonempty_search_for_tune,
     validate_search_space_for_tune,
 )
+from lizystudio.services.workspace_refit import refit_config, refit_data
 from lizystudio.ws.progress import ProgressBroadcaster
 
 router = APIRouter(route_class=ArrivalEpochRoute)
@@ -166,17 +174,20 @@ def workspace_status(
     once the job has ended, and a paused Tune keeps it over a restart.
     """
     holder = job_store.slot_holder()
+    view = ws.launch_view()
+    has_config = bool(view.config)
+    data_ref = view.data_ref
     return {
-        "has_data": ws.dataframe is not None,
-        "has_config": bool(ws.config),
-        "has_result": ws.workspace_fit_result is not None,
+        "has_data": view.dataframe is not None,
+        "has_config": has_config,
+        "has_result": view.workspace_fit_result is not None,
         "data_ref": {
-            "filename": ws.data_ref.filename,
-            "shape": ws.data_ref.shape,
+            "filename": data_ref.filename,
+            "shape": data_ref.shape,
         }
-        if ws.data_ref
+        if data_ref
         else None,
-        "current_job_id": ws.current_job_id,
+        "current_job_id": view.current_job_id,
         "active_job": None if holder is None else asdict(holder),
         "files_root": str(security.ALLOWED_FILES_ROOT),
     }
@@ -386,6 +397,7 @@ def data_split_preview(
     Requires both data and config (with ``split.method`` and ``split.n_splits``)
     to be set in the workspace.
     """
+    ws = ws.launch_view()
     if ws.dataframe is None:
         raise WorkspaceNoDataError()
     if not ws.config:
@@ -483,6 +495,56 @@ def config_update(
     # GET /config uses, never the request body. ``validation_errors``
     # stays the result for the submitted body, computed before absorb.
     return {"config": get_legacy_config_view(ws), "validation_errors": errors}
+
+
+@router.post(
+    "/config/from-job",
+    response_model=ConfigFromJobResponse,
+    responses=problem_responses(400, 404, 409, 422),
+)
+def config_from_job(
+    body: ConfigFromJobRequest,
+    ws: WorkspaceState = Depends(get_workspace),
+    job_store: JobStore = Depends(get_job_store),
+    epoch: int = Depends(arrival_epoch),
+) -> dict[str, Any]:
+    """Put a completed or failed job's inputs into the workspace for Re-fit."""
+    job = job_store.read_row(body.job_id)
+    if job is None:
+        raise JobNotFoundError(body.job_id)
+    if job.status not in ("completed", "failed"):
+        raise JobNotRefittableError(body.job_id)
+    require_config_unlocked(job_store)
+    view = ws.launch_view()
+    if not body.replace and (view.dataframe is not None or view.config):
+        raise WorkspaceNotEmptyError()
+
+    config = refit_config(job_store, job)
+    dataframe, data_ref, outcome = refit_data(view, job.data_ref)
+    data_section = config.get("data")
+    config["data"] = {
+        **(data_section if isinstance(data_section, dict) else {}),
+        "path": data_ref.path,
+    }
+    candidate = copy(view)
+    candidate.dataframe = dataframe
+    candidate.data_ref = data_ref
+    errors = validate_config(candidate, config)
+    _raise_if_blocking(errors)
+
+    with workspace_write(ws, job_store, epoch=epoch):
+        if not body.replace and (ws.dataframe is not None or ws.config):
+            raise WorkspaceNotEmptyError()
+        if not ws.has_inputs_of(view, nan_equal=True):
+            raise WorkspaceChangedError()
+        committed = ws.replace_inputs(
+            *absorb_legacy_tuning(ws, config), dataframe, data_ref
+        )
+    return {
+        "config": legacy_config_from_view(committed),
+        "validation_errors": errors,
+        "data": outcome,
+    }
 
 
 @router.patch(

@@ -75,7 +75,36 @@ class WorkspaceNoDataError(StudioError):
 
 class JobNotFoundError(StudioError):
     def __init__(self, job_id: str) -> None:
+        job_id = job_id.encode("utf-8", errors="backslashreplace").decode("utf-8")
         super().__init__("JOB_NOT_FOUND", f"Job not found: {job_id}", 404)
+
+
+class JobNotRefittableError(StudioError):
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            "JOB_NOT_REFITTABLE",
+            f"Job {job_id} must be completed or failed to Re-fit",
+            400,
+        )
+
+
+class JobResultUnavailableError(StudioError):
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            "JOB_RESULT_UNAVAILABLE",
+            f"The Tune result for job {job_id} is unavailable. Nothing was changed.",
+            409,
+        )
+
+
+class JobDataUnavailableError(StudioError):
+    def __init__(self, filename: str) -> None:
+        super().__init__(
+            "JOB_DATA_UNAVAILABLE",
+            f"The job's data file {filename} is unavailable. Nothing was changed. "
+            "Load that data in the Workspace and then use Re-fit again.",
+            409,
+        )
 
 
 class JobNotCompletedError(StudioError):
@@ -141,6 +170,24 @@ class WorkspaceResetError(StudioError):
         super().__init__(
             "WORKSPACE_RESET",
             "The workspace was reset during this request; nothing was saved",
+            409,
+        )
+
+
+class WorkspaceNotEmptyError(StudioError):
+    def __init__(self) -> None:
+        super().__init__(
+            "WORKSPACE_NOT_EMPTY",
+            "The workspace already has data or a config. Nothing was replaced.",
+            409,
+        )
+
+
+class WorkspaceChangedError(StudioError):
+    def __init__(self) -> None:
+        super().__init__(
+            "WORKSPACE_CHANGED",
+            "The workspace changed during Re-fit. Nothing was replaced.",
             409,
         )
 

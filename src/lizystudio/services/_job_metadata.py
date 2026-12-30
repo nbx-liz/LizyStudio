@@ -322,6 +322,48 @@ class JobMetadataStore:
                 pass
             raise
 
+    def read_row(self, job_id: str) -> Job | None:
+        """Read only the job row, treating an unreadable row as absent."""
+        if job_id in ("", ".", "..") or Path(job_id).name != job_id:
+            return None
+        try:
+            job_id.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        try:
+            job = self.load_meta_job(job_id)
+            ref = job.data_ref
+            if (
+                ref.source_type not in ("path", "upload")
+                or not isinstance(ref.path, str)
+                or not isinstance(ref.filename, str)
+                or not isinstance(ref.fingerprint, str)
+                or len(ref.shape) != 2
+                or any(type(size) is not int for size in ref.shape)
+            ):
+                raise ValueError(f"Damaged data_ref of job {job_id}")
+        except FileNotFoundError:
+            return None
+        except Exception:  # noqa: BLE001
+            _logger.warning("Could not read job row %r", job_id, exc_info=True)
+            return None
+        return job
+
+    def read_best_params(self, job_id: str) -> dict[str, Any] | None:
+        """Read the best values without deserialising the full Tune result."""
+        try:
+            result = read_job_json(self.path_for(job_id, "tune_result"))
+        except Exception:  # noqa: BLE001
+            _logger.warning(
+                "Could not read Tune result for job %r", job_id, exc_info=True
+            )
+            return None
+        best_params = result.get("best_params")
+        if not isinstance(best_params, dict):
+            _logger.warning("No best_params object in Tune result for job %r", job_id)
+            return None
+        return best_params
+
     def list(
         self,
         *,
