@@ -100,7 +100,12 @@ afterEach(async () => {
 function loadJob(data: "loaded" | "loaded_changed" = "loaded") {
   server.hasData = true;
   server.config = copy(BOTH);
-  return { config: server.config, data, validation_errors: [] };
+  return {
+    config: server.config,
+    contents_id: "contents-2",
+    data,
+    validation_errors: [],
+  };
 }
 
 function openRoute(path: "/" | "/jobs" = "/jobs") {

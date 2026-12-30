@@ -25,6 +25,9 @@ export interface paths {
          *     ``active_job`` is the job that locks the workspace, whatever launched it
          *     (P-0129): the writes below refuse for exactly this job. It is ``null``
          *     once the job has ended, and a paused Tune keeps it over a restart.
+         *
+         *     ``contents_id`` is the value to send in X-Workspace-Contents.
+         *     ``refit_running`` tells whether any Re-fit request is in progress.
          */
         get: operations["workspace_status_api_workspace_status_get"];
         put?: never;
@@ -59,6 +62,8 @@ export interface paths {
          *
          *     P-0129: a launch can take the slot between (2) and (3), from the
          *     workspace that is about to be cleared; (1) and (2) then run again.
+         *
+         *     The reset invalidates the old X-Workspace-Contents value.
          */
         post: operations["workspace_reset_api_workspace_reset_post"];
         delete?: never;
@@ -87,6 +92,8 @@ export interface paths {
          *
          *     P-0129: refused with 409 ``WORKSPACE_LOCKED`` while a job is pending or
          *     running. A paused Tune admits it, because it needs the data to resume.
+         *
+         *     Returns the load's new ID for X-Workspace-Contents.
          */
         post: operations["data_load_path_api_workspace_data_path_post"];
         delete?: never;
@@ -107,6 +114,8 @@ export interface paths {
         /**
          * Data Upload
          * @description Upload a CSV/Parquet file. Locked like ``POST /data/path`` (P-0129).
+         *
+         *     Returns the upload's new ID for X-Workspace-Contents.
          */
         post: operations["data_upload_api_workspace_data_upload_post"];
         delete?: never;
@@ -299,6 +308,8 @@ export interface paths {
          *     clear toast and re-sync. A job that has ended locks nothing, even
          *     before the runner frees its slot, so a re-fit right after a fit is
          *     not refused.
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents.
          */
         put: operations["config_update_api_workspace_config_put"];
         post?: never;
@@ -318,6 +329,8 @@ export interface paths {
          *
          *     P-0129: the config is read and written in one step, so a patch cannot
          *     undo another write that lands between the two.
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents.
          */
         patch: operations["config_patch_api_workspace_config_patch"];
         trace?: never;
@@ -334,6 +347,8 @@ export interface paths {
         /**
          * Config From Job
          * @description Put a completed or failed job's inputs into the workspace for Re-fit.
+         *
+         *     Returns the committed view's new ID for X-Workspace-Contents.
          */
         post: operations["config_from_job_api_workspace_config_from_job_post"];
         delete?: never;
@@ -394,6 +409,8 @@ export interface paths {
          *     GET round-trip keep working unchanged — PR-4b moves storage to the
          *     sparse form. The same workspace-lock semantics as PUT /config apply:
          *     a tune job that is still running blocks the write with 409 (P-0089).
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents.
          */
         put: operations["config_tuning_overrides_update_api_workspace_config_tuning_overrides_put"];
         post?: never;
@@ -443,6 +460,8 @@ export interface paths {
          *
          *     P-0129: refused with 409 ``WORKSPACE_LOCKED`` under a job, like
          *     ``PUT /config``.
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents.
          */
         post: operations["config_upload_api_workspace_config_upload_post"];
         delete?: never;
@@ -502,6 +521,9 @@ export interface paths {
          *     job starts only with the config, the Tune settings and the data this
          *     request validated; when one of them changed since, the answer is 409
          *     ``JOB_CONFLICT`` and no job is created.
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents both
+         *     when saving a body config and when reserving the job.
          */
         post: operations["workspace_fit_api_workspace_fit_post"];
         delete?: never;
@@ -529,6 +551,9 @@ export interface paths {
          *
          *     P-0119, P-0129: admission and the 409 ``JOB_CONFLICT`` answers are the
          *     same as for ``POST /fit``.
+         *
+         *     X-Workspace-Contents, when supplied, requires the named contents both
+         *     when saving a body config and when reserving the job.
          */
         post: operations["workspace_tune_api_workspace_tune_post"];
         delete?: never;
@@ -1490,6 +1515,8 @@ export interface components {
              * @enum {string}
              */
             data: "kept" | "loaded" | "loaded_changed";
+            /** Contents Id */
+            contents_id: string;
         };
         /**
          * ConfigPatchResponse
@@ -1530,6 +1557,8 @@ export interface components {
             data_ref: components["schemas"]["DataRefResponse"];
             /** Memory Usage Bytes */
             memory_usage_bytes: number;
+            /** Contents Id */
+            contents_id: string;
         } & {
             [key: string]: unknown;
         };
@@ -2045,6 +2074,8 @@ export interface components {
             filename: string;
             /** Shape */
             shape: number[];
+            /** Path */
+            path: string;
         };
         /**
          * TuneResultResponse
@@ -2361,6 +2392,10 @@ export interface components {
             has_config: boolean;
             /** Has Result */
             has_result: boolean;
+            /** Contents Id */
+            contents_id: string;
+            /** Refit Running */
+            refit_running: boolean;
             data_ref?: components["schemas"]["StatusDataRef"] | null;
             /** Current Job Id */
             current_job_id?: string | null;
@@ -2971,7 +3006,9 @@ export interface operations {
     config_update_api_workspace_config_put: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3016,7 +3053,9 @@ export interface operations {
     config_patch_api_workspace_config_patch: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3141,7 +3180,9 @@ export interface operations {
     config_tuning_overrides_update_api_workspace_config_tuning_overrides_put: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3218,7 +3259,9 @@ export interface operations {
     config_upload_api_workspace_config_upload_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3290,7 +3333,9 @@ export interface operations {
     workspace_fit_api_workspace_fit_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3342,7 +3387,9 @@ export interface operations {
     workspace_tune_api_workspace_tune_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Workspace-Contents"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
