@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobDetail, PlotResponse, TuneResult } from "@/api/types";
 import { Accordion } from "@/components/ui/accordion";
+import refitCases from "../../../../tests/fixtures/refit_config_cases.json";
 import {
   TrialResultsAccordionItem,
   TuneTrialsSection,
@@ -144,6 +145,26 @@ describe("TuneTrialsSection", () => {
       training: { early_stopping: { inner_valid_explicit: false } },
     });
   });
+
+  it.each(refitCases)(
+    "Apply to Fit matches the shared Re-fit case '$name'",
+    ({ config, best_params, expected }) => {
+      const onApplyToFit = vi.fn();
+      render(
+        <TuneTrialsSection
+          tuneResult={makeTuneResult({ best_params })}
+          tuningPlot={undefined}
+          job={makeJob({ config })}
+          onApplyToFit={onApplyToFit}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Apply to Fit" }));
+
+      expect(onApplyToFit).toHaveBeenCalledOnce();
+      expect(onApplyToFit).toHaveBeenCalledWith(expected);
+    },
+  );
 
   it("Apply to Fit writes inner_valid_explicit=false and keeps the other training keys (P-0116 child 5b)", () => {
     const onApplyToFit = vi.fn();

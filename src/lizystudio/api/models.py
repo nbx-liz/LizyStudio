@@ -149,11 +149,19 @@ class ConfigUpdateResponse(BaseModel):
     validation_errors: list[ValidationEntry]
 
 
+def _omit_schema_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
 class ConfigFromJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     job_id: str
-    replace: bool = False
+    replace: bool = Field(
+        default=False,
+        description="Replace existing workspace inputs. False when omitted.",
+        json_schema_extra=_omit_schema_default,
+    )
 
 
 class ConfigFromJobResponse(ConfigUpdateResponse):

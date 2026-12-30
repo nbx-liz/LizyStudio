@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from collections.abc import Callable
 from copy import deepcopy
@@ -16,6 +17,7 @@ from lizystudio.backends.types import DataRef
 from lizystudio.services._job_metadata import read_job_json, write_job_json
 from lizystudio.services.jobs import Job
 from tests.regression.p0119_harness import Env, env, seed_persisted_job
+from tests.regression.test_reg_0804_re_tune_refusal import upload_yaml
 from tests.regression.test_reg_0843_workspace_lock import hold_slot, reserve, state
 
 __all__ = ["env"]
@@ -131,6 +133,17 @@ def test_refit_fit_job(env: Env, status: str) -> None:
     assert_equal_config(env, job.config, str(other_path.resolve()))
 
 
+def test_refit_keeps_stored_nan(env: Env) -> None:
+    job = seed_job(env)
+    upload_yaml(env, {"boundary_threshold": ".nan"})
+    assert math.isnan(env.ws.config["tuning"]["re_tune"]["boundary_threshold"])
+
+    response = refit(env, job.job_id, replace=True)
+
+    assert response.status_code == 200, "P-0142: a stored NaN does not block Re-fit"
+    assert math.isnan(env.ws.config["tuning"]["re_tune"]["boundary_threshold"])
+
+
 @pytest.mark.parametrize("status", ["completed", "failed"])
 def test_refit_tune_job(env: Env, status: str) -> None:
     config = deepcopy(env.config)
@@ -193,7 +206,16 @@ def test_shared_config_case(env: Env, case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(
     "payload",
-    [None, "{", "[]", "{}", '{"best_params":[]}', '{"format_version":999}'],
+    [
+        None,
+        "{",
+        "[]",
+        "{}",
+        '{"best_params":[]}',
+        '{"format_version":999}',
+        pytest.param("[" * 10000, id="deep-json"),
+        pytest.param('{"format_version":-1,"best_params":[]}', id="negative-version"),
+    ],
 )
 def test_unavailable_tune_result(env: Env, payload: str | None) -> None:
     job = seed_job(env, job_type="tune")
@@ -232,7 +254,18 @@ def test_missing_job_id(env: Env, job_id: str) -> None:
     assert_refused(env, response, 404, "JOB_NOT_FOUND", before)
 
 
-@pytest.mark.parametrize("payload", ["{", "[]", "3", "{}", '{"format_version":999}'])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{",
+        "[]",
+        "3",
+        "{}",
+        '{"format_version":999}',
+        pytest.param("[" * 10000, id="deep-json"),
+        pytest.param('{"format_version":-1}', id="negative-version"),
+    ],
+)
 def test_unreadable_job_row(env: Env, payload: str) -> None:
     job = seed_job(env)
     env.store.path_for(job.job_id, "meta").write_text(payload)
@@ -240,6 +273,39 @@ def test_unreadable_job_row(env: Env, payload: str) -> None:
     before = state(env)
 
     assert_refused(env, refit(env, job.job_id), 404, "JOB_NOT_FOUND", before)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("fingerprint", None, id="null-fingerprint"),
+        pytest.param("path", None, id="null-path"),
+        pytest.param("filename", 1, id="numeric-filename"),
+        pytest.param("source_type", "unknown", id="unknown-source-type"),
+        pytest.param("shape", [1], id="short-shape"),
+        pytest.param("shape", [1, "2"], id="string-in-shape"),
+    ],
+)
+def test_unreadable_job_data_ref(env: Env, field: str, value: Any) -> None:
+    job = seed_job(env)
+    path = env.store.path_for(job.job_id, "meta")
+    row = read_job_json(path)
+    row["data_ref"][field] = value
+    write_job_json(path, row)
+    other_inputs(env)
+    before = state(env)
+
+    assert_refused(env, refit(env, job.job_id), 404, "JOB_NOT_FOUND", before)
+
+
+def test_replace_is_optional_in_openapi(env: Env) -> None:
+    """openapi-typescript treats properties with schema defaults as required."""
+    response = env.client.get("/openapi.json")
+
+    assert response.status_code == 200, response.text
+    schema = response.json()["components"]["schemas"]["ConfigFromJobRequest"]
+    assert "replace" not in schema.get("required", [])
+    assert "default" not in schema["properties"]["replace"]
 
 
 def test_unknown_request_field(env: Env) -> None:

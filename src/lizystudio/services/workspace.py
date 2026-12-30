@@ -29,13 +29,18 @@ _logger = logging.getLogger(__name__)
 
 
 def _same_json(a: Any, b: Any) -> bool:
-    """Equality of JSON values that tells ``0``, ``0.0`` and ``False`` apart."""
+    """Compare values by type and value, treating two float NaNs as equal.
+
+    ``0``, ``0.0`` and ``False`` are distinct.
+    """
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
     if isinstance(a, list):
         return len(a) == len(b) and all(map(_same_json, a, b))
+    if isinstance(a, float) and a != a and b != b:
+        return True
     return bool(a == b)
 
 

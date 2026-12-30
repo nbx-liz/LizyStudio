@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from lizystudio import security
+from lizystudio.api.errors import PathNotFoundError
 from lizystudio.services import data
 from lizystudio.services.jobs import Job
 from tests.regression.p0119_harness import Env, env, join_worker
@@ -122,6 +123,25 @@ def test_tracked_upload_keeps_its_original_name(env: Env, uploads: Path) -> None
     assert response.status_code == 200, response.text
     assert response.json()["data"] == "loaded"
     assert_equal_config(env, job.config, job.data_ref.path)
+    assert env.ws.data_ref.source_type == "upload"
+    assert env.ws.data_ref.filename == "original-name.csv"
+
+
+def test_tracked_upload_outside_allowed_root(
+    env: Env, uploads: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _upload_job(env, uploads)
+    other_inputs(env)
+    allowed = env.tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setattr(security, "ALLOWED_FILES_ROOT", allowed)
+    with pytest.raises(PathNotFoundError, match="within allowed root"):
+        security.resolve_user_path(Path(job.data_ref.path))
+
+    response = refit(env, job.job_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == "loaded"
     assert env.ws.data_ref.source_type == "upload"
     assert env.ws.data_ref.filename == "original-name.csv"
 

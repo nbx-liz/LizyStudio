@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from lizystudio.backends.exceptions import IncompatibleFormatVersionError
 from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.security import validate_path_within
 from lizystudio.services._id_ledger import (
@@ -332,31 +331,29 @@ class JobMetadataStore:
         except UnicodeEncodeError:
             return None
         try:
-            return self.load_meta_job(job_id)
+            job = self.load_meta_job(job_id)
+            ref = job.data_ref
+            if (
+                ref.source_type not in ("path", "upload")
+                or not isinstance(ref.path, str)
+                or not isinstance(ref.filename, str)
+                or not isinstance(ref.fingerprint, str)
+                or len(ref.shape) != 2
+                or any(type(size) is not int for size in ref.shape)
+            ):
+                raise ValueError(f"Damaged data_ref of job {job_id}")
         except FileNotFoundError:
             return None
-        except (
-            OSError,
-            KeyError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            IncompatibleFormatVersionError,
-        ):
+        except Exception:  # noqa: BLE001
             _logger.warning("Could not read job row %r", job_id, exc_info=True)
             return None
+        return job
 
     def read_best_params(self, job_id: str) -> dict[str, Any] | None:
         """Read the best values without deserialising the full Tune result."""
         try:
             result = read_job_json(self.path_for(job_id, "tune_result"))
-        except (
-            OSError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            IncompatibleFormatVersionError,
-        ):
+        except Exception:  # noqa: BLE001
             _logger.warning(
                 "Could not read Tune result for job %r", job_id, exc_info=True
             )

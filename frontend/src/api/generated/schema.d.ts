@@ -1473,9 +1473,9 @@ export interface components {
             job_id: string;
             /**
              * Replace
-             * @default false
+             * @description Replace existing workspace inputs. False when omitted.
              */
-            replace: boolean;
+            replace?: boolean;
         };
         /** ConfigFromJobResponse */
         ConfigFromJobResponse: {
