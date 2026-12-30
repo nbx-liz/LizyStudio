@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -264,6 +265,32 @@ def test_workspace_locked(env: Env, status: str) -> None:
         assert_refused(env, refit(env, job.job_id), 409, "WORKSPACE_LOCKED", before)
     finally:
         finish()
+
+
+@pytest.mark.parametrize(
+    ("replace", "code"),
+    [(False, "WORKSPACE_NOT_EMPTY"), (True, "WORKSPACE_LOCKED")],
+)
+def test_refit_checks_workspace_before_reading_job_data(
+    env: Env, replace: bool, code: str
+) -> None:
+    """The page asks for confirmation on WORKSPACE_NOT_EMPTY and reports a
+    running job on WORKSPACE_LOCKED before any data or result file is read
+    (P-0142, design steps 2 and 3).
+    """
+    job = seed_job(env)
+    other_inputs(env)
+    Path(job.data_ref.path).unlink()
+    finish: Callable[[], None] | None = None
+    if replace:
+        _, finish = hold_slot(env, "pending")
+
+    try:
+        before = state(env)
+        assert_refused(env, refit(env, job.job_id, replace=replace), 409, code, before)
+    finally:
+        if finish is not None:
+            finish()
 
 
 def test_ended_job_still_has_the_slot(env: Env) -> None:

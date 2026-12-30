@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import TracebackType
@@ -109,6 +110,41 @@ def test_late_fill_without_replace(
         gate.release.set()
 
     assert_refused(env, call.result(), 409, "WORKSPACE_NOT_EMPTY", before)
+
+
+def test_refit_returns_its_committed_config(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = deepcopy(env.config)
+    config["split"]["n_splits"] = 5
+    job = seed_job(env, config=config)
+    other_inputs(env)
+    put_config = deepcopy(job.config)
+    put_config["split"]["n_splits"] = 9
+    put_config.pop("tuning", None)
+    original = ws_api.workspace_write
+    ran = False
+
+    @contextmanager
+    def put_after_write(*args: Any, **kwargs: Any) -> Iterator[None]:
+        nonlocal ran
+        with original(*args, **kwargs):
+            yield
+        if not ran:
+            ran = True
+            put = env.client.put(f"{URL}/config", json=put_config)
+            assert put.status_code == 200, put.text
+
+    monkeypatch.setattr(ws_api, "workspace_write", put_after_write)
+    response = refit(env, job.job_id)
+
+    assert ran
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["config"]["split"]["n_splits"] == job.config["split"]["n_splits"]
+    stored = env.client.get(f"{URL}/config")
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["split"]["n_splits"] == put_config["split"]["n_splits"]
 
 
 def test_split_preview_reads_one_state(
