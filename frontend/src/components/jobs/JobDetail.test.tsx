@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { loadJobIntoWorkspace } from "@/api/workspace";
 import { makeJob, renderWithProviders } from "@/test/helpers";
 
 const mockNavigate = vi.fn();
@@ -44,6 +45,10 @@ vi.mock("@/api/jobs", () => ({
 vi.mock("@/api/websocket", () => ({
   connectJobProgress: vi.fn().mockReturnValue(() => {}),
 }));
+vi.mock("@/api/workspace", async () => {
+  const actual = await vi.importActual("@/api/workspace");
+  return { ...actual, loadJobIntoWorkspace: vi.fn() };
+});
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
@@ -58,6 +63,9 @@ vi.mock("./ExportDialog", () => ({
 }));
 
 import { JobDetailPanel } from "./JobDetail";
+
+const mockRefit = vi.mocked(loadJobIntoWorkspace);
+const REFIT_REQUEST = "P-0142: Re-fit sends one request with replace false";
 
 describe("JobDetailPanel", () => {
   afterEach(() => {
@@ -586,6 +594,11 @@ describe("JobDetailPanel", () => {
   it("navigates to workspace for re-fit", async () => {
     const job = makeJob({ status: "completed" });
     mockFetchJob.mockResolvedValue(job);
+    mockRefit.mockResolvedValueOnce({
+      config: {},
+      data: "loaded",
+      validation_errors: [],
+    });
 
     renderWithProviders(
       <JobDetailPanel
@@ -599,8 +612,11 @@ describe("JobDetailPanel", () => {
     const refitBtn = await screen.findByText("Re-fit");
     refitBtn.click();
 
-    expect(mockNavigate).toHaveBeenCalledWith("/", {
-      state: { refitJobId: "test-job-1" },
+    await waitFor(() => {
+      expect(mockRefit, REFIT_REQUEST).toHaveBeenCalledTimes(1);
+      expect(mockRefit).toHaveBeenCalledWith("test-job-1", false);
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).toHaveBeenCalledWith("/");
     });
   });
 
@@ -989,10 +1005,15 @@ describe("JobDetailPanel - Re-fit navigation", () => {
     vi.clearAllMocks();
   });
 
-  it("navigates to workspace with refitJobId for failed job Re-fit", async () => {
+  it("loads a failed job for Re-fit and opens the Workspace", async () => {
     const user = userEvent.setup();
     const failedJob = makeJob({ status: "failed", error: "Error" });
     mockFetchJob.mockResolvedValue(failedJob);
+    mockRefit.mockResolvedValueOnce({
+      config: {},
+      data: "loaded",
+      validation_errors: [],
+    });
 
     renderWithProviders(
       <JobDetailPanel
@@ -1006,8 +1027,11 @@ describe("JobDetailPanel - Re-fit navigation", () => {
     const refitBtn = await screen.findByText("Re-fit");
     await user.click(refitBtn);
 
-    expect(mockNavigate).toHaveBeenCalledWith("/", {
-      state: { refitJobId: "test-job-2" },
+    await waitFor(() => {
+      expect(mockRefit, REFIT_REQUEST).toHaveBeenCalledTimes(1);
+      expect(mockRefit).toHaveBeenCalledWith("test-job-2", false);
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).toHaveBeenCalledWith("/");
     });
   });
 });

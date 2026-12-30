@@ -406,6 +406,33 @@ describe("materializeOp — patch-many", () => {
 });
 
 describe("useConfigWriteFunnel", () => {
+  it("keeps tuning in the body of a user's write only (P-0142)", async () => {
+    const cached = {
+      model: { params: { objective: "binary" } },
+      tuning: { evaluation: { metrics: null } },
+    };
+    const putConfig = vi.fn().mockResolvedValue({ config: cached });
+    const { result } = renderHook(() =>
+      useConfigWriteFunnel({ getCachedConfig: () => cached, putConfig }),
+    );
+    const patch = {
+      kind: "patch",
+      path: ["model", "params", "metric"],
+      value: ["auc"],
+    } as const;
+
+    await result.current.enqueueWrite({ ...patch, reason: "auto-reset" });
+    await result.current.enqueueWrite({ ...patch, reason: "config-form-edit" });
+
+    const model = { params: { objective: "binary", metric: ["auc"] } };
+    expect(putConfig).toHaveBeenCalledTimes(2);
+    expect(putConfig).toHaveBeenNthCalledWith(1, { model });
+    expect(putConfig).toHaveBeenNthCalledWith(2, {
+      model,
+      tuning: cached.tuning,
+    });
+  });
+
   it("flushes a single replace op via putConfig and resolves with the saved snapshot", async () => {
     const putConfig = vi.fn().mockResolvedValue({
       task: "binary",

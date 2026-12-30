@@ -9,6 +9,7 @@ import { ApiError } from "@/api/client";
 import { isWorkspaceLocked } from "@/api/errors";
 import type { ConfigUpdateResponse } from "@/api/types";
 import { updateConfig } from "@/api/workspace";
+import { withoutTuning } from "@/hooks/configWriteAnswer";
 
 /**
  * Write funnel for `PUT /api/workspace/config` (P-0092 Phase 1).
@@ -422,7 +423,9 @@ export function useConfigWriteFunnel(
     const entry = stateRef.current.pending.shift();
     if (entry === undefined) return;
 
-    const body = materializeOp(entry.op, getCachedConfig());
+    const config = materializeOp(entry.op, getCachedConfig());
+    const body =
+      entry.op.reason === "auto-reset" ? withoutTuning(config) : config;
     let result: WriteResult;
     try {
       const saved = (await putConfig(body)) as ConfigUpdateResponse;

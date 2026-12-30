@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **An endpoint that puts a job's data and settings into the workspace (P-0142, #628).** `POST /api/workspace/config/from-job` takes the id of a completed or failed job. It uses the loaded data when it is the job's, and reads the job's file otherwise; the answer says which, and whether the file has changed since. A completed Tune brings its best values. The Tune settings of the workspace stay, and a request that is refused changes nothing. The `Re-fit` button does not use it yet.
+- **An endpoint that puts a job's data and settings into the workspace (P-0142, #628).** `POST /api/workspace/config/from-job` takes the id of a completed or failed job. It uses the loaded data when it is the job's, and reads the job's file otherwise; the answer says which, and whether the file has changed since. A completed Tune brings its best values. The Tune settings of the workspace stay, and a request that is refused changes nothing. The `Re-fit` button uses it.
+
+### Fixed
+
+- **`Re-fit` on the Jobs page loads the job into the Workspace (P-0142, #628).** Before, it only opened the Workspace and nothing of the job arrived there. Now the job's data and settings are loaded together, for a completed Tune with its best values. When the Workspace holds data or settings, a dialog asks before they are replaced; Undo cannot bring them back. The settings of the Tune tab stay. A warning tells when the data file has changed since the job ran. When the file is gone, nothing changes and the message names it. A Workspace that is opened before the `Re-fit` has ended waits for it. After a reload of the browser during a `Re-fit` it does not wait yet and shows the previous data (#924); reload once more before you change or start anything.
+- **An automatic correction no longer changes the Tune settings (P-0142, #628).** When the page corrects a setting by itself, for example a metric that does not fit the task, the save leaves the stored Tune settings alone. Before, it sent them along, and a metric list that had been set to `null` through the API became unset.
 
 ## [0.14.0] - 2026-12-30
 

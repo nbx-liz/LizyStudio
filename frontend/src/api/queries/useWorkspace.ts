@@ -26,6 +26,17 @@ import { queryKeys } from "../queryKeys";
 
 const INFINITE_STALE_TIME = Number.POSITIVE_INFINITY;
 
+export async function dropWorkspaceCaches(client: QueryClient): Promise<void> {
+  const queries = [
+    queryKeys.config(),
+    queryKeys.columns(),
+    queryKeys.tuningSnapshot(),
+    queryKeys.workspaceStatus(),
+  ].map((queryKey) => ({ queryKey }));
+  await Promise.all(queries.map((query) => client.cancelQueries(query)));
+  for (const query of queries) client.removeQueries(query);
+}
+
 export function useConfig(options?: { enabled?: boolean; retry?: boolean }) {
   return useQuery({
     queryKey: queryKeys.config(),

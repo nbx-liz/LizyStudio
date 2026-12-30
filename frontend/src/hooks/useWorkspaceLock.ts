@@ -8,6 +8,7 @@ import {
 } from "@/api/queries";
 import { queryKeys } from "@/api/queryKeys";
 import type { WorkspaceStatus } from "@/api/workspace";
+import { trackWorkspaceWork } from "@/lib/workspace-work";
 import type { WorkspaceLockState } from "./workspaceLockContext";
 
 /** Status poll period while locked, and retry period of a failed unlock. */
@@ -109,6 +110,7 @@ export function useWorkspaceLock(
 
   const trackLaunch = useCallback(
     (launch: Promise<unknown>) => {
+      trackWorkspaceWork(launch);
       lockedRef.current = true;
       setLaunches((n) => n + 1);
       const settle = (accepted: boolean) => {

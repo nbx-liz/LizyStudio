@@ -11,8 +11,8 @@ import { queryKeys } from "@/api/queryKeys";
  * A malformed 2xx (`config` missing or not a plain object) yields `null`.
  * Each writer then keeps develop's behaviour (P-0124 change 2): the
  * funnel's commit leaves the cache alone, and `handleConfigChange` and the
- * no-funnel branches cache the body they sent. Unlike develop, a string or
- * array `config` is rejected rather than cached.
+ * no-funnel branches cache the config they proposed. A string or array
+ * `config` is rejected.
  */
 export type AnsweredConfig = Record<string, unknown>;
 
@@ -72,6 +72,14 @@ export function withTuningOffIfAbsent(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   return "tuning" in config ? config : { ...config, tuning: null };
+}
+
+/** P-0142: automatic Fit corrections preserve the stored Tune settings. */
+export function withoutTuning(
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const { tuning: _tuning, ...rest } = config;
+  return rest;
 }
 
 /**

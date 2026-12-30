@@ -152,6 +152,17 @@ export async function fetchConfig(opts?: {
   return unwrap(data, "/api/workspace/config") as Record<string, unknown>;
 }
 
+export async function loadJobIntoWorkspace(
+  jobId: string,
+  replace: boolean,
+): Promise<components["schemas"]["ConfigFromJobResponse"]> {
+  const endpoint = "/api/workspace/config/from-job";
+  const { data } = await apiClient.POST(endpoint, {
+    body: { job_id: jobId, replace },
+  });
+  return unwrap(data, endpoint);
+}
+
 export async function updateConfig(
   config: Record<string, unknown>,
   opts?: { signal?: AbortSignal },

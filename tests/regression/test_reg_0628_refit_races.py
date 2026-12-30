@@ -18,6 +18,7 @@ from tests.regression.p0119_harness import Call, Env, Gate, env
 from tests.regression.test_reg_0628_refit import (
     URL,
     assert_refused,
+    hold_after_data_read,
     load_path,
     other_inputs,
     refit,
@@ -33,19 +34,6 @@ from tests.regression.test_reg_0843_workspace_lock import (
 __all__ = ["env"]
 
 
-def hold_after_data_read(monkeypatch: pytest.MonkeyPatch) -> Gate:
-    gate = Gate()
-    original = ws_api.refit_data
-
-    def read(*args: Any, **kwargs: Any) -> Any:
-        result = original(*args, **kwargs)
-        gate.hold()
-        return result
-
-    monkeypatch.setattr(ws_api, "refit_data", read)
-    return gate
-
-
 @pytest.mark.parametrize(
     ("event", "code"),
     [
@@ -54,6 +42,7 @@ def hold_after_data_read(monkeypatch: pytest.MonkeyPatch) -> Gate:
         ("overrides", "WORKSPACE_CHANGED"),
         ("path", "WORKSPACE_CHANGED"),
         ("job", "WORKSPACE_LOCKED"),
+        ("paused_tune", "WORKSPACE_LOCKED"),
     ],
 )
 def test_refit_overtaken_by_a_workspace_change(
@@ -64,12 +53,15 @@ def test_refit_overtaken_by_a_workspace_change(
     gate = hold_after_data_read(monkeypatch)
     call = Call(lambda: refit(env, job.job_id))
     finish: Callable[[], None] | None = None
+    paused_job: str | None = None
     try:
         gate.wait_reached()
         if event == "reset":
             env.reset()
         elif event == "job":
             _, finish = hold_slot(env, "running")
+        elif event == "paused_tune":
+            paused_job = env.start_paused_tune()
         elif event == "overrides":
             response = env.client.put(
                 f"{URL}/config/tuning-overrides", json={"n_trials": 11}
@@ -86,6 +78,10 @@ def test_refit_overtaken_by_a_workspace_change(
         gate.release.set()
         if finish is not None:
             finish()
+        if paused_job is not None:
+            cancelled = env.post(f"/api/jobs/{paused_job}/cancel")
+            assert cancelled.status_code == 200, cancelled.text
+            assert env.status(paused_job) == "cancelled"
 
     response = refit(env, job.job_id)
     assert response.status_code == 200, response.text

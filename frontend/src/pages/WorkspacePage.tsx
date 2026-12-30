@@ -1,6 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { BarChart3, Database, SlidersHorizontal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import {
   getErrorMessage,
@@ -49,6 +57,11 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useTuneRefusal } from "@/hooks/useTuneRefusal";
 import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
 import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
+import {
+  isRefitRunning,
+  subscribeRefit,
+  trackWorkspaceWork,
+} from "@/lib/workspace-work";
 
 // Issue #178: swap the Workspace to a bottom-tab layout when the
 // viewport is narrower than Tailwind's `md` breakpoint. The three
@@ -65,6 +78,21 @@ const dataPathOf = (config: Record<string, unknown> | undefined) =>
     | undefined) ?? null;
 
 export function WorkspacePage() {
+  const refitRunning = useSyncExternalStore(subscribeRefit, isRefitRunning);
+  if (refitRunning) {
+    return (
+      <div
+        role="status"
+        className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground"
+      >
+        Loading the job into the Workspace...
+      </div>
+    );
+  }
+  return <Workspace />;
+}
+
+function Workspace() {
   const queryClient = useQueryClient();
   const [hasData, setHasData] = useState(false);
   const [task, setTask] = useState<string | null>(null);
@@ -178,6 +206,13 @@ export function WorkspacePage() {
     },
     [clearTuneRefusal, queryClient],
   );
+  // Register the pending queue before the funnel's unmount cleanups run.
+  useLayoutEffect(
+    () => () => {
+      trackWorkspaceWork(whenWritesSettle(writeFunnelRef.current));
+    },
+    [],
+  );
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
       queryClient.getQueryData<Record<string, unknown>>(queryKeys.config()),
@@ -206,6 +241,8 @@ export function WorkspacePage() {
     lockNumber: lock.lockNumber,
     onLocked: lock.state.onRefused,
   });
+  const writeFunnelRef = useRef(writeFunnel);
+  writeFunnelRef.current = writeFunnel;
 
   // P-0102 v3-24b: warn the user before reload / tab-close while a
   // config write is still in flight. The funnel batches per-microtask
@@ -406,8 +443,6 @@ export function WorkspacePage() {
   const { isLocked, launch, recheck } = lock;
   // P-0129: the server refuses a write under the new job, so what the user
   // changed just before a launch goes first.
-  const writeFunnelRef = useRef(writeFunnel);
-  writeFunnelRef.current = writeFunnel;
   const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
   const lockState = useMemo(
     () => ({
