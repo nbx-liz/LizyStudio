@@ -1,0 +1,87 @@
+[
+  {
+    "name": "params present",
+    "config": {"model": {"name": "lgbm", "params": {"num_leaves": 20}}},
+    "best_params": {"max_depth": 6},
+    "expected": {
+      "model": {"name": "lgbm", "params": {"num_leaves": 20, "max_depth": 6}},
+      "training": {"early_stopping": {"inner_valid_explicit": false}}
+    }
+  },
+  {
+    "name": "no training",
+    "config": {"task": "binary", "model": {"name": "lgbm"}},
+    "best_params": {"num_leaves": 32},
+    "expected": {
+      "task": "binary",
+      "model": {"name": "lgbm", "params": {"num_leaves": 32}},
+      "training": {"early_stopping": {"inner_valid_explicit": false}}
+    }
+  },
+  {
+    "name": "no early_stopping",
+    "config": {"training": {"seed": 1120}},
+    "best_params": {"learning_rate": 0.05},
+    "expected": {
+      "model": {"params": {"learning_rate": 0.05}},
+      "training": {"seed": 1120, "early_stopping": {"inner_valid_explicit": false}}
+    }
+  },
+  {
+    "name": "explicit inner validation with method and rounds",
+    "config": {
+      "training": {
+        "early_stopping": {
+          "inner_valid_explicit": true,
+          "inner_valid": {"method": "holdout", "ratio": 0.2},
+          "rounds": 30
+        }
+      }
+    },
+    "best_params": {"num_leaves": 32},
+    "expected": {
+      "model": {"params": {"num_leaves": 32}},
+      "training": {
+        "early_stopping": {
+          "inner_valid_explicit": false,
+          "inner_valid": {"method": "holdout", "ratio": 0.2},
+          "rounds": 30
+        }
+      }
+    }
+  },
+  {
+    "name": "empty best_params",
+    "config": {
+      "model": {"params": {"max_depth": 6}},
+      "training": {"early_stopping": {"rounds": 20}}
+    },
+    "best_params": {},
+    "expected": {
+      "model": {"params": {"max_depth": 6}},
+      "training": {"early_stopping": {"rounds": 20, "inner_valid_explicit": false}}
+    }
+  },
+  {
+    "name": "best value replaces an existing one",
+    "config": {"model": {"params": {"num_leaves": 20, "learning_rate": 0.1}}},
+    "best_params": {"num_leaves": 32},
+    "expected": {
+      "model": {"params": {"num_leaves": 32, "learning_rate": 0.1}},
+      "training": {"early_stopping": {"inner_valid_explicit": false}}
+    }
+  },
+  {
+    "name": "tuning section removed",
+    "config": {
+      "data": {"target": "target", "path": "train.csv"},
+      "tuning": {"optuna": {"params": {"n_trials": 5}}}
+    },
+    "best_params": {"num_leaves": 32},
+    "expected": {
+      "data": {"target": "target", "path": "train.csv"},
+      "model": {"params": {"num_leaves": 32}},
+      "training": {"early_stopping": {"inner_valid_explicit": false}}
+    }
+  }
+]

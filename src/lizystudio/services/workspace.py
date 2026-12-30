@@ -159,6 +159,21 @@ class WorkspaceState:
             self.config = config
             self.tuning_overrides = overrides
 
+    def replace_inputs(
+        self,
+        config: dict[str, Any],
+        overrides: TuningOverrides | None,
+        dataframe: pd.DataFrame,
+        data_ref: DataRef,
+    ) -> WorkspaceState:
+        """Publish the config and data together and return their committed view."""
+        with self._lock:
+            self.config = config
+            self.tuning_overrides = overrides
+            self.dataframe = dataframe
+            self.data_ref = data_ref
+            return copy.copy(self)
+
     # --- Launch inputs (P-0129) ---
 
     def launch_view(self) -> WorkspaceState:
@@ -249,11 +264,11 @@ class WorkspaceState:
         Fit / tune / retune launchers write three related fields when a
         job finishes: the fit summary, the tune summary, and the active
         job id. This method writes them together, under the workspace lock;
-        ``/workspace/status`` reads them one by one, without it. While a job
-        runs the three do not match: the id names that job, and the summaries
-        are still the previous job's (P-0127). Returns ``False`` without
-        writing when the workspace was reset after the launcher captured
-        *epoch*.
+        ``/workspace/status`` reads them from a view taken under that lock.
+        While a job runs the three do not match: the id names that job, and the
+        summaries are still the previous job's (P-0127). Returns ``False``
+        without writing when the workspace was reset after the launcher
+        captured *epoch*.
         """
         with self._lock:
             if self._is_stale_locked(epoch, kind="record_completion", job_id=job_id):
@@ -306,6 +321,7 @@ def validate_config(ws: WorkspaceState, config: dict[str, Any]) -> list[dict[str
     Normalizes Pydantic v2 error dicts to
     ``{path, message, severity, suggested_fix}`` for the frontend.
     """
+    ws = WorkspaceState.launch_view(ws)
     raw_errors = ws.backend.validate_config(config)
     normalized: list[dict[str, Any]] = []
     for err in raw_errors:

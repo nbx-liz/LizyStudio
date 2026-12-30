@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
+from lizystudio.backends.exceptions import IncompatibleFormatVersionError
 from lizystudio.backends.types import DataRef, FitSummary, TuningSummary
 from lizystudio.security import validate_path_within
 from lizystudio.services._id_ledger import (
@@ -321,6 +322,50 @@ class JobMetadataStore:
             except OSError:
                 pass
             raise
+
+    def read_row(self, job_id: str) -> Job | None:
+        """Read only the job row, treating an unreadable row as absent."""
+        if job_id in ("", ".", "..") or Path(job_id).name != job_id:
+            return None
+        try:
+            job_id.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        try:
+            return self.load_meta_job(job_id)
+        except FileNotFoundError:
+            return None
+        except (
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            IncompatibleFormatVersionError,
+        ):
+            _logger.warning("Could not read job row %r", job_id, exc_info=True)
+            return None
+
+    def read_best_params(self, job_id: str) -> dict[str, Any] | None:
+        """Read the best values without deserialising the full Tune result."""
+        try:
+            result = read_job_json(self.path_for(job_id, "tune_result"))
+        except (
+            OSError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            IncompatibleFormatVersionError,
+        ):
+            _logger.warning(
+                "Could not read Tune result for job %r", job_id, exc_info=True
+            )
+            return None
+        best_params = result.get("best_params")
+        if not isinstance(best_params, dict):
+            _logger.warning("No best_params object in Tune result for job %r", job_id)
+            return None
+        return best_params
 
     def list(
         self,
