@@ -79,6 +79,32 @@ beforeEach(() => {
 });
 
 describe("useModelPanelData", () => {
+  it.each([false, true])(
+    "keeps tuning only for user changes (P-0142, funnel: %s)",
+    async (withFunnel) => {
+      const { wrapper } = makeWrapper();
+      const putConfig = vi.fn(echoAnswer);
+      const panel = withFunnel
+        ? (await renderWithRealFunnel(putConfig)).result.current.panel
+        : renderHook(() => useModelPanelData({ hasData: true }), { wrapper })
+            .result.current;
+      const update = withFunnel ? putConfig : vi.mocked(updateConfig);
+      const model = { params: { inner_valid: "holdout" } };
+      const config = { model, tuning: { evaluation: { metrics: null } } };
+
+      await act(async () => {
+        await panel.handleConfigChange(config, { automatic: true });
+      });
+      await act(async () => {
+        await panel.handleConfigChange(config);
+      });
+
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenNthCalledWith(1, { model });
+      expect(update).toHaveBeenNthCalledWith(2, config);
+    },
+  );
+
   // -------------------------------------------------------------------------
   // Column filtering
   // -------------------------------------------------------------------------

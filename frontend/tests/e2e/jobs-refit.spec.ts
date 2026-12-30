@@ -96,21 +96,7 @@ test.describe("Job re-fit flow", () => {
     expect(refitDetail.status).toBe("completed");
   });
 
-  /**
-   * Issue #446 — UI Re-fit flow (BLUEPRINT 4.3.3). The API-only specs
-   * above validate the config-apply path; this one drives the JobDetail
-   * "Re-fit" button on /jobs and asserts it navigates the user to the
-   * Workspace.
-   *
-   * Scope note: ``JobDetail.handleRefit`` writes ``location.state.refitJobId``,
-   * but ``WorkspacePage`` does not currently consume that hint — the
-   * config/data are *not* auto-reloaded on landing, so the post-navigation
-   * Workspace is not in a "click Fit and re-run" state. Asserting that
-   * here would be testing a feature that isn't wired up. The follow-up to
-   * either wire ``refitJobId`` through (load the job's config + data) or
-   * drop the dead state is tracked alongside this issue. The full
-   * config-apply → fit chain stays covered by the API-only scenarios above.
-   */
+  // P-0142: Re-fit opens the Workspace after replacing its inputs.
   test("UI: Re-fit button on a completed job navigates to the Workspace", async ({
     page,
     request,
@@ -130,8 +116,11 @@ test.describe("Job re-fit flow", () => {
       page.getByRole("heading", { name: /^Fit\s*#1\b/ }),
     ).toBeVisible({ timeout: 15_000 });
 
-    // Re-fit -> navigate("/", {state:{refitJobId}}) -> Workspace.
     await page.getByRole("button", { name: "Re-fit", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Replace the Workspace?" })
+      .getByRole("button", { name: "Replace", exact: true })
+      .click();
     // Landed on the Workspace: both the Fit and Tune tabs render.
     await expect(page.getByRole("tab", { name: "Fit" })).toBeVisible({
       timeout: 15_000,

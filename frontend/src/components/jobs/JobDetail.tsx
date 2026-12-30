@@ -1,11 +1,4 @@
-import {
-  ArrowRight,
-  Download,
-  ExternalLink,
-  RotateCcw,
-  Trash2,
-  X,
-} from "lucide-react";
+import { ArrowRight, Download, ExternalLink, Trash2, X } from "lucide-react";
 import React, { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -38,6 +31,7 @@ import { DeleteDialog } from "./DeleteDialog";
 import { ExportDialog } from "./ExportDialog";
 import { JobWarnings, mergeJobWarnings } from "./JobWarnings";
 import { PauseActionButton } from "./PauseActionButton";
+import { RefitActionButton } from "./RefitActionButton";
 import { UnpauseActionButton } from "./UnpauseActionButton";
 
 interface JobDetailProps {
@@ -116,11 +110,6 @@ export function JobDetailPanel({
     await cancel();
     setCancelConfirm(false);
   }, [cancel]);
-
-  const handleRefit = useCallback(() => {
-    // Navigate to workspace with job config
-    navigate("/", { state: { refitJobId: jobId } });
-  }, [navigate, jobId]);
 
   const handleOpenInWorkspace = useCallback(() => {
     // Issue #101: hydrate the Workspace with this job selected so the
@@ -295,10 +284,7 @@ export function JobDetailPanel({
           </>
         )}
         {(isCompleted || isFailed) && (
-          <Button variant="outline" size="sm" onClick={handleRefit}>
-            <RotateCcw className="mr-1 h-3 w-3" />
-            Re-fit
-          </Button>
+          <RefitActionButton jobId={jobId} jobNumber={jobNumber} />
         )}
         {/* H-0067: Re-tune for completed tune jobs (continue the
          Optuna study for +N trials). Mirrors the Workspace-side

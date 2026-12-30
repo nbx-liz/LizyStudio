@@ -42,6 +42,7 @@ import {
   answeredConfig,
   readWriteAnswer,
   withoutNeedlessTuningOff,
+  withoutTuning,
   withTuningOffIfAbsent,
 } from "@/hooks/configWriteAnswer";
 import {
@@ -287,14 +288,15 @@ export function useModelPanelData({
       };
       // P-0124 (INV-W2): the history entry (and, without a funnel, the
       // cache) is the answered stored view, not `newConfig`. On a malformed
-      // 2xx this writer keeps develop's behaviour and caches the body.
+      // 2xx this writer falls back to the proposed config.
       let answered: Record<string, unknown> | null;
       let saved: ConfigUpdateResponse;
+      const body = options?.automatic ? withoutTuning(newConfig) : newConfig;
       try {
         if (writeFunnel) {
           const result = await writeFunnel.enqueueWrite({
             kind: "replace",
-            config: newConfig,
+            config: body,
             reason,
           });
           if (!result.ok) {
@@ -312,7 +314,7 @@ export function useModelPanelData({
           saved = result.saved;
           answered = answeredConfig(saved);
         } else {
-          saved = await updateConfig(newConfig);
+          saved = await updateConfig(body);
           answered = readWriteAnswer(saved, "handleConfigChange");
         }
       } catch (err) {

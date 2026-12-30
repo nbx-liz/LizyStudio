@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 from httpx import Response
 
+from lizystudio.api import workspace as ws_api
 from lizystudio.backends.types import DataRef
 from lizystudio.services._job_metadata import read_job_json, write_job_json
 from lizystudio.services.jobs import Job
-from tests.regression.p0119_harness import Env, env, seed_persisted_job
+from tests.regression.p0119_harness import Call, Env, Gate, env, seed_persisted_job
 from tests.regression.test_reg_0804_re_tune_refusal import upload_yaml
 from tests.regression.test_reg_0843_workspace_lock import hold_slot, reserve, state
 
@@ -67,6 +68,19 @@ def refit(env: Env, job_id: str, *, replace: bool = True) -> Response:
     return env.client.post(
         f"{URL}/config/from-job", json={"job_id": job_id, "replace": replace}
     )
+
+
+def hold_after_data_read(monkeypatch: pytest.MonkeyPatch) -> Gate:
+    gate = Gate()
+    original = ws_api.refit_data
+
+    def read(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        gate.hold()
+        return result
+
+    monkeypatch.setattr(ws_api, "refit_data", read)
+    return gate
 
 
 def assert_refused(
@@ -167,6 +181,83 @@ def test_refit_keeps_nan_in_tuning_overrides(env: Env) -> None:
     overrides = env.ws.tuning_overrides
     assert overrides is not None
     assert math.isnan(overrides.space["learning_rate"]["low"])
+
+
+def put_learning_rate_choices(env: Env, second: float, **intent: Any) -> None:
+    intent["space"] = {
+        "learning_rate": {"type": "categorical", "choices": [0.1, second]}
+    }
+    # Send JSON with NaN the same way as the float-range case above.
+    response = env.client.put(
+        f"{URL}/config/tuning-overrides",
+        content=json.dumps(intent),
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_refit_keeps_nan_in_categorical_choices(env: Env) -> None:
+    job = seed_job(env)
+    other_inputs(env)
+    put_learning_rate_choices(env, math.nan)
+
+    response = refit(env, job.job_id)
+
+    assert response.status_code == 200, response.text
+    overrides = env.ws.tuning_overrides
+    assert overrides is not None
+    first, second = overrides.space["learning_rate"]["choices"]
+    assert first == 0.1
+    assert math.isnan(second)
+
+
+@pytest.mark.parametrize("nan_first", [True, False])
+def test_refit_refuses_concurrent_change_to_or_from_nan(
+    env: Env, monkeypatch: pytest.MonkeyPatch, nan_first: bool
+) -> None:
+    job = seed_job(env)
+    other_inputs(env)
+    initial, changed = (math.nan, 0.2) if nan_first else (0.2, math.nan)
+    put_learning_rate_choices(env, initial)
+    gate = hold_after_data_read(monkeypatch)
+    call = Call(lambda: refit(env, job.job_id))
+    try:
+        gate.wait_reached()
+        put_learning_rate_choices(env, changed)
+        before = state(env)
+    finally:
+        gate.release.set()
+
+    assert_refused(env, call.result(), 409, "WORKSPACE_CHANGED", before)
+
+
+def test_patch_compares_stored_nan_as_unequal(env: Env) -> None:
+    put_learning_rate_choices(env, math.nan, evaluation_metrics=None)
+    before = env.client.get(f"{URL}/config/tuning-snapshot")
+    assert before.status_code == 200, before.text
+    snapshot = before.json()
+    assert snapshot["tuning_overrides"]["evaluation_metrics"] is None
+    assert snapshot["tuning_effective"]["user_set_paths"] == [
+        "evaluation_metrics",
+        "space.learning_rate",
+    ]
+
+    patch = env.client.patch(
+        f"{URL}/config",
+        json={"ops": [{"op": "set", "path": "training.seed", "value": 7}]},
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["config"]["training"]["seed"] == 7
+
+    after = env.client.get(f"{URL}/config/tuning-snapshot")
+    assert after.status_code == 200, after.text
+    stored = after.json()
+    # PATCH reabsorbs the unequal legacy view, which omits the explicit null.
+    assert stored["tuning_overrides"]["evaluation_metrics"] is None
+    assert stored["tuning_effective"]["user_set_paths"] == ["space.learning_rate"]
+    overrides = env.ws.tuning_overrides
+    assert overrides is not None
+    assert math.isnan(overrides.space["learning_rate"]["choices"][1])
 
 
 @pytest.mark.parametrize("kind", ["fit", "tune"])
