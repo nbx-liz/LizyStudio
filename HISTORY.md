@@ -8324,3 +8324,167 @@ Firing rate: unmeasurable before implementation (no Re-fit has ever reached the 
 - 2026-12-30 server を PR #920（`e9c7f74`）で merge した。何百段も入れ子の config と、answer として送れない文字を含む設定は、owner の決定で対象外とし、いまの保存の処理とまとめて #922 で直す。
 - 2026-12-30 owner の決定（[#628 comment 8216771854](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8216771854)）で、画面の動きを 2 つ補う。(1) 送った Re-fit が終わる前に利用者が Workspace を開いたら、読み込み中の表示だけを出し、終わってから server の状態で開く。それまでの実装では、画面に前のデータが残り、そこで設定を変えると、前の config と job の config が混ざって保存された。(2) 別の job を選んだときは、Jobs 画面を離れたときと同じに扱う。
 - 2026-12-30 owner の決定（[#628 comment 8218724431](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8218724431)）で、上の (1) は、ブラウザを再読み込みしない場合に限る。送った Re-fit が終わる前に再読み込みすると、Workspace は待たずに前のデータで開き、そこからの保存と Fit は、前の設定と job のデータを混ぜる。古い画面からの保存と Fit を server が断ることと合わせて、別の Proposal で直す（#924）。直すまで v0.15.0 は公開しない。
+- 2026-12-30 画面を PR #923（`ee8ee46`）で merge し、#628 を閉じた。
+
+---
+
+### P-0143: 入れ替わる前の画面からの保存と実行を断る（Change Gate: API・画面間のデータフロー・共有状態の不変条件、Issue #924）
+
+- **Date**: 2026-12-30
+- **Status**: Accepted（2026-12-30）
+- **Related**: Issue #924、P-0086（Fit と Tune は画面の config を送る）、P-0114（reset の世代）、P-0129（Workspace の lock、status の読み直し）、P-0131（Config 全体の置き換え）、P-0142（Re-fit）
+
+Gate-category: shared-state-invariant
+
+#### Purpose
+
+画面は、開いたときに読んだデータと設定を持ち続ける。そのあと server のデータが入れ替わっても、画面には知らされない。古い画面で設定を 1 つ変えるか Fit を押すと、server は、いまのデータに、前のデータの設定（path、target、列の選び方、分割）を組み合わせて保存し、学習する。両方のデータに同じ名前の列があれば、警告もなく終わる。
+
+入れ替わりを知らない画面は、次の 2 つで生まれる。
+
+1. 送った Re-fit が終わる前に、ブラウザを再読み込みした画面。Re-fit の実行中は page の memory だけにあり、再読み込みで失われる（P-0142 の Decision）。
+2. 別の tab や API client がデータを読み込んだとき、または通信が切れたあと server が処理を終えたときに、すでに開いていた画面。
+
+owner の決定（2026-12-30、[#924 comment 8220221061](https://github.com/nbx-liz/LizyStudio/issues/924#issuecomment-8220221061)）:
+
+1. 古い画面は、Workspace が変わったことを知らせ、server のいまの内容に切り替える。断られた編集は残さない。
+2. 古いとするのは、中身が入れ替わったとき（データの読み込み、Re-fit、reset）だけにする。同じデータの上で別の tab が設定を直した場合は、いまと同じく、あとから保存したほうが残る。
+3. どの内容に対して送ったかを名乗らない API の要求は、いまと同じに受け付ける。画面は必ず名乗る。
+
+再読み込みした画面を Re-fit の終わりまで待たせることも、この Proposal に含む（[#628 comment 8218724431](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8218724431)）。
+
+#### 測定（`ee8ee46`）
+
+| 確かめたこと | 結果 |
+|---|---|
+| A を開いた画面があり、server に B を読み込んだあと、A の config を `PUT /config` する | 200。検証の entry もない。config の `data.path` は A、データは B |
+| 続けて `POST /fit` する（A と B の列の名前が同じ） | 完了する。job の config は A を指す |
+| 同じく、B に target の列がない | 422（この環境の memory の予算の設定で、見積もりが断った。設定によっては見積もりを省く） |
+| 送った Re-fit の処理中（データの読み込みを 10 秒遅らせた）に再読み込みする | 前のデータで開き、編集できる。Re-fit が終わっても変わらない |
+| 下の設計の試作で、7 つの場面を browser で動かす（別の client が B と B の config を入れたあとの編集と Fit、B のデータだけを入れたあとの編集、window への復帰、自分の遅い読み込み、答えの失われた読み込み、Re-fit 中の再読み込み） | すべて設計のとおり。`ee8ee46` では、遅い読み込みの間も編集できるほかは、初めの試作と比べた 6 つのうち 5 つが設計と違う。編集と Fit では、B に替わった server の config の `data.path` が A に戻る |
+| 試作で、既存の browser test（chromium、機能の test）を全部動かし、画面からの要求を数える | 既存の test は、1 件を除いてすべて通る。画面からの書き込みと実行 489 件がすべて名前を載せた。断り 3 件と開き直し 5 回は、すべて新しい場面のもので、既存の test では 0 件。除いた 1 件（特徴量の重みの一覧に、読み込む前のデータの列が残る）は、画面の 6 の「列と Tune の設定の cache」で直し、関係する test を動かし直して通った。下の画面の 6 のうち、undo の履歴を捨てることと、Fit・Tune を止めることは、このあとで決めたもので、試作していない |
+
+#### 設計
+
+**server。**
+
+1. Workspace に、いまの中身を指す名前 `contents_id`（乱数の文字列）を持たせる。データの読み込み（`set_data`）、Re-fit（`replace_inputs`）、`reset` は、中身を入れ替えるのと同じ lock の中で、新しい名前に替える。同じ file の読み直しでも替える。config と Tune の設定だけの書き込みでは替えない。server を起動し直すと別の名前になる。数でなく乱数にするのは、起動し直した server の名前が、前の server のものと偶然に一致しないようにするためである。
+2. `GET /api/workspace/status` は、ほかの項目と同じ写しから取った `contents_id` と、受け付けてまだ終わっていない Re-fit があるかを示す `refit_running`（bool）を返す。`POST /data/path`、`POST /data/upload`、`POST /config/from-job` の答えは、その要求が保存したときの `contents_id` を持つ。
+3. 次の要求は、header `X-Workspace-Contents` を受け付ける: `PUT /config`、`PATCH /config`、`PUT /config/tuning-overrides`、`POST /config/upload`、`POST /fit`、`POST /tune`。header があり、いまの名前と違えば、409 `WORKSPACE_REPLACED` で断る。header がなければ、答えも順序もいまと同じである。CORS の許可する header に加える。
+4. 名前は、次のところで比べる。
+   - config の書き込みと、Fit・Tune の body の保存: 書くのと同じ lock の中（`workspace_write`、`launch_write`）。
+   - Fit・Tune の job の予約: `create_and_reserve` の check の中で、いまの入力の比較（`has_inputs_of`）より前。入力の比較は、同じ file の読み直しや、同じ frame を使う Re-fit を見分けない。
+   - 検証より前にも 1 度比べ、古い設定への 422 でなく、入れ替わったことを伝える。
+5. 名前を載せた要求の答えの順は、body の形の error（FastAPI の 422）、job の lock（`WORKSPACE_LOCKED`、`JOB_CONFLICT`）、`WORKSPACE_REPLACED`、`WORKSPACE_RESET` とする。reset も名前を替えるので、名前を載せた要求は `WORKSPACE_RESET` を受け取らない。検証の最中に入れ替わったときは、検証の 422 が先に返ることがある。次の要求が断られるので、これは直さない。保存の前の検証なら何も保存せず、保存のあとの検証（Fit の memory、Tune の実行の検証）なら 6 のとおりである。
+6. body の config を保存したあと、job の予約の前に入れ替わった場合は、job を作らずに断る。保存は取り消さない。入れ替えの直前に `PUT /config` が済んだ場合と同じ状態になる。すなわち、データだけの読み込みなら保存した config が残り、Re-fit なら job の config に、reset なら空に替わる。保存した時点では、データと config はそろっていた。P-0086 の、断られた実行も config を保存するという決まりを変えない。
+7. `refit_running` は、`POST /config/from-job` の処理の始め（job を読む前）に 1 増やし、どう終わっても（断り、例外を含む）1 減らす。確認を求めて断る要求も数える。Workspace の lock は、数を変える間だけ持ち、file を読む間は持たない。
+8. status の `data_ref` に、いまのデータの `path` を加える。データだけを読み込むと、config の `data.path` は前のもののまま残るので、画面は config からデータの path を知ることができない。
+9. データの読み込み、reset、Re-fit は、古い画面からでも受け付ける。中身をまるごと入れ替えるので、混ざらない。
+
+**画面。**
+
+開いた Workspace 1 つに、名前を 1 つ持たせる。編集、待ち行列、進行中の処理は、どれも 1 つの Workspace に属するので、ひとつひとつに名前を付けなくてよい。
+
+1. **開く。** Workspace の外側が、まず status を 1 度読み、答えを受けてから中身を開く。それまでは「Loading the Workspace...」だけを出す。読み方は、lock の間の status と同じにする（`askUntilAnswered`。失敗しても、答えのない要求が残っていても、次の要求を送り、後から送った要求の答えを採る）。答えが `refit_running: true` なら、それより後に送った要求が `false` を返すまで待つ。待ったあとに toast は出さない。
+2. **cache。** config、列、Tune の設定の cache が、どの名前のものかを覚える。status の名前と違えば、開く前に cache を捨てる。Jobs 画面から戻ったときも同じである。中身の読み取りは、すべてこの後に始まる。読み取りの間に入れ替わると、新しい内容を古い名前で持つが、次の保存が断られるだけで、混ざらない。
+3. **送る。** その Workspace の config の書き込み（write funnel を通るもの、取り込み）と、Fit、Tune（config を取れずに body なしで送るものを含む）は、その名前を載せる。離れたあとの待ち行列も、自分の名前のまま送る。離れた Workspace が受けた答えは、cache の名前が自分のものと違えば、cache に入れない。断られても、開き直しも toast も起こさない。
+4. **開き直す。** `WORKSPACE_REPLACED` で断られるか、status（window に戻ったときと、lock 中の読み直しはいまもある）が別の名前を返したら、info の toast 「The Workspace has changed. Showing its current data and settings.」を 1 度だけ出し、1 からやり直す。断られた書き込みと実行には、ほかの toast を出さない。body なしで送る前の警告は、断られなかったときに出す。
+5. **データの path。** 開いたときのデータの path は、config でなく status の `data_ref.path` から取る。選択（target、列、分割）は、いまの lock の終わりと同じく、server の config のものを見せる。
+6. **自分の読み込み。** 始める前に、送りかけの書き込みと target の選択が終わるのを待つ。始めてから引き継ぎが終わるまで、入力、undo、redo、取り込み、別の読み込み、Fit、Tune を使えなくする。Fit と Tune は、button だけでなく、shortcut（Ctrl+Enter、Ctrl+Shift+Enter）も通る共通の処理で断り、あとで送ることもしない（P-0131 の、config 全体の置き換えの仕組みに、Fit と Tune を加える。job の lock としては扱わないので、新しい選択から始める動きは変わらない）。引き継ぎは、次をまとめて行い、終わってから入力を戻す。
+   - preview、列、保存されている config を、読み込みの答えのあとに読む。その前に始まっていた config、列、Tune の設定の読み取りは、新しいものを cache に入れる前に取り消す（P-0131 の `showConfig` と同じ順）。遅れて届いた前の答えが、上書きしないようにするためである。
+   - 列と Tune の設定の cache を捨てて読み直す（いまは、読み込む前の列が cache に残ることがある）。undo の履歴と、書きかけの入力を捨てる。前のデータの設定を、新しい名前で送らないためである。
+   - 答えの名前に替える。
+
+   成功でも失敗でも、終わったときに、そこまでに送った status の番号を境に記録する。読み込みを始めてから終わるまでに届いた status は、名前を比べない。server が保存したあと、画面が見せ終わる前に、自分の新しい名前が届くことがあるためである。境までに送った status（境の番号のものを含む）も、後から届いても比べない。そのあと、境より後に送った status の答えを 1 つ受けるまで、1 と同じ読み方で読む。失敗しても、答えが来なくても、次を送る。別の名前なら、4 に従う。ほかの client がさらに入れ替えた場合と、答えだけが失われた場合が、これに当たる。
+7. **残すもの。** 選んでいる job は Workspace の外側に置き、開き直しても替えない。Fit と Tune の答えは、押してから 1 度も選択の操作がないときだけ、その job を選ぶ。いまの job の id が押したときと同じかどうかでは決めない。開き直したあとに届いた答えも同じである。job の lock（P-0129）の決まりは変えない。一時停止中の Tune の下でも、データの読み込みと 4 は同じに働く。P-0142 の、page の memory による待ちも残す。Re-fit の送信から server に届くまでの間を覆うためである。
+
+**不変条件。**
+
+- **INV-WC1:** 名前を載せた config の書き込みと job の実行は、名前が指す中身が Workspace にあるときだけ通る。比べることと書くことは、1 つの lock の中で行う。
+- **INV-WC2:** 開いた Workspace が送る名前は、それが見せている中身より新しくならない。開いてから変わるのは、自分の読み込みを見せ終わったときだけである。
+- **INV-WC3:** 中身を入れ替える書き込みは、どれも、同じ lock の中で名前を替える。
+
+#### 覆えない範囲
+
+- header のない要求（既存の script）。owner の決定 3。
+- 同じデータの上で、2 つの tab が設定を直し合うこと。owner の決定 2。取り込んだ設定が、別の tab の編集に上書きされることも含む。
+- データだけを読み込んだ直後の config（自分の画面でも、別の client でも）。server の config は、いまと同じく、次に target を選ぶか分割や列を変えるまで、前のデータの path を持つ。学習の設定だけを変えると、その path のまま保存される。Fit と Tune は、画面のデータの path を送る。ただし、config を取れずに body なしで送るときは、保存されている config を使う（いまと同じ）。
+- 再読み込みで、Re-fit の要求が server に届く前に送信が止まるか、最初の status が Re-fit より先に着いた場合。画面は前のデータで開く。Re-fit が後から終われば、window に戻ったとき、または最初の保存か Fit が断られたときに、開き直す。通信が切れたあとで server が読み込みを始めた場合も同じである。
+- 推論の画面、Re-tune、Resume、Pause。Workspace の config を使わないか、job のデータとの照合（P-0125、P-0133）が別にある。
+
+#### 発火率
+
+設計 3 は、条件を満たす要求だけを通すもの、画面の 1、2、4 は、表示と cache を条件で切り替えるものに当たる。
+
+Firing rate: unmeasurable before implementation (no request names its contents today and no log records which state a page showed, so no history can be replayed; measurable when the browser suite of the implementation counts, per request, the header, the answer, the status answers and the reopenings, as the prototype run did)
+
+| Conjunct | Env-dependent | Evidence | Machines | Bad input |
+|---|---|---|---|---|
+| 要求が名前を載せている（母集団: 設計 3 の 6 つの要求） | no | not measured: いまの画面は載せない。試作では、画面からの対象の要求がすべて載せた（測定の表） | — | — |
+| 載せた名前が、いまの名前と違う（母集団: 名前を載せた要求） | no | not measured: 名前の履歴がない。試作で既存の browser test を動かしたときは、断りが 0 件だった（測定の表） | — | — |
+| status が別の名前を返す（母集団: 開いた Workspace に届いた status。自分の読み込みの間のものを除く） | no | not measured: 同上 | — | — |
+| status の要求が、開くため・比べるための境より後に送られた（母集団: 届いた status） | no | not measured: 同上。境より前なら使わず、次の答えを待つ | — | — |
+| すでに開き直しを始めている（母集団: 断りと、名前の違う status） | no | not measured: 同上。始めていれば、2 つ目の toast も開き直しも起こさない | — | — |
+| 自分の読み込みが続いている（母集団: 入力、書き込み、実行の操作） | no | not measured: 同上 | — | — |
+| Fit・Tune の config を取れない（母集団: 実行の操作） | no | not measured: いまもある経路で、名前を載せることだけが新しい | — | — |
+| cache の名前が status の名前と違う（母集団: Workspace を開いた回数） | no | not measured: 同上。違えば cache を捨てて読み直すので、合わない側に誤っても、読み取りが増えるだけである | — | — |
+| cache が、答えを受けた Workspace のものである（母集団: 書き込みの答え） | no | not measured: 同上 | — | — |
+| Fit・Tune を押してから選択の操作がない（母集団: 成功した Fit・Tune の答え） | no | not measured: 同上 | — | — |
+| `refit_running` が true（母集団: 開くために読んだ status。待つ間のものを含む） | no | not measured: Re-fit はまだ公開していない | — | — |
+
+#### Impact scope
+
+- server: `services/workspace.py`、`api/_workspace_lock.py`、`api/workspace.py`、`api/models.py`、`api/errors.py`、`server.py`（CORS）。BackendAdapter の Protocol、保存の形式、job は変わらない。
+- 既存の test: 画面の unit test のうち、描いた直後に中身を調べるもの（`WorkspacePage.*.test.tsx`）は、最初の status を待つように直す。偽の server に名前とデータの path を持たせる。config だけが別のデータを指すようになった状態を「別の tab の読み込み」としている test は、名前も替える。config が path を持たない別のデータは、いまは画面を空にするが、これからはそのデータを見せる（`other data that no config names empties the panel`）。最初の status が届かない間、入力が無効であることを確かめる test は、中身がないことを確かめる。確かめている決まりは弱めない。
+- 画面: `api/workspace.ts`、`WorkspacePage.tsx`、write funnel、データの読み込み、取り込み、名前を持つ hook（新設）。生成する API の型。
+- 文書: BLUEPRINT（§3.4 と §6.1.1 の実行の断り、§4.3.3 の手順 6 の但し書き、§5.2、§5.3 の error code、§6.3）、`docs/api.md`、CHANGELOG（P-0142 の但し書きを、上の「覆えない範囲」に残る間だけに狭める）、PLAN、ROADMAP。
+
+#### Compatibility
+
+- 答えに項目が増え、任意の header と error code が 1 つずつ増える。既存の client は、header を送らない限り、いまと同じ答えを受け取る。
+- Jobs 画面から戻ったとき、status の答えが届くまで、cache の内容を見せない。いまも、その間は入力できない。
+- 自分の読み込みの間、設定の入力と、Fit、Tune を止める。いまは使え、前のデータの設定として保存される。
+- 自分の読み込みのあと、undo の履歴は空から始まる。いまは、前のデータの path を持つ config に戻せてしまう。
+- 名前は保存しない。server を起動し直すと、開いたままの画面は、次に window へ戻ったときか保存したときに、開き直す。いまは、server が空になっても、画面は前のデータを見せ続ける。
+
+#### Alternatives considered
+
+- **データの path を比べる。** 同じ path に新しい中身を置いた場合と、データを変えずに設定だけを入れ替える Re-fit を見分けられない。いまの API は、path の違う config の PUT を認めている。採らない。
+- **編集や待ち行列の項目ごとに名前を付け、断られたものを新しい名前で送り直す。** 画面を開き直さずに済むが、非同期の処理のそれぞれに名前を通す必要があり、前のデータで作った編集に新しい名前を付ける誤りが残りやすい。Workspace ごとに 1 つの名前なら、その余地がない。
+- **設定の書き込みごとに名前を替える。** 別の tab の編集の上書きも防げるが、owner の決定 2 で採らない。同じ画面で続けて編集したときに、答えの前の書き込みを誤って断らない仕組みも要る。
+- **`refit_running` だけにする。** 再読み込みは覆えるが、別の tab と、切れた通信は覆えない。
+- **`WORKSPACE_REPLACED` だけにする。** 混ざりは防げるが、再読み込みした画面は前のデータで開き、最初の編集が失われる。#628 の決定（終わるまで待つ）に合わない。
+- **WebSocket で全部の画面に知らせる。** 早く気づけるが、届かなかったときの断りはやはり要る。いまの経路は job ごとで、作りも大きい。後から足せる。
+- **ブラウザの再読み込みを `beforeunload` で引き止める。** 利用者は押し切れるし、別の tab には効かない。
+
+#### Acceptance criteria
+
+1. 2 つの読み込み（同じ file の読み直しを含む）、Re-fit（同じデータの場合を含む）、reset のあと、`contents_id` が替わる。設計 3 の 6 つの要求のあとでは替わらない。3 つの入れ替えの答えは、自分の commit の名前を持つ。答えを返す前に 2 つ目の入れ替えを割り込ませても変わらない。
+2. 設計 3 の 6 つの要求のどれも、古い名前では 409 `WORKSPACE_REPLACED` を返し、config、Tune の設定、データ、job の一覧が変わらない。`PUT /config`、取り込み、Fit、Tune は、中身の検証に通らない config でも同じ答えを返す。`PATCH` は、いまの config に当てはまる操作と、当てはまらない操作の両方で同じ答えを返す。Tune の設定は、形の正しい body で断り、形の誤った body は、いまと同じ FastAPI の 422 を返す。body なしの Fit と Tune は、reset の直後に古い名前で送っても、`WORKSPACE_NO_CONFIG` でなく `WORKSPACE_REPLACED` を返す。いまの名前では、base と同じ答えを返す。header がなければ、入れ替わったあとでも、reset をまたいだ `WORKSPACE_RESET` も含めて、base と同じ答えを返す。
+3. DC8。次のところで止め、その間にデータを読み込むか、Re-fit を終えるか、reset する。止めた要求は `WORKSPACE_REPLACED` で断られ、job はなく、入れ替えた中身が残り、新しい名前の次の要求は通る。(a) `PUT /config` と `POST /config/upload` は、検証のあと、commit の lock を取る前。`PATCH /config` と `PUT /config/tuning-overrides` は、早い検査のあと、commit の lock を取る前（`PATCH` は検証も保存も lock の中なので、間には割り込めない）。どれも、入れ替えたあとの config にも保存できる body を使う。`PATCH` と Tune の設定では、使える config を保存したまま、データだけを読み込み直す場合を必ず含める（reset では config が空になるので、`PATCH` は、入れ替わりを見落とす実装でも、reset の検査か config の空の検査で断られることがあり、見落としを見分けられない）。(b) `POST /fit` と `POST /tune` の body の検証のあと、保存の前。(c) body あり・なしの `POST /fit` と `POST /tune` の、最後の検証のあと、予約の前。(c) には、同じ file の読み直しを含める。いまの入力の比較だけでは通ってしまうためである。(c) の body ありでは、config が server の 6 のとおりであること（データの読み込みでは保存したもの、Re-fit では job のもの、reset では空）も確かめる。
+4. job の lock の間は、古い名前の要求も `WORKSPACE_LOCKED`、`JOB_CONFLICT` を返す。早い検査を通ったあと、commit の前に、reset と、別の job の lock の両方が起きたとき、名前を載せた要求は lock の答えを、載せない要求は base と同じ答え（`WORKSPACE_RESET`）を返す。reset だけなら、名前を載せた要求は `WORKSPACE_REPLACED` を返す。
+5. `refit_running`。1 つ目の Re-fit を job を読むところで、2 つ目を file の読み込みで止める。両方の間、true。どちらを先に終えても true、両方が終わって false。成功、確認を求める断り、例外のどれで終わっても、Re-fit の間に reset があっても、数は 0 に戻る。
+6. browser: A を開いた画面があり、API で B に替える（B の config も入れる場合と、データだけの場合）。Learning Rate の編集、Fit、Tune、取り込みのそれぞれで、要求が 1 度送られて断られ、toast が 1 つだけ出て、B の path と preview が表示され、server の config と job は変わらない。B の config を入れた場合は、そのあとの編集が保存され、`data.path` は B のままである。データだけの場合は、次の Fit の body が B の path を持つ。自動の補正が要らない config を使う。
+7. browser: 書き込みを送らず、window に戻るだけで B に切り替わる。toast は 1 つ。
+8. browser: Re-fit の処理中に再読み込みすると、終わるまで中身も入力もなく、終わると job のデータと設定で開く。Re-fit が失敗したときは、前のデータで開く。待つ間に status が失敗しても、待ちは終わらない。答えの来ない status が 1 つ残っていても、後から送った status の答えで開く。
+9. browser: 自分の画面で A から B に読み込む。
+   - 見せ終わるまで、設定の入力、undo、Fit、Tune は使えず、別の読み込みも始められない。job の lock がない状態で、読み込みの答えを止めている間に、入力欄でない、focus を置ける要素（shortcut は入力欄の中では働かない）から 2 つの shortcut を押す。読み込みの間にも、終わったあとにも、実行の要求は送られない。Ctrl+Enter が Fit として、Ctrl+Shift+Enter が Tune として、共通の処理まで届いていることは、2 つで確かめる。共通の処理から、自分の読み込みの間の断りだけを外した実装では、この test が Fit と Tune のそれぞれで、要求が送られて失敗する。引き継ぎのあと、実行できる設定にして同じ key を押すと、Fit と Tune の要求が 1 つずつ送られる。直前の編集は、読み込みの前に保存される。
+   - そのあと、toast は読み込みのものだけで、開き直しは起きない。読み込みの答えを止めている間に、B の名前の status を届けても同じである。境の番号の status の答えを止めておき、B を見せたあとに A の名前で届けても同じである。
+   - 読み込みの前に始めた config の読み取りを止めておき、引き継ぎのあとに、別の中身で届ける。cache には、読み込みのあとに読んだ config が残る（target を選ぶ前に調べる）。
+   - A で 2 度編集してから読み込むと、undo は使えない。画面の選択は空から始まり（いまと同じ）、target を選んだときの要求は、B の名前と B の path を持つ。
+   - server が保存したあとに答えだけが失われたら、server の中身で開き直す。答えのあと、見せ終わる前に、別の client が C を読み込んだら、C で開き直す。引き継ぎのあとの最初の status が失敗しても、答えが来ないまま残っても、その次の答えで開き直す。
+10. Jobs 画面にいる間に、同じ path と形の別の中身に入れ替わったら、戻ったとき、status の答えを遅らせても、前の preview、列、設定を 1 度も見せない。
+11. 画面から送る次の要求のすべてが、開いたときの名前を載せる: target、task、列、分割、設定の form、undo、redo、preset、2 つの Apply to Fit、自動の補正、取り込み、Fit と Tune の body ありとなし、離れたあとに残った待ち行列。離れた画面の PUT が、B で開いたあとに成功または断りで返っても、B の表示と cache は変わらず、toast も出ない。
+12. `?job_id=J0` で開いて J1 を始め、一時停止し、別の client がデータを読み込んで開き直しても、J1 が選ばれたままである。一時停止中に自分で読み込んだときは、設定の入力は止まったままで、job の表示も残り、再開できる（server を起動し直したあとも）。J1 の開始の答えが遅れ、その間に開き直して J2 を選んだら、答えが届いても J2 のままである。J0 から J2 を選び、J0 に戻してから答えが届いたときは、J0 のままである。選び直していなければ、J1 が選ばれる。
+13. server を起動し直し、前と同じ回数だけデータを読み込む。そのあと、使える config を保存する。起動し直す前と後の名前は違い、前の名前を載せた 6 つの要求は、どれも 409 `WORKSPACE_REPLACED` で断られ、開いたままの画面は、新しい中身で開き直す。
+14. 文書と生成物が実装に合い、P-0142 の但し書きが、残る範囲だけになっている。CORS の preflight が新しい header を許す。
+
+#### Implementation
+
+server（受け入れ条件 1〜5）を先に、画面を次に作る。header のない要求を受け付けるので、server だけが入っても、いまの画面はそのまま動く。PR を分けるかどうかは、実装のときに決める。
+
+#### Decision
+
+- Codex critique: 7 round。最後の round で APPROVE（指摘なし）。
+- 2026-12-30 **Accepted**（owner、[#924 comment 8223213233](https://github.com/nbx-liz/LizyStudio/issues/924#issuecomment-8223213233)）。
+- 実装は 2 つの PR に分ける。server（受け入れ条件 1〜5 と、13 の API の部分）と、画面（6〜12 と、13 の画面の部分）。14 は、それぞれの PR で書く。

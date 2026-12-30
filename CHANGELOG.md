@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **An endpoint that puts a job's data and settings into the workspace (P-0142, #628).** `POST /api/workspace/config/from-job` takes the id of a completed or failed job. It uses the loaded data when it is the job's, and reads the job's file otherwise; the answer says which, and whether the file has changed since. A completed Tune brings its best values. The Tune settings of the workspace stay, and a request that is refused changes nothing. The `Re-fit` button uses it.
+- **Requests can say which workspace contents they are for (P-0143, #924).** `GET /api/workspace/status` returns `contents_id`, a name that changes when data is loaded, a job is loaded for `Re-fit` or the workspace is reset. A config write, a Fit or a Tune that sends it in the header `X-Workspace-Contents` is refused with `409 WORKSPACE_REPLACED` once the workspace holds something else, so settings made for one dataset are not combined with another. Requests without the header work as before. The status also returns `refit_running` and the path of the loaded data. The page does not use this yet.
 
 ### Fixed
 

@@ -86,6 +86,7 @@ and nothing is saved. When it passes, it **is saved** to the workspace
 later gates run, unless a job holds the slot (`409 JOB_CONFLICT`) or the
 workspace was reset during the request (`409 WORKSPACE_RESET`): then nothing
 is saved (P-0129). A later refusal does not undo the save:
+`409 WORKSPACE_REPLACED` when the contents were replaced after it (P-0143, below),
 `400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
 settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`
@@ -168,11 +169,27 @@ still answers `422` with the legacy envelope below, on every path.
 | GET | `/api/backends` | List available ML backends |
 | GET | `/api/backends/ui-schema` | UI metadata for config forms |
 
+### Workspace — Contents
+
+`contents_id` is a random string that names what the workspace holds. Loading
+data, `POST /api/workspace/config/from-job` and a reset give it a new value, also
+when the same file is loaded again; a restart of the server does too. Saving a
+config or Tune settings does not.
+
+`PUT /config`, `PATCH /config`, `PUT /config/tuning-overrides`,
+`POST /config/upload`, `POST /fit` and `POST /tune` accept the optional header
+`X-Workspace-Contents`. When it names other contents than the present ones, the
+answer is `409 WORKSPACE_REPLACED`: a client that still shows the previous data
+cannot save its settings for the new data or start a job with them. A job lock
+(`WORKSPACE_LOCKED`, `JOB_CONFLICT`) answers first. A request with the header gets
+`WORKSPACE_REPLACED` instead of `WORKSPACE_RESET`. Without the header nothing changes
+(P-0143).
+
 ### Workspace — Config
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/workspace/status` | Current workspace state. `active_job` is the job that locks the workspace, `{job_id, status}` with `pending`, `running` or `paused`, or `null` (P-0129) |
+| GET | `/api/workspace/status` | Current workspace state. `active_job` is the job that locks the workspace, `{job_id, status}` with `pending`, `running` or `paused`, or `null` (P-0129). `contents_id` names the present contents, `refit_running` tells whether a `POST /api/workspace/config/from-job` has not ended yet, and `data_ref.path` is the path of the loaded data (P-0143) |
 | POST | `/api/workspace/reset` | Reset workspace |
 | GET | `/api/workspace/config/schema` | JSON Schema for config form |
 | GET | `/api/workspace/config/defaults` | Default config (query: `task`, `target`) |
@@ -181,7 +198,7 @@ still answers `422` with the legacy envelope below, on every path.
 | PATCH | `/api/workspace/config` | Partial config update. The operations apply to the stored view; a changed `tuning` replaces the Tune settings as in `PUT /api/workspace/config`, and removing it restores the defaults. An `unset` of a path that is not there does nothing (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config` (P-0124) |
 | POST | `/api/workspace/config/validate` | Validate config (dry run). Without a body: the stored view, with the data loaded at that moment (P-0139). With a body too, the row count and the values of the data are read from one moment (P-0142) |
 | POST | `/api/workspace/config/upload` | Load config from YAML/JSON file. `200` and `422` as for `PUT /api/workspace/config`; `400` when the file cannot be read or parsed. `409 WORKSPACE_LOCKED` while a job holds the slot (P-0129). Its `tuning` replaces the Tune settings; a file without one restores the defaults (P-0139). The `200` `config` is the stored view, equal to the next `GET /api/workspace/config`, not the file (P-0124) |
-| POST | `/api/workspace/config/from-job` | Put a job's data and config into the workspace in one step (P-0142). Body `{job_id, replace}`; `replace` is `false` by default, and an unknown field answers `422`. The config is the job's without `tuning`; for a completed Tune its best values are laid over it, as `Apply to Fit` does. The data is the loaded one when it is the job's (`kept`), else the job's file as it is now: `loaded`, or `loaded_changed` when it is not the data that the job recorded. `200 {config, validation_errors, data}`: `config` is the stored view, `validation_errors` holds warnings only. The stored Tune settings stay. Any other answer leaves the data, the config and the Tune settings as they were: `400 JOB_NOT_REFITTABLE` or `FILE_INVALID`, `404 JOB_NOT_FOUND` (also for a job whose record cannot be read), `409 WORKSPACE_LOCKED` (also under a paused Tune), `WORKSPACE_NOT_EMPTY`, `WORKSPACE_CHANGED`, `WORKSPACE_RESET`, `JOB_DATA_UNAVAILABLE` or `JOB_RESULT_UNAVAILABLE`, and `422` as for `PUT /api/workspace/config` |
+| POST | `/api/workspace/config/from-job` | Put a job's data and config into the workspace in one step (P-0142). Body `{job_id, replace}`; `replace` is `false` by default, and an unknown field answers `422`. The config is the job's without `tuning`; for a completed Tune its best values are laid over it, as `Apply to Fit` does. The data is the loaded one when it is the job's (`kept`), else the job's file as it is now: `loaded`, or `loaded_changed` when it is not the data that the job recorded. `200 {config, validation_errors, data, contents_id}`: `contents_id` is the name that this request gave the workspace (P-0143), `config` is the stored view, `validation_errors` holds warnings only. The stored Tune settings stay. Any other answer leaves the data, the config and the Tune settings as they were: `400 JOB_NOT_REFITTABLE` or `FILE_INVALID`, `404 JOB_NOT_FOUND` (also for a job whose record cannot be read), `409 WORKSPACE_LOCKED` (also under a paused Tune), `WORKSPACE_NOT_EMPTY`, `WORKSPACE_CHANGED`, `WORKSPACE_RESET`, `JOB_DATA_UNAVAILABLE` or `JOB_RESULT_UNAVAILABLE`, and `422` as for `PUT /api/workspace/config` |
 | GET | `/api/workspace/config/download` | Download the stored view, the config of `GET /api/workspace/config`, as YAML. It includes the Tune settings (P-0139) |
 | GET | `/api/workspace/config/tuning-snapshot` | Tune settings as `{tuning_effective, tuning_defaults, tuning_overrides}`: the values a Tune would use, the backend's defaults for the task, and what the user set (P-0109). A search-space row stored as `{"type": "fixed"}` is not searched: `tuning_effective.space` leaves it out, and `user_set_paths` names it (P-0123) |
 | PUT | `/api/workspace/config/tuning-overrides` | Replace everything the user set for the Tune. A setting that the body leaves out uses the default; one that it holds counts as set by the user, also when it equals the default or is `timeout: null`. An unknown field answers `422`. Locked like `PUT /api/workspace/config`. Answers `{tuning_effective}` (P-0109) |
@@ -190,8 +207,8 @@ still answers `422` with the legacy envelope below, on every path.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/workspace/data/upload` | Upload CSV/Parquet file. `409 WORKSPACE_LOCKED` while a job is pending or running; allowed while it is paused (P-0129) |
-| POST | `/api/workspace/data/path` | Load data from local path. Locked like the upload |
+| POST | `/api/workspace/data/upload` | Upload CSV/Parquet file. `409 WORKSPACE_LOCKED` while a job is pending or running; allowed while it is paused (P-0129). The answer holds the `contents_id` that this load gave the workspace (P-0143) |
+| POST | `/api/workspace/data/path` | Load data from local path. Locked like the upload, with the same answer |
 | GET | `/api/workspace/data/preview` | First N rows of loaded data |
 | GET | `/api/workspace/data/columns` | Column info with target suggestion |
 | GET | `/api/workspace/data/column-stats/{col}` | Per-column statistics |
@@ -277,6 +294,7 @@ still answers `422` with the legacy envelope below, on every path.
 | `WORKSPACE_NO_DATA` | Data not loaded | 400 |
 | `WORKSPACE_LOCKED` | Config write while a job is pending, running or paused, or a data load while it is pending or running (P-0089 / #279, P-0129) | 409 |
 | `WORKSPACE_RESET` | The workspace was reset during the request; nothing was saved (P-0129) | 409 |
+| `WORKSPACE_REPLACED` | The header `X-Workspace-Contents` names contents that the workspace no longer holds. No job was started. A config route saved nothing; `POST /fit` and `POST /tune` may have saved the config of their body before the replacement (P-0143) | 409 |
 | `WORKSPACE_NOT_EMPTY` | `POST /config/from-job` without `replace`: the workspace has data or a config. Nothing was changed (P-0142) | 409 |
 | `WORKSPACE_CHANGED` | `POST /config/from-job`: the data, the config or the Tune settings changed during the request. Nothing was replaced (P-0142) | 409 |
 | `JOB_NOT_REFITTABLE` | `POST /config/from-job`: the job is neither `completed` nor `failed` (P-0142) | 400 |
