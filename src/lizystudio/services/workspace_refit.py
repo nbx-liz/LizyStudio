@@ -67,7 +67,12 @@ def refit_data(
         data_ref = make_data_ref(
             dataframe, source_type=ref.source_type, path=path, filename=ref.filename
         )
-    except (PathNotFoundError, OSError) as exc:
+    except PathNotFoundError as exc:
+        raise JobDataUnavailableError(ref.filename) from exc
+    except OSError as exc:
+        # Gzip and Parquet readers report damaged content without an errno.
+        if exc.errno is None:
+            raise FileInvalidError(str(exc)) from exc
         raise JobDataUnavailableError(ref.filename) from exc
     except FileInvalidError:
         raise

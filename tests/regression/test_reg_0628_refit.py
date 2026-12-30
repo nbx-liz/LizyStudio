@@ -144,6 +144,49 @@ def test_refit_keeps_stored_nan(env: Env) -> None:
     assert math.isnan(env.ws.config["tuning"]["re_tune"]["boundary_threshold"])
 
 
+@pytest.mark.parametrize("kind", ["fit", "tune"])
+def test_stored_nan_refuses_job_start_but_allows_refit(env: Env, kind: str) -> None:
+    upload_yaml(env, {"expand_boundary": ".nan"})
+    before = state(env)
+
+    response = env.client.post(f"{URL}/{kind}")
+
+    assert response.status_code == 409, "P-0140: a stored NaN still refuses a job start"
+    assert response.json()["code"] == "JOB_CONFLICT", response.text
+    assert state(env) == before
+    assert env.store.list() == []
+
+    job = seed_job(env)
+    response = refit(env, job.job_id)
+
+    assert response.status_code == 200, response.text
+    assert math.isnan(env.ws.config["tuning"]["re_tune"]["expand_boundary"])
+
+
+def test_refit_returns_validation_warnings(env: Env) -> None:
+    """An empty validation_errors on success would drop the MAPE warning."""
+    defaults = env.client.get(f"{URL}/config/defaults?task=regression&target=target")
+    assert defaults.status_code == 200, defaults.text
+    config = defaults.json()
+    config["evaluation"]["metrics"] = ["mape"]
+    config["split"]["n_splits"] = 5
+    path = env.tmp_path / "regression.csv"
+    path.write_text("x,target\n" + "".join(f"{i},{i}\n" for i in range(50)))
+    load_path(env, path)
+    job = seed_job(env, config=config)
+    other_inputs(env)
+
+    response = refit(env, job.job_id)
+
+    assert response.status_code == 200, response.text
+    validation = env.client.post(f"{URL}/config/validate")
+    assert validation.status_code == 200, validation.text
+    warnings = response.json()["validation_errors"]
+    assert warnings == validation.json()["errors"]
+    assert warnings
+    assert all(warning["severity"] == "warning" for warning in warnings)
+
+
 @pytest.mark.parametrize("status", ["completed", "failed"])
 def test_refit_tune_job(env: Env, status: str) -> None:
     config = deepcopy(env.config)

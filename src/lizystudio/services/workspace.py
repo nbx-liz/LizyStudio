@@ -28,18 +28,24 @@ from lizystudio.backends.types import (
 _logger = logging.getLogger(__name__)
 
 
-def _same_json(a: Any, b: Any) -> bool:
-    """Compare values by type and value, treating two float NaNs as equal.
+def _same_json(a: Any, b: Any, *, nan_equal: bool = False) -> bool:
+    """Compare JSON values by type and value.
 
     ``0``, ``0.0`` and ``False`` are distinct.
+    ``nan_equal=True`` treats pairs of float NaNs as equal at any depth.
     """
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(
+            _same_json(a[key], b[key], nan_equal=nan_equal) for key in a
+        )
     if isinstance(a, list):
-        return len(a) == len(b) and all(map(_same_json, a, b))
-    if isinstance(a, float) and a != a and b != b:
+        return len(a) == len(b) and all(
+            _same_json(left, right, nan_equal=nan_equal)
+            for left, right in zip(a, b, strict=True)
+        )
+    if nan_equal and isinstance(a, float) and a != a and b != b:
         return True
     return bool(a == b)
 
@@ -190,17 +196,23 @@ class WorkspaceState:
         with self._lock:
             return copy.copy(self)
 
-    def has_inputs_of(self, view: WorkspaceState) -> bool:
+    def has_inputs_of(self, view: WorkspaceState, *, nan_equal: bool = False) -> bool:
         """True while the config, the Tune settings and the data equal those
-        of *view* and no reset ran since."""
+        of *view* and no reset ran since.
+
+        Re-fit passes ``nan_equal=True`` to match pairs of float NaNs in the
+        config and Tune settings. The default keeps a stored NaN unequal so
+        a job start still refuses it (P-0140).
+        """
         with self._lock:
             return (
                 self._epoch == view._epoch
                 and self.data_ref == view.data_ref
-                and _same_json(self.config, view.config)
+                and _same_json(self.config, view.config, nan_equal=nan_equal)
                 and _same_json(
                     _tune_intent(self.tuning_overrides),
                     _tune_intent(view.tuning_overrides),
+                    nan_equal=nan_equal,
                 )
             )
 

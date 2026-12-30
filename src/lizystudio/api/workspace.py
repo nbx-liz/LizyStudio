@@ -535,7 +535,7 @@ def config_from_job(
     with workspace_write(ws, job_store, epoch=epoch):
         if not body.replace and (ws.dataframe is not None or ws.config):
             raise WorkspaceNotEmptyError()
-        if not ws.has_inputs_of(view):
+        if not ws.has_inputs_of(view, nan_equal=True):
             raise WorkspaceChangedError()
         committed = ws.replace_inputs(
             *absorb_legacy_tuning(ws, config), dataframe, data_ref

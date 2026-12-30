@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from copy import deepcopy
 from dataclasses import replace
+from gzip import BadGzipFile
 from pathlib import Path
 
 import pytest
@@ -57,7 +59,26 @@ def test_changed_value_gets_a_new_data_ref(env: Env) -> None:
     assert env.status(fit.json()["job_id"]) == "completed"
 
 
-@pytest.mark.parametrize("kind", ["removed", "outside", "hidden", "untracked_upload"])
+def test_refit_reads_and_stores_the_resolved_path(env: Env) -> None:
+    """Using the job's path would select the wrong reader or store the link."""
+    original = env.ws.data_ref
+    target = Path(original.path).resolve()
+    link = env.tmp_path / "linked_data.parquet"
+    link.symlink_to(target)
+    job = seed_job(env, data_ref=replace(original, path=str(link)))
+    other_inputs(env)
+
+    response = refit(env, job.job_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == "loaded"
+    assert env.ws.data_ref.path == str(target)
+    assert_equal_config(env, job.config, str(target))
+
+
+@pytest.mark.parametrize(
+    "kind", ["removed", "outside", "hidden", "untracked_upload", "unreadable"]
+)
 def test_unavailable_file(env: Env, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     original = env.ws.data_ref
     path = Path(original.path)
@@ -75,6 +96,10 @@ def test_unavailable_file(env: Env, monkeypatch: pytest.MonkeyPatch, kind: str) 
         hidden = env.tmp_path / ".hidden"
         hidden.mkdir()
         path = Path(shutil.copyfile(path, hidden / path.name))
+    elif kind == "unreadable":
+        path.chmod(0)
+        if os.access(path, os.R_OK):
+            pytest.skip("the current user can read a file with mode 0")
 
     source_type = "upload" if kind == "untracked_upload" else "path"
     job = seed_job(
@@ -146,18 +171,38 @@ def test_tracked_upload_outside_allowed_root(
     assert env.ws.data_ref.filename == "original-name.csv"
 
 
-@pytest.mark.parametrize("kind", ["empty_csv", "large_csv", "large_parquet"])
+@pytest.mark.parametrize(
+    "kind", ["empty_csv", "large_csv", "large_parquet", "bad_gzip", "damaged_parquet"]
+)
 def test_invalid_file(env: Env, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     original = env.ws.data_ref
     path = Path(original.path)
-    if kind == "large_parquet":
+    if kind in ("large_parquet", "damaged_parquet"):
         path = path.with_suffix(".parquet")
-        env.ws.dataframe.to_parquet(path)
+        dataframe = env.ws.dataframe
+        if kind == "damaged_parquet":
+            dataframe = dataframe.head(50)
+        dataframe.to_parquet(path)
+    elif kind == "bad_gzip":
+        path = path.with_suffix(".csv.gz")
     job = seed_job(env, data_ref=replace(original, path=str(path), filename=path.name))
     other_inputs(env)
     before = state(env)
     if kind == "empty_csv":
         path.write_text("")
+    elif kind == "bad_gzip":
+        path.write_bytes(b"not gzip")
+        with pytest.raises(BadGzipFile) as error:
+            data.load_dataframe(str(path))
+        assert error.value.errno is None
+    elif kind == "damaged_parquet":
+        # Overwrite column bytes while leaving the Parquet footer intact.
+        with path.open("r+b") as file:
+            file.seek(60)
+            file.write(b"\xff" * 40)
+        with pytest.raises(OSError) as error:
+            data.load_dataframe(str(path))
+        assert error.value.errno is None
     else:
         monkeypatch.setenv("LIZYSTUDIO_MAX_DF_MEMORY", "1")
         if kind == "large_csv":

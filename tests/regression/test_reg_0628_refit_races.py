@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -22,7 +23,12 @@ from tests.regression.test_reg_0628_refit import (
     refit,
     seed_job,
 )
-from tests.regression.test_reg_0843_workspace_lock import hold_slot, state, write
+from tests.regression.test_reg_0843_workspace_lock import (
+    hold_slot,
+    send_in_two_parts,
+    state,
+    write,
+)
 
 __all__ = ["env"]
 
@@ -83,6 +89,28 @@ def test_refit_overtaken_by_a_workspace_change(
 
     response = refit(env, job.job_id)
     assert response.status_code == 200, response.text
+
+
+def test_refit_uses_the_epoch_at_arrival(env: Env) -> None:
+    """Taking the epoch in the route would miss a reset during the body read."""
+    job = seed_job(env)
+    body = json.dumps({"job_id": job.job_id, "replace": True}).encode()
+    gate = Gate()
+    call = Call(
+        lambda: send_in_two_parts(
+            env, "POST", f"{URL}/config/from-job", "application/json", body, gate
+        )
+    )
+    try:
+        gate.wait_reached()
+        env.reset()
+    finally:
+        gate.release.set()
+
+    status, answer = call.result()
+
+    assert (status, answer.get("code")) == (409, "WORKSPACE_RESET"), answer
+    assert state(env) == ({}, None, None, None)
 
 
 @pytest.mark.parametrize("filled", ["data", "config"])
