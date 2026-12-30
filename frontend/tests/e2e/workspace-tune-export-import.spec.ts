@@ -166,9 +166,7 @@ test.describe("Tune export and import (P-0139)", () => {
       (res) =>
         new URL(res.url()).pathname === "/api/workspace/config" &&
         res.request().method() === "PUT" &&
-        res.request().postDataJSON()?.model?.params?.inner_valid ===
-          "holdout" &&
-        res.request().postDataJSON()?.tuning?.optuna?.params?.n_trials === 2,
+        res.request().postDataJSON()?.model?.params?.inner_valid === "holdout",
     );
     await page.getByRole("button", { name: "Load preset" }).click();
     await page
@@ -188,7 +186,17 @@ test.describe("Tune export and import (P-0139)", () => {
         severity: "warning",
       }),
     );
-    expect((await correction).status()).toBe(200);
+    const correctionAnswer = await correction;
+    expect(correctionAnswer.status()).toBe(200);
+    // P-0142: Automatic corrections leave the saved Tune settings intact.
+    expect(correctionAnswer.request().postDataJSON()).not.toHaveProperty(
+      "tuning",
+    );
+    const storedResponse = await request.get(`${API}/workspace/config`);
+    expect(storedResponse.ok()).toBe(true);
+    const storedConfig = await storedResponse.json();
+    expect(storedConfig.model.params.inner_valid).toBe("holdout");
+    expect(storedConfig.tuning.optuna.params.n_trials).toBe(2);
   });
 
   test("usable Tune page writes produce no Tune warnings", async ({
