@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -345,3 +347,94 @@ def test_a_reset_and_a_new_holder_at_commit(
     assert_code(call.result(), 409, code)
     assert state(env) == after
     assert [job["job_id"] for job in jobs(env)] == ([] if holder is None else [holder])
+
+
+class CommitLock:
+    """Hold the armed request just before it acquires the lifecycle lock."""
+
+    def __init__(self, lock: threading.Lock, gate: Gate) -> None:
+        self._lock = lock
+        self._gate = gate
+        self.thread: threading.Thread | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.thread is threading.current_thread():
+            self.thread = None
+            self._gate.hold()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> CommitLock:
+        self.acquire()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.release()
+
+
+@pytest.mark.parametrize("take_slot", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "barrier"),
+    [
+        *((kind, "slot_gate") for kind in SIX),
+        *((kind, "create_and_reserve") for kind in LAUNCHES),
+    ],
+)
+def test_contents_are_checked_under_the_commit_lock(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    barrier: str,
+    take_slot: bool,
+) -> None:
+    path = other_path(env)
+    body = changed(env.config) if kind in LAUNCHES and barrier == "slot_gate" else None
+    if body is not None:
+        body.pop("tuning", None)
+
+    holder = None
+    try:
+        if take_slot:
+            holder, _ = hold_slot(env, "paused")
+            env.store.release_active(holder)
+        shown = name(env)
+        gate = Gate()
+        lock = CommitLock(env.store._lc.lock, gate)
+        commit = getattr(env.store, barrier)
+
+        def arm_commit(*args: Any, **kwargs: Any) -> Any:
+            # Earlier acquisitions, such as the PUT and import checks, pass.
+            lock.thread = threading.current_thread()
+            return commit(*args, **kwargs)
+
+        monkeypatch.setattr(env.store._lc, "lock", lock)
+        monkeypatch.setattr(env.store, barrier, arm_commit)
+        try:
+            call = Call(lambda: send(env, kind, shown, body))
+            gate.wait_reached()
+            with env.store.lifecycle_lock:
+                if holder is not None:
+                    assert env.store.claim_active(holder)
+                # The held import occupies the TestClient's event loop.
+                set_data(env, path)
+                after_load = state(env), env.store.list()
+                contents_id = env.ws.contents_id
+                frame = env.ws.dataframe
+        finally:
+            gate.release.set()
+
+        if holder is None:
+            code = "WORKSPACE_REPLACED"
+        else:
+            code = "JOB_CONFLICT" if kind in LAUNCHES else "WORKSPACE_LOCKED"
+        assert_code(call.result(), 409, code)
+        assert (state(env), env.store.list()) == after_load
+        assert contents_id != shown
+        assert env.ws.contents_id == contents_id
+        assert env.ws.dataframe is frame
+        assert env.store.active_job_id == holder
+    finally:
+        if holder is not None:
+            env.store.release_active(holder)
