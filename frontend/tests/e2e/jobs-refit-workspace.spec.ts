@@ -3,6 +3,7 @@ import {
   type APIRequestContext,
   expect,
   type Page,
+  type Request,
   type Response,
   test,
 } from "@playwright/test";
@@ -239,6 +240,16 @@ test.describe("P-0142 Re-fit Workspace", () => {
       request,
       (cfg) => deepGet(cfg, "model.params.learning_rate") === 0.05,
     );
+    await page.getByRole("switch", { name: "Enable feature weights" }).click();
+    const addFeature = page.getByRole("combobox", { name: "Add feature" });
+    await addFeature.click();
+    await page
+      .getByRole("option", { name: "shared_signal", exact: true })
+      .click();
+    await waitForConfigSettle(
+      request,
+      (cfg) => deepGet(cfg, "model.feature_weights.shared_signal") === 1,
+    );
     const originalId = await fitFromPage(page);
     const originalJob = await waitForJobDone(request, originalId);
     expect(originalJob.status).toBe("completed");
@@ -278,6 +289,16 @@ test.describe("P-0142 Re-fit Workspace", () => {
       await expect(
         page.getByRole("button", { name: "Fit", exact: true }),
       ).toBeEnabled();
+      await addFeature.click();
+      await expect(
+        page.getByRole("option", { name: "job_signal", exact: true }),
+      ).toBeVisible();
+      for (const name of ["other_signal", "job_label", "job_excluded"]) {
+        await expect(
+          page.getByRole("option", { name, exact: true }),
+        ).toHaveCount(0);
+      }
+      await page.keyboard.press("Escape");
     };
     await expectJobInputs();
     await page.reload();
@@ -436,6 +457,80 @@ test.describe("P-0142 Re-fit Workspace", () => {
     );
   }
 
+  test("drops an unsent Re-fit when another job is selected", async ({
+    page,
+    request,
+  }, testInfo) => {
+    let refitPosts = 0;
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (req.method() === "POST" && url.pathname === REFIT_PATH) {
+        refitPosts += 1;
+      }
+    });
+
+    const first = await setupAndFit(request, JOB_CSV);
+    expect((await waitForJobDone(request, first)).status).toBe("completed");
+    const second = await setupAndFit(request, OTHER_CSV);
+    expect((await waitForJobDone(request, second)).status).toBe("completed");
+    await seedUiWorkspace(page, testInfo, { csvPath: OTHER_CSV });
+
+    const editedFolds = 6;
+    const isFoldsPut = (req: Request) =>
+      req.method() === "PUT" &&
+      new URL(req.url()).pathname === CONFIG_PATH &&
+      deepGet(req.postDataJSON(), "split.n_splits") === editedFolds;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let intercepted = false;
+    await page.route(
+      (url) => url.pathname === CONFIG_PATH,
+      async (route) => {
+        if (isFoldsPut(route.request())) {
+          intercepted = true;
+          await held;
+        }
+        await route.continue();
+      },
+    );
+
+    const secondJob = page.getByRole("heading", { name: /^Fit\s*#2\b/ });
+    let answer: Promise<Response>;
+    try {
+      await folds(page).fill(String(editedFolds));
+      await folds(page).blur();
+      await expect.poll(() => intercepted).toBe(true);
+
+      await page.getByRole("link", { name: "Jobs", exact: true }).click();
+      await page.getByRole("button", { name: /^✓ #1\b/ }).click();
+      await expect(
+        page.getByRole("heading", { name: /^Fit\s*#1\b/ }),
+      ).toBeVisible();
+      const refit = page.getByRole("button", { name: "Re-fit", exact: true });
+      await refit.click();
+      await expect(refit).toBeDisabled();
+      await page.getByRole("button", { name: /^✓ #2\b/ }).click();
+      await expect(secondJob).toBeVisible();
+      expect(refitPosts).toBe(0);
+      answer = page.waitForResponse((res) => isFoldsPut(res.request()));
+    } finally {
+      release();
+    }
+
+    const response = await answer;
+    expect(response.status()).toBe(200);
+    expect(await response.finished()).toBeNull();
+    await waitForConfigSettle(
+      request,
+      (cfg) => deepGet(cfg, "split.n_splits") === editedFolds,
+    );
+    await expect(secondJob).toBeVisible();
+    await expect(page).toHaveURL("/jobs");
+    expect(refitPosts).toBe(0);
+  });
+
   test("keeps the selected job when a sent Re-fit finishes", async ({
     page,
     request,
@@ -534,7 +629,7 @@ test.describe("P-0142 Re-fit Workspace", () => {
           correction.corrected(deepGet(cfg, correction.path)),
         { timeoutMs: 15_000 },
       );
-      expect(puts.length).toBeGreaterThan(0);
+      await expect.poll(() => puts.length).toBeGreaterThan(0);
       expect(puts.filter((body) => "tuning" in body)).toHaveLength(0);
       expect(await tuneIntent(request)).toEqual(before);
     });

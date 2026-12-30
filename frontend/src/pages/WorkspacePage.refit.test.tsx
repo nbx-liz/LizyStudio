@@ -291,6 +291,47 @@ describe("Re-fit from Jobs (P-0142)", () => {
   });
 
   it.each([
+    ["succeeds", false],
+    ["fails", true],
+  ] as const)(
+    "drops the Workspace caches after leaving Jobs when Re-fit %s",
+    async (_outcome, fails) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRefit.mockImplementationOnce(async () => {
+        await held;
+        if (fails) throw new Error("offline");
+        return loadJob();
+      });
+      openRoute();
+      const client = queryClient();
+      const keys = [
+        queryKeys.config(),
+        queryKeys.columns(),
+        queryKeys.tuningSnapshot(),
+        queryKeys.workspaceStatus(),
+      ];
+      for (const key of keys) client.setQueryData(key, { old: true });
+
+      try {
+        fireEvent.click(refitButton());
+        await waitFor(() => expect(mockRefit).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole("link", { name: "Leave Jobs" }));
+      } finally {
+        await act(async () => release());
+      }
+
+      const retained = keys.filter(
+        (key) => client.getQueryData(key) !== undefined,
+      );
+      expect(retained).toEqual([]);
+      expect(screen.getByRole("heading", { name: "Elsewhere" })).toBeVisible();
+    },
+  );
+
+  it.each([
     ["succeeds", false, "3"],
     ["fails", true, "5"],
   ] as const)(
