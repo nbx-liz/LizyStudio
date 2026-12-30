@@ -8321,3 +8321,4 @@ Firing rate: unmeasurable before implementation (no Re-fit has ever reached the 
 - Codex critique: 8 round。最後の round で APPROVE（指摘なし）。
 - 2026-12-30 **Accepted**（owner、[#628 comment 8207464659](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8207464659)）。
 - 実装は 2 つの PR に分ける。server（受け入れ条件 1〜7 と 10）と、画面（8 と 9）。11 は、それぞれの PR で書く。
+- 2026-12-30 server を PR #920（`e9c7f74`）で merge した。何百段も入れ子の config と、answer として送れない文字を含む設定は、owner の決定で対象外とし、いまの保存の処理とまとめて #922 で直す。

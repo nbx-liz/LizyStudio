@@ -1805,11 +1805,11 @@ HISTORY.md P-0142（Accepted 2026-12-30）。Jobs 画面の `Re-fit` で、job �
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-49a | `POST /api/workspace/config/from-job`、1 つの時点の Workspace から読む 3 つの読み口、test、文書 | 🚧 実装中 | — |
-| v3-49b | `Re-fit` ボタン、置き換えの確認、`tuning` を送らない自動の補正、test、文書 | 未着手 | — |
+| v3-49a | `POST /api/workspace/config/from-job`、1 つの時点の Workspace から読む 3 つの読み口、test、文書 | ✅ merged 2026-12-30（`e9c7f74`） | #920 |
+| v3-49b | `Re-fit` ボタン、置き換えの確認、`tuning` を送らない自動の補正、test、文書 | 🚧 実装中 | — |
 
 **DoD:**
-- [ ] P-0142 の受け入れ条件 1〜7・10（v3-49a）
+- [x] P-0142 の受け入れ条件 1〜7・10（v3-49a）
 - [ ] P-0142 の受け入れ条件 8・9（v3-49b）
 - [ ] P-0142 の受け入れ条件 11（両方）
 

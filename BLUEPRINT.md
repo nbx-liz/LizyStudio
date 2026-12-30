@@ -2154,7 +2154,7 @@ file の削除は可能な分だけ行う。file system が拒んで directory �
 |-----------|------|---------|
 | **Inference ▸** | Inference 画面に遷移。このジョブのモデルを自動選択 | Completed（Fit / Tune） |
 | **Export ▸** | Export ダイアログを開く | Completed（Fit / Tune） |
-| **Re-fit ▸** | Config を Workspace の Model Panel にロードし、Workspace に遷移 | Completed / Failed |
+| **Re-fit ▸** | job のデータと設定を Workspace に読み込み、Workspace に遷移。Workspace にデータか設定があれば、置き換える前に確認する（P-0142） | Completed / Failed |
 | **Pause** | 実行中 Tune を次の trial 完了時に paused に遷移（ダイアログなし、`PauseCircle` アイコン）(P-0099 v3-20f)。round の途中でも止まる（P-0128） | Running（Tune のみ。Re-tune / Resume の子 job を除く） |
 | **Resume** | paused Tune を同じ Optuna study から再開（in-place。ダイアログなし、`PlayCircle` アイコン）。failed→child job を作る既存 **Resume**（§4.3.3「Re-tune / Resume アクション」、lineage）とは責務が別 (P-0099 v3-20f) | Paused（Tune のみ。Re-tune / Resume の子 job を除く。子は続きから再開できないので、Cancel だけを出し、案内の文を変える。P-0128） |
 | **Delete** | ジョブの削除。確認ダイアログあり | 全状態（Running 以外） |
@@ -2162,10 +2162,15 @@ file の削除は可能な分だけ行う。file system が拒んで directory �
 
 P-0119: 受付が launcher の入口で `running` を書くため、準備中（worker が最初の callback に達する前）の job も Running として表示される。準備中にも Pause（最初の callback で止まる）と Cancel が出て、Delete は出ない（API も 400 `JOB_RUNNING` で拒否）。`pending` は request の中の短い間だけになる。UI の変更は無い。
 
-**Re-fit の動作:**
-1. 選択ジョブの Config（data / features / split / model / training / evaluation）を Workspace の各パネルに反映
-2. Workspace 画面（`/`）に遷移
-3. ユーザーは必要に応じてパラメータを調整し、Fit / Tune を実行
+**Re-fit の動作（P-0142）:**
+1. 同じ tab で、離れた Workspace が始めた仕事（送信待ちと実行中の config の保存、Import、Fit / Tune の開始）が終わるのを待つ。待つ間に Jobs 画面を離れたら、何も送らない
+2. `POST /api/workspace/config/from-job` を `replace: false` で送る。Workspace が空なら、job のデータと設定（完了した Tune は最良の値を重ねたもの）が入る
+3. 409 `WORKSPACE_NOT_EMPTY` なら、確認ダイアログ `Replace the Workspace?` を出す。データと設定が置き換わること、Undo で戻せないこと、Tune の tab の設定は残ることを示す。`Cancel` ではそれ以上送らない。`Replace` で `replace: true` を 1 回送る
+4. 成功したら、config・列・Tune の設定・status の cache を捨て、Workspace 画面（`/`）に遷移する。Workspace は server の状態を読み直す。job のデータのファイルが job のときと違えば（`loaded_changed`）、警告の toast を出す
+5. 失敗したら Jobs 画面に残り、理由を toast で示す。Workspace は変わらない。ほかの job が lock しているときは、案内の toast（§6.3）
+6. ユーザーは必要に応じてパラメータを調整し、Fit / Tune を実行
+
+Workspace が自動で直した設定（task や CV に合わない項目、空の評価指標）を保存する PUT は、`tuning` を載せない。保存済みの Tune の設定は、利用者が変えるまで残る（P-0142、INV-RF3）。
 
 **Delete 確認ダイアログ:**
 
