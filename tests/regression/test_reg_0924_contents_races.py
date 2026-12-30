@@ -104,8 +104,9 @@ def test_a_holder_taken_during_the_early_check_has_priority(
             env.store.release_active(holder)
 
 
+@pytest.mark.parametrize("reset", [False, True])
 def test_status_reports_contents_and_refit_activity_from_one_view(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, reset: bool
 ) -> None:
     shown = name(env)
     original_path = str((env.tmp_path / "train.csv").resolve())
@@ -115,7 +116,10 @@ def test_status_reports_contents_and_refit_activity_from_one_view(
 
     def replace_after_copy() -> WorkspaceState:
         view: WorkspaceState = launch_view()
-        set_data(env, path)
+        if reset:
+            env.ws.reset()
+        else:
+            set_data(env, path)
         refits.enter_context(env.ws.refit_running())
         return view
 
@@ -124,11 +128,16 @@ def test_status_reports_contents_and_refit_activity_from_one_view(
         response = env.client.get(f"{URL}/status")
         assert env.ws.contents_id != shown
         assert env.ws.has_running_refits
+        if reset:
+            assert env.ws.dataframe is None
+            assert not env.ws.config
 
     assert response.status_code == 200, response.text
     status = response.json()
     assert status["contents_id"] == shown
     assert status["data_ref"]["path"] == original_path
+    assert status["has_data"] is True
+    assert status["has_config"] is True
     assert status["refit_running"] is False
 
 
@@ -143,23 +152,54 @@ def test_an_empty_contents_header_names_other_contents(env: Env, kind: str) -> N
 
 
 @pytest.mark.parametrize("kind", LAUNCHES)
-def test_a_launch_overtaken_before_its_view(
-    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str
+@pytest.mark.parametrize("take_slot", [False, True])
+@pytest.mark.parametrize(
+    ("barrier", "with_body"),
+    [
+        ("launch_view", False),
+        ("create_and_reserve", False),
+        ("create_and_reserve", True),
+    ],
+)
+def test_a_launch_overtaken_before_its_view_or_reservation(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    take_slot: bool,
+    barrier: str,
+    with_body: bool,
 ) -> None:
     shown = name(env)
     before_jobs = jobs(env)
+    body = changed(env.config) if with_body else None
+    if body is not None:
+        body.pop("tuning", None)
+
     gate = Gate()
-    monkeypatch.setattr(env.ws, "launch_view", gate.wrap(env.ws.launch_view))
-    call = Call(lambda: send(env, kind, shown))
+    target = env.ws if barrier == "launch_view" else env.store
+    monkeypatch.setattr(target, barrier, gate.wrap(getattr(target, barrier)))
+    call = Call(lambda: send(env, kind, shown, body))
     try:
         gate.wait_reached()
-        env.reset()
+        holder = reserve(env) if take_slot else None
+        if holder is None:
+            env.reset()
+        else:
+            # The HTTP reset would cancel the job holding the slot.
+            env.ws.reset()
     finally:
         gate.release.set()
 
-    assert_code(call.result(), 409, "WORKSPACE_REPLACED")
-    assert jobs(env) == before_jobs
-    assert env.store.active_job_id is None
+    if holder is None:
+        assert_code(call.result(), 409, "WORKSPACE_REPLACED")
+        assert jobs(env) == before_jobs
+        assert env.store.active_job_id is None
+    else:
+        assert_code(call.result(), 409, "JOB_CONFLICT")
+        after_jobs = jobs(env)
+        assert len(after_jobs) == len(before_jobs) + 1
+        assert [job for job in after_jobs if job["job_id"] != holder] == before_jobs
+        assert env.store.active_job_id == holder
 
 
 @pytest.mark.parametrize("event", ["load", "reload", "refit", "reset"])

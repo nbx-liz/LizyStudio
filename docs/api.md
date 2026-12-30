@@ -86,10 +86,11 @@ else `409 WORKSPACE_REPLACED`, and nothing is saved (P-0143, below). Then an inl
 `{"config": ...}` body is validated; when it has a blocking entry the answer is `422`
 and nothing is saved. When it passes, it **is saved** to the workspace
 (P-0086, with its `tuning` block moved to the Tune overrides) before the
-later gates run, unless a job holds the slot (`409 JOB_CONFLICT`), the
-workspace was reset during the request (`409 WORKSPACE_RESET`, P-0129) or, for a
-request with the header, the contents were replaced during the validation
-(`409 WORKSPACE_REPLACED`): then nothing is saved. A later refusal does not undo the save:
+later gates run, except in these cases, where nothing is saved. A request without the
+header: the workspace was reset during the request (`409 WORKSPACE_RESET`), or else a
+job holds the slot (`409 JOB_CONFLICT`, P-0129). A request with the header: a job holds the
+slot (`409 JOB_CONFLICT`), or else a data load, a Re-fit or a reset replaced the contents
+during the validation (`409 WORKSPACE_REPLACED`). A later refusal does not undo the save:
 `409 WORKSPACE_REPLACED` when the contents were replaced after it (the saved config
 stays after a data load; a Re-fit or a reset has replaced it),
 `400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
@@ -298,7 +299,7 @@ cannot save its settings for the new data or start a job with them. A job lock
 | `WORKSPACE_NO_CONFIG` | Config not set | 400 |
 | `WORKSPACE_NO_DATA` | Data not loaded | 400 |
 | `WORKSPACE_LOCKED` | Config write while a job is pending, running or paused, or a data load while it is pending or running (P-0089 / #279, P-0129) | 409 |
-| `WORKSPACE_RESET` | The workspace was reset during the request; nothing was saved (P-0129) | 409 |
+| `WORKSPACE_RESET` | The workspace was reset during the request; nothing was saved (P-0129). A request with the header `X-Workspace-Contents` gets `WORKSPACE_REPLACED` instead (P-0143) | 409 |
 | `WORKSPACE_REPLACED` | The header `X-Workspace-Contents` names contents that the workspace no longer holds. No job was started. A config route saved nothing; `POST /fit` and `POST /tune` may have saved the config of their body before the replacement (P-0143) | 409 |
 | `WORKSPACE_NOT_EMPTY` | `POST /config/from-job` without `replace`: the workspace has data or a config. Nothing was changed (P-0142) | 409 |
 | `WORKSPACE_CHANGED` | `POST /config/from-job`: the data, the config or the Tune settings changed during the request. Nothing was replaced (P-0142) | 409 |

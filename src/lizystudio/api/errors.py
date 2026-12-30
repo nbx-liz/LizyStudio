@@ -180,8 +180,8 @@ class WorkspaceReplacedError(StudioError):
     def __init__(self) -> None:
         super().__init__(
             "WORKSPACE_REPLACED",
-            "The workspace now holds other data or another job's settings than this "
-            "request was made for. No job was started.",
+            "The workspace no longer holds the data and settings this request was "
+            "made for. No job was started.",
             409,
         )
 
