@@ -43,6 +43,8 @@ export const handlers = [
       has_data: false,
       has_config: false,
       has_result: false,
+      contents_id: "contents-1",
+      refit_running: false,
       data_ref: null,
       current_job_id: null,
       active_job: null,

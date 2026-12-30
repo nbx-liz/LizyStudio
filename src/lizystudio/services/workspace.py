@@ -7,9 +7,12 @@ import dataclasses
 import logging
 import re
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import pandas as pd
 from fastapi import Request
@@ -86,11 +89,17 @@ class WorkspaceState:
     # it on entry and the post-job writers drop writes from an older one, so
     # a worker launched before a reset cannot restore the state it cleared.
     _epoch: int = field(default=0, repr=False)
+    contents_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    _running_refits: int = field(default=0, init=False, repr=False)
 
     def reset(self) -> None:
-        """Clear everything except the backend adapter."""
+        """Clear the contents, leaving the backend and in-flight Re-fits alone.
+
+        The new contents ID invalidates earlier X-Workspace-Contents headers.
+        """
         with self._lock:
             self._epoch += 1
+            self.contents_id = uuid4().hex
             self.config = {}
             self.tuning_overrides = None
             self.data_ref = None
@@ -140,11 +149,13 @@ class WorkspaceState:
         with self._lock:
             return path in self._temp_files
 
-    def set_data(self, dataframe: pd.DataFrame, data_ref: DataRef) -> None:
-        """Load data into the workspace."""
+    def set_data(self, dataframe: pd.DataFrame, data_ref: DataRef) -> str:
+        """Load data and return its new ID for X-Workspace-Contents."""
         with self._lock:
             self.dataframe = dataframe
             self.data_ref = data_ref
+            self.contents_id = uuid4().hex
+            return self.contents_id
 
     def set_config(self, config: dict[str, Any]) -> None:
         """Update the current config."""
@@ -177,13 +188,33 @@ class WorkspaceState:
         dataframe: pd.DataFrame,
         data_ref: DataRef,
     ) -> WorkspaceState:
-        """Publish the config and data together and return their committed view."""
+        """Publish the config and data together and return their committed view.
+
+        The view carries the new ID for X-Workspace-Contents.
+        """
         with self._lock:
             self.config = config
             self.tuning_overrides = overrides
             self.dataframe = dataframe
             self.data_ref = data_ref
+            self.contents_id = uuid4().hex
             return copy.copy(self)
+
+    @contextmanager
+    def refit_running(self) -> Iterator[None]:
+        """Count this Re-fit as running until it exits."""
+        with self._lock:
+            self._running_refits += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._running_refits -= 1
+
+    @property
+    def has_running_refits(self) -> bool:
+        """Whether this workspace view counted any running Re-fits."""
+        return self._running_refits > 0
 
     # --- Launch inputs (P-0129) ---
 

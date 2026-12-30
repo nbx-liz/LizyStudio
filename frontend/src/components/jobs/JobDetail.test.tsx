@@ -597,6 +597,7 @@ describe("JobDetailPanel", () => {
     mockRefit.mockResolvedValueOnce({
       config: {},
       data: "loaded",
+      contents_id: "contents-2",
       validation_errors: [],
     });
 
@@ -1012,6 +1013,7 @@ describe("JobDetailPanel - Re-fit navigation", () => {
     mockRefit.mockResolvedValueOnce({
       config: {},
       data: "loaded",
+      contents_id: "contents-2",
       validation_errors: [],
     });
 

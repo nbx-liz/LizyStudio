@@ -174,6 +174,18 @@ class WorkspaceResetError(StudioError):
         )
 
 
+class WorkspaceReplacedError(StudioError):
+    """The workspace no longer matches the X-Workspace-Contents header."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "WORKSPACE_REPLACED",
+            "The workspace no longer holds the data and settings this request was "
+            "made for. No job was started.",
+            409,
+        )
+
+
 class WorkspaceNotEmptyError(StudioError):
     def __init__(self) -> None:
         super().__init__(
