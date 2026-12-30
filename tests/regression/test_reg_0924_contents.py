@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -135,12 +136,30 @@ def test_only_replacements_rename_the_contents(env: Env) -> None:
     assert response.json()["data"] == "kept"
 
     shown = name(env)
+    folds = {"put": 9, "patch": 8, "import": 7, "fit": 4, "tune": 6}
     for kind in SIX:
-        config = changed(env.config, 4) if kind in ("fit", "tune") else None
+        before_config = deepcopy(env.ws.config)
+        before_overrides = deepcopy(env.ws.tuning_overrides)
+        config: dict[str, Any] | None = None
+        if kind == "patch":
+            config = {
+                "ops": [{"op": "set", "path": "split.n_splits", "value": folds[kind]}]
+            }
+        elif kind != "overrides":
+            config = changed(env.config, folds[kind])
+            if kind in ("fit", "tune"):
+                config.pop("tuning", None)
         response = send(env, kind, shown, config)
         assert response.status_code == 200, response.text
         if kind in ("fit", "tune"):
             join_worker(env.client)
+            assert env.ws.config == config
+        if kind == "overrides":
+            assert env.ws.tuning_overrides != before_overrides
+            assert env.ws.tuning_overrides == TuningOverrides(n_trials=7)
+        else:
+            assert env.ws.config != before_config
+            assert env.ws.config["split"]["n_splits"] == folds[kind]
         assert name(env) == shown
 
     env.reset()

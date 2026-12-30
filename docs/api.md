@@ -79,14 +79,19 @@ saved (P-0139). `PATCH /config` drops such a setting too, but its answer has no
 `validation_errors`; `POST /config/validate` names what a body would lose.
 `POST /fit` and `POST /tune` list the blocking entries only.
 
-**Ordering on `POST /fit` and `POST /tune`.** An inline `{"config": ...}`
-body is validated first; when it has a blocking entry the answer is `422`
+**Ordering on `POST /fit` and `POST /tune`.** A request whose header
+`X-Workspace-Contents` names other contents than the present ones is refused
+before its config is validated: `409 JOB_CONFLICT` while a job holds the slot,
+else `409 WORKSPACE_REPLACED`, and nothing is saved (P-0143, below). Then an inline
+`{"config": ...}` body is validated; when it has a blocking entry the answer is `422`
 and nothing is saved. When it passes, it **is saved** to the workspace
 (P-0086, with its `tuning` block moved to the Tune overrides) before the
-later gates run, unless a job holds the slot (`409 JOB_CONFLICT`) or the
-workspace was reset during the request (`409 WORKSPACE_RESET`): then nothing
-is saved (P-0129). A later refusal does not undo the save:
-`409 WORKSPACE_REPLACED` when the contents were replaced after it (P-0143, below),
+later gates run, unless a job holds the slot (`409 JOB_CONFLICT`), the
+workspace was reset during the request (`409 WORKSPACE_RESET`, P-0129) or, for a
+request with the header, the contents were replaced during the validation
+(`409 WORKSPACE_REPLACED`): then nothing is saved. A later refusal does not undo the save:
+`409 WORKSPACE_REPLACED` when the contents were replaced after it (the saved config
+stays after a data load; a Re-fit or a reset has replaced it),
 `400 WORKSPACE_NO_DATA`, `409 JOB_CONFLICT` because the config, the Tune
 settings or the data changed after they were validated, on `POST /fit` the `422` of the
 training memory budget (P-0118), and on `POST /tune` the `422`

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+from pathlib import Path
+
 import pytest
 
 from lizystudio.api import workspace as ws_api
 from lizystudio.services.data import load_dataframe, make_data_ref
+from lizystudio.services.jobs import JobStore
+from lizystudio.services.workspace import WorkspaceState
 from tests.regression.p0119_harness import Call, Env, Gate, env, join_worker
 from tests.regression.test_reg_0628_refit import load_path, refit, seed_job
 from tests.regression.test_reg_0843_workspace_lock import (
@@ -16,6 +21,7 @@ from tests.regression.test_reg_0843_workspace_lock import (
 )
 from tests.regression.test_reg_0924_contents import (
     SIX,
+    URL,
     assert_code,
     jobs,
     name,
@@ -32,6 +38,128 @@ COMMITS = (
     *((kind, "workspace_write") for kind in CONFIG_WRITES),
     *((kind, "launch_write") for kind in LAUNCHES),
 )
+
+
+def set_data(env: Env, path: Path) -> None:
+    frame = load_dataframe(str(path))
+    ref = make_data_ref(
+        frame, source_type="path", path=str(path.resolve()), filename=path.name
+    )
+    env.ws.set_data(frame, ref)
+
+
+@pytest.mark.parametrize("kind", ["put", "import"])
+@pytest.mark.parametrize("take_slot", [True, False])
+def test_a_holder_taken_during_the_early_check_has_priority(
+    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str, take_slot: bool
+) -> None:
+    shown = name(env)
+    path = other_path(env)
+    # The replacement has 40 rows, so an ignored header reaches a validation error.
+    body = changed(env.config, 41)
+    original = ws_api.require_config_unlocked
+    holder = None
+    try:
+        if kind == "import" and take_slot:
+            # Stage a paused Tune before the import holds the TestClient's loop.
+            holder, _ = hold_slot(env, "paused")
+            env.store.release_active(holder)
+
+        gate = Gate()
+
+        def check_unlocked(job_store: JobStore) -> None:
+            original(job_store)
+            gate.hold()
+
+        monkeypatch.setattr(ws_api, "require_config_unlocked", check_unlocked)
+        call = Call(lambda: send(env, kind, shown, body))
+        try:
+            gate.wait_reached()
+            if kind == "import":
+                if holder is not None:
+                    assert env.store.claim_active(holder)
+                set_data(env, path)
+            else:
+                if take_slot:
+                    holder, _ = hold_slot(env, "paused")
+                load_path(env, path)
+            after_load = state(env), env.store.list()
+            frame = env.ws.dataframe
+        finally:
+            gate.release.set()
+
+        response = call.result()
+        if take_slot:
+            assert response.json()["code"] == "WORKSPACE_LOCKED", (
+                "P-0143: a holder taken during the early check answers first"
+            )
+        else:
+            assert response.json()["code"] == "WORKSPACE_REPLACED"
+        assert response.status_code == 409, response.text
+        assert (state(env), env.store.list()) == after_load
+        assert env.ws.dataframe is frame
+        assert env.store.active_job_id == holder
+    finally:
+        if holder is not None:
+            env.store.release_active(holder)
+
+
+def test_status_reports_contents_and_refit_activity_from_one_view(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown = name(env)
+    original_path = str((env.tmp_path / "train.csv").resolve())
+    path = other_path(env)
+    launch_view = env.ws.launch_view
+    refits = ExitStack()
+
+    def replace_after_copy() -> WorkspaceState:
+        view: WorkspaceState = launch_view()
+        set_data(env, path)
+        refits.enter_context(env.ws.refit_running())
+        return view
+
+    monkeypatch.setattr(env.ws, "launch_view", replace_after_copy)
+    with refits:
+        response = env.client.get(f"{URL}/status")
+        assert env.ws.contents_id != shown
+        assert env.ws.has_running_refits
+
+    assert response.status_code == 200, response.text
+    status = response.json()
+    assert status["contents_id"] == shown
+    assert status["data_ref"]["path"] == original_path
+    assert status["refit_running"] is False
+
+
+@pytest.mark.parametrize("kind", SIX)
+def test_an_empty_contents_header_names_other_contents(env: Env, kind: str) -> None:
+    shown = name(env)
+    before = snapshot(env)
+    body = changed(env.config) if kind in LAUNCHES else None
+    assert_code(send(env, kind, "", body), 409, "WORKSPACE_REPLACED")
+    assert snapshot(env) == before
+    assert name(env) == shown
+
+
+@pytest.mark.parametrize("kind", LAUNCHES)
+def test_a_launch_overtaken_before_its_view(
+    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    shown = name(env)
+    before_jobs = jobs(env)
+    gate = Gate()
+    monkeypatch.setattr(env.ws, "launch_view", gate.wrap(env.ws.launch_view))
+    call = Call(lambda: send(env, kind, shown))
+    try:
+        gate.wait_reached()
+        env.reset()
+    finally:
+        gate.release.set()
+
+    assert_code(call.result(), 409, "WORKSPACE_REPLACED")
+    assert jobs(env) == before_jobs
+    assert env.store.active_job_id is None
 
 
 @pytest.mark.parametrize("event", ["load", "reload", "refit", "reset"])
@@ -86,14 +214,7 @@ def test_a_request_overtaken_before_its_write_or_reservation(
         else:
             path = other_path(env) if event == "load" else train
             if kind == "import":
-                frame = load_dataframe(str(path))
-                ref = make_data_ref(
-                    frame,
-                    source_type="path",
-                    path=str(path.resolve()),
-                    filename=path.name,
-                )
-                env.ws.set_data(frame, ref)
+                set_data(env, path)
             else:
                 load_path(env, path)
         after = state(env)

@@ -36,11 +36,11 @@ from lizystudio.api._workspace_lock import (
     ArrivalEpochRoute,
     arrival_epoch,
     launch_write,
+    require_config_contents,
     require_config_unlocked,
     require_data_unlocked,
     require_launch_contents,
     require_same_inputs,
-    require_workspace_contents,
     workspace_write,
 )
 from lizystudio.api.deps import get_broadcaster
@@ -518,7 +518,7 @@ def config_update(
     X-Workspace-Contents, when supplied, requires the named contents.
     """
     require_config_unlocked(job_store)
-    require_workspace_contents(ws, contents_id)
+    require_config_contents(ws, job_store, contents_id)
     errors = validate_config(ws, body)
     _raise_if_blocking(errors)
     # P-0109 PR-4b: legacy PUT /config payloads still carry the
@@ -731,7 +731,7 @@ async def config_upload(
     X-Workspace-Contents, when supplied, requires the named contents.
     """
     require_config_unlocked(job_store)
-    require_workspace_contents(ws, contents_id)
+    require_config_contents(ws, job_store, contents_id)
     try:
         content = await read_upload_checked(file)
     except ValueError as exc:

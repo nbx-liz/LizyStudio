@@ -82,10 +82,29 @@ def require_data_unlocked(job_store: JobStore) -> None:
     _refuse_data(job_store.slot_holder())
 
 
-def require_workspace_contents(ws: WorkspaceState, contents_id: str | None) -> None:
-    """Refuse a write if X-Workspace-Contents names other contents."""
+def require_workspace_contents(
+    ws: WorkspaceState,
+    contents_id: str | None,
+    *,
+    check_holder: Callable[[], None] | None = None,
+) -> None:
+    """Refuse a write if X-Workspace-Contents names other contents.
+
+    Before a commit, the caller can give a newly arrived holder priority.
+    """
     if contents_id is not None and ws.contents_id != contents_id:
+        if check_holder is not None:
+            check_holder()
         raise WorkspaceReplacedError()
+
+
+def require_config_contents(
+    ws: WorkspaceState, job_store: JobStore, contents_id: str | None
+) -> None:
+    """Check X-Workspace-Contents for a config write, giving the holder priority."""
+    require_workspace_contents(
+        ws, contents_id, check_holder=lambda: require_config_unlocked(job_store)
+    )
 
 
 def require_launch_contents(
@@ -95,9 +114,9 @@ def require_launch_contents(
 
     A matching ID still lets the launch validate its config in the usual order.
     """
-    if contents_id is not None and view.contents_id != contents_id:
-        _refuse_launch(job_store.slot_holder())
-        raise WorkspaceReplacedError()
+    require_workspace_contents(
+        view, contents_id, check_holder=lambda: _refuse_launch(job_store.slot_holder())
+    )
 
 
 def _require_write_target(
