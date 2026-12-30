@@ -3,14 +3,21 @@ import {
   type APIRequestContext,
   expect,
   type Page,
+  type Response,
   test,
 } from "@playwright/test";
 import { API, deleteAllJobs, setupAndFit, waitForJobDone } from "./helpers/api";
-import { deepGet, waitForConfigSettle } from "./helpers/config-reflection";
+import {
+  deepGet,
+  readSavedConfig,
+  waitForConfigSettle,
+} from "./helpers/config-reflection";
+import { dismissOnboarding } from "./helpers/onboarding";
 import { e2eTmpPath } from "./helpers/temp-root";
 import { isMobileProject, seedUiWorkspace } from "./helpers/workspace-ui";
 
 const CONFIG_PATH = "/api/workspace/config";
+const REFIT_PATH = "/api/workspace/config/from-job";
 const COLUMNS_PATH = "/api/workspace/data/columns";
 const JOB_CSV = e2eTmpPath("refit_job.csv");
 const OTHER_CSV = e2eTmpPath("refit_other.csv");
@@ -58,6 +65,32 @@ function recordConfigPuts(page: Page) {
     }
   });
   return bodies;
+}
+
+async function holdRefit(page: Page, replace: boolean) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let intercepted = false;
+  await page.route(
+    (url) => url.pathname === REFIT_PATH,
+    async (route) => {
+      const request = route.request();
+      if (
+        request.method() === "POST" &&
+        request.postDataJSON().replace === replace
+      ) {
+        intercepted = true;
+        await held;
+      }
+      await route.continue();
+    },
+  );
+  return {
+    release,
+    waitUntilHeld: () => expect.poll(() => intercepted).toBe(true),
+  };
 }
 
 async function replaceWorkspace(page: Page) {
@@ -318,6 +351,132 @@ test.describe("P-0142 Re-fit Workspace", () => {
     const jobColumn = page.getByRole("option", { name: "job_signal" });
     await expect(jobColumn).toBeVisible();
     await expect(oldColumn).toHaveCount(0);
+
+    await page.reload();
+    await add.click();
+    await expect(jobColumn).toBeVisible();
+    await expect(oldColumn).toHaveCount(0);
+  });
+
+  for (const replace of [false, true]) {
+    test(
+      replace
+        ? "browser Back waits for a sent Replace"
+        : "the Workspace link waits for a sent Re-fit",
+      async ({ page, request }, testInfo) => {
+        await seedUiWorkspace(page, testInfo, {
+          csvPath: JOB_CSV,
+          target: "job_label",
+        });
+        await folds(page).fill("3");
+        await folds(page).blur();
+        await waitForConfigSettle(
+          request,
+          (cfg) => deepGet(cfg, "split.n_splits") === 3,
+        );
+        const jobId = await fitFromPage(page);
+        expect((await waitForJobDone(request, jobId)).status).toBe("completed");
+
+        if (replace) {
+          await seedUiWorkspace(page, testInfo, { csvPath: OTHER_CSV });
+          await expect(
+            page.getByTestId("column-row-other_signal"),
+          ).toBeVisible();
+          await page.getByRole("link", { name: "Jobs", exact: true }).click();
+        } else {
+          const reset = await request.post(`${API}/workspace/reset`);
+          expect(reset.status()).toBe(200);
+          await page.goto("/jobs");
+        }
+
+        const puts = recordConfigPuts(page);
+        const { release, waitUntilHeld } = await holdRefit(page, replace);
+        try {
+          await page
+            .getByRole("button", { name: "Re-fit", exact: true })
+            .click();
+          if (replace) {
+            await page
+              .getByRole("dialog", { name: "Replace the Workspace?" })
+              .getByRole("button", { name: "Replace", exact: true })
+              .click();
+          }
+          await waitUntilHeld();
+
+          if (replace) {
+            await page.goBack();
+          } else {
+            await page
+              .getByRole("link", { name: "Workspace", exact: true })
+              .click();
+          }
+          await expect(
+            page.getByRole("status").filter({
+              hasText: "Loading the job into the Workspace...",
+            }),
+          ).toBeVisible();
+          await expect(
+            page.getByRole("tab", { name: "Fit", exact: true }),
+          ).toHaveCount(0);
+        } finally {
+          release();
+        }
+
+        await expect(page.getByPlaceholder("/path/to/data.csv")).toHaveValue(
+          JOB_CSV,
+        );
+        await expect(target(page)).toHaveText("job_label");
+        await expect(folds(page)).toHaveValue("3");
+        await expect(page.getByTestId("column-row-job_signal")).toBeVisible();
+        await expect(
+          page.getByTestId("column-row-other_signal"),
+        ).toHaveCount(0);
+        expect(puts).toHaveLength(0);
+      },
+    );
+  }
+
+  test("keeps the selected job when a sent Re-fit finishes", async ({
+    page,
+    request,
+  }) => {
+    const first = await setupAndFit(request, JOB_CSV);
+    expect((await waitForJobDone(request, first)).status).toBe("completed");
+    const second = await setupAndFit(request, OTHER_CSV);
+    expect((await waitForJobDone(request, second)).status).toBe("completed");
+    const reset = await request.post(`${API}/workspace/reset`);
+    expect(reset.status()).toBe(200);
+
+    await dismissOnboarding(page);
+    await page.goto("/jobs");
+    await page.getByRole("button", { name: /^✓ #1\b/ }).click();
+    await expect(
+      page.getByRole("heading", { name: /^Fit\s*#1\b/ }),
+    ).toBeVisible();
+
+    const secondJob = page.getByRole("heading", { name: /^Fit\s*#2\b/ });
+    const { release, waitUntilHeld } = await holdRefit(page, false);
+    let answer: Promise<Response>;
+    try {
+      await page.getByRole("button", { name: "Re-fit", exact: true }).click();
+      await waitUntilHeld();
+      await page.getByRole("button", { name: /^✓ #2\b/ }).click();
+      await expect(secondJob).toBeVisible();
+      answer = page.waitForResponse(
+        (res) =>
+          new URL(res.url()).pathname === REFIT_PATH &&
+          res.request().method() === "POST",
+      );
+    } finally {
+      release();
+    }
+
+    const response = await answer;
+    expect(response.status()).toBe(200);
+    await response.finished();
+    expect(deepGet(await readSavedConfig(request), "data.path")).toBe(JOB_CSV);
+    await expect(page).toHaveURL("/jobs");
+    await expect(secondJob).toBeVisible();
   });
 
   for (const correction of corrections) {

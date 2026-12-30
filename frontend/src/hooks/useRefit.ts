@@ -12,7 +12,7 @@ import {
 import { dropWorkspaceCaches } from "@/api/queries/useWorkspace";
 import { loadJobIntoWorkspace } from "@/api/workspace";
 import { LOCKED_MESSAGE } from "@/hooks/surfaceWriteFailure";
-import { whenWorkspaceWorkEnds } from "@/lib/workspace-work";
+import { runRefit, whenWorkspaceWorkEnds } from "@/lib/workspace-work";
 
 type Step = "idle" | "loading" | "confirming" | "replacing";
 
@@ -41,8 +41,13 @@ export function useRefit(jobId: string) {
     try {
       await whenWorkspaceWorkEnds();
       if (!mounted.current) return;
-      const answer = await loadJobIntoWorkspace(jobId, replace);
-      await dropWorkspaceCaches(client);
+      const answer = await runRefit(async () => {
+        try {
+          return await loadJobIntoWorkspace(jobId, replace);
+        } finally {
+          await dropWorkspaceCaches(client);
+        }
+      });
       if (answer.data === "loaded_changed") {
         toast.warning("The data has changed since this job ran.");
       }

@@ -11,6 +11,8 @@ import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
+import { dropWorkspaceCaches } from "@/api/queries/useWorkspace";
+import { queryKeys } from "@/api/queryKeys";
 import { loadJobIntoWorkspace } from "@/api/workspace";
 import { RefitActionButton } from "@/components/jobs/RefitActionButton";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -122,6 +124,7 @@ function openRoute(path: "/" | "/jobs" = "/jobs") {
                 <>
                   <h1>Jobs</h1>
                   <Link to="/elsewhere">Leave Jobs</Link>
+                  <Link to="/">Workspace</Link>
                   <RefitActionButton jobId={JOB_ID} jobNumber={12} />
                 </>
               }
@@ -200,6 +203,36 @@ describe("Re-fit from Jobs (P-0142)", () => {
     expect(await opened()).toBeVisible();
   });
 
+  it("can Re-fit again after a refused Replace", async () => {
+    mockRefit
+      .mockRejectedValueOnce(notEmpty())
+      .mockRejectedValueOnce(validationProblem());
+    openRoute();
+    fireEvent.click(refitButton());
+    const replace = within(await confirmation()).getByRole("button", {
+      name: "Replace",
+    });
+    await act(async () => {
+      fireEvent.click(replace);
+    });
+
+    expect(mockRefit).toHaveBeenCalledTimes(2);
+    expect(mockRefit).toHaveBeenNthCalledWith(1, JOB_ID, false);
+    expect(mockRefit).toHaveBeenNthCalledWith(2, JOB_ID, true);
+    expect(screen.getByRole("heading", { name: "Jobs" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      `Re-fit failed: ${N_SPLITS_ERROR.message}`,
+    );
+    expect(refitButton()).toBeEnabled();
+
+    fireEvent.click(refitButton());
+    expect(await opened()).toBeVisible();
+    expect(mockRefit).toHaveBeenCalledTimes(3);
+    expect(mockRefit).toHaveBeenNthCalledWith(3, JOB_ID, false);
+  });
+
   it("warns once when the job's file has changed", async () => {
     mockRefit.mockImplementationOnce(async () => loadJob("loaded_changed"));
     openRoute();
@@ -255,6 +288,64 @@ describe("Re-fit from Jobs (P-0142)", () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith("Re-fit failed: offline");
     expect(screen.getByRole("heading", { name: "Elsewhere" })).toBeVisible();
+  });
+
+  it.each([
+    ["succeeds", false, "3"],
+    ["fails", true, "5"],
+  ] as const)(
+    "waits when the user opens the Workspace and Re-fit %s",
+    async (_outcome, fails, expectedFolds) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRefit.mockImplementationOnce(async () => {
+        await held;
+        if (fails) throw new Error("offline");
+        return loadJob();
+      });
+      await openWorkspace();
+      goToJobs();
+      fireEvent.click(refitButton());
+      try {
+        await waitFor(() => expect(mockRefit).toHaveBeenCalledTimes(1));
+        fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
+        await settle();
+        expect(
+          screen.queryAllByRole("tab", { name: "Fit" }).length,
+          "P-0142: the Workspace waits for a sent Re-fit",
+        ).toBe(0);
+        const status = screen.getByRole("status");
+        expect(status).toHaveTextContent(
+          "Loading the job into the Workspace...",
+        );
+        expect(status).toBeVisible();
+      } finally {
+        await act(async () => release());
+      }
+
+      expect(await opened()).toBeVisible();
+      await waitFor(() => expect(folds()).toHaveValue(expectedFolds));
+      await settle();
+      expect(puts()).toHaveLength(0);
+      expect(toast.error).toHaveBeenCalledTimes(fails ? 1 : 0);
+      if (fails) {
+        expect(toast.error).toHaveBeenCalledWith("Re-fit failed: offline");
+      }
+    },
+  );
+
+  it.each([
+    ["config", queryKeys.config()],
+    ["columns", queryKeys.columns()],
+    ["tuningSnapshot", queryKeys.tuningSnapshot()],
+    ["workspaceStatus", queryKeys.workspaceStatus()],
+  ] as const)("drops the cached %s", async (_name, key) => {
+    const client = queryClient();
+    client.setQueryData(key, { old: true });
+    await dropWorkspaceCaches(client);
+    expect(client.getQueryData(key)).toBeUndefined();
   });
 });
 

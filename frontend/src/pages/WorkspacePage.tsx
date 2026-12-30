@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import {
@@ -56,7 +57,11 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useTuneRefusal } from "@/hooks/useTuneRefusal";
 import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
 import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
-import { trackWorkspaceWork } from "@/lib/workspace-work";
+import {
+  isRefitRunning,
+  subscribeRefit,
+  trackWorkspaceWork,
+} from "@/lib/workspace-work";
 
 // Issue #178: swap the Workspace to a bottom-tab layout when the
 // viewport is narrower than Tailwind's `md` breakpoint. The three
@@ -73,6 +78,21 @@ const dataPathOf = (config: Record<string, unknown> | undefined) =>
     | undefined) ?? null;
 
 export function WorkspacePage() {
+  const refitRunning = useSyncExternalStore(subscribeRefit, isRefitRunning);
+  if (refitRunning) {
+    return (
+      <div
+        role="status"
+        className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground"
+      >
+        Loading the job into the Workspace...
+      </div>
+    );
+  }
+  return <Workspace />;
+}
+
+function Workspace() {
   const queryClient = useQueryClient();
   const [hasData, setHasData] = useState(false);
   const [task, setTask] = useState<string | null>(null);
