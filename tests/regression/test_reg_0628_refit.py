@@ -144,6 +144,31 @@ def test_refit_keeps_stored_nan(env: Env) -> None:
     assert math.isnan(env.ws.config["tuning"]["re_tune"]["boundary_threshold"])
 
 
+def test_refit_keeps_nan_in_tuning_overrides(env: Env) -> None:
+    job = seed_job(env)
+    other_inputs(env)
+    intent = {
+        "space": {"learning_rate": {"type": "float", "low": math.nan, "high": 0.3}},
+    }
+    # httpx rejects NaN when using json=.
+    put = env.client.put(
+        f"{URL}/config/tuning-overrides",
+        content=json.dumps(intent),
+        headers={"Content-Type": "application/json"},
+    )
+    assert put.status_code == 200, put.text
+    overrides = env.ws.tuning_overrides
+    assert overrides is not None
+    assert math.isnan(overrides.space["learning_rate"]["low"])
+
+    response = refit(env, job.job_id, replace=True)
+
+    assert response.status_code == 200, response.text
+    overrides = env.ws.tuning_overrides
+    assert overrides is not None
+    assert math.isnan(overrides.space["learning_rate"]["low"])
+
+
 @pytest.mark.parametrize("kind", ["fit", "tune"])
 def test_stored_nan_refuses_job_start_but_allows_refit(env: Env, kind: str) -> None:
     upload_yaml(env, {"expand_boundary": ".nan"})
@@ -277,6 +302,16 @@ def test_job_is_not_refittable(env: Env, status: str) -> None:
     before = state(env)
 
     assert_refused(env, refit(env, job.job_id), 400, "JOB_NOT_REFITTABLE", before)
+
+
+@pytest.mark.parametrize("status", ["pending", "running", "paused"])
+def test_slot_holder_is_not_refittable(env: Env, status: str) -> None:
+    job_id, finish = hold_slot(env, status)
+    try:
+        before = state(env)
+        assert_refused(env, refit(env, job_id), 400, "JOB_NOT_REFITTABLE", before)
+    finally:
+        finish()
 
 
 @pytest.mark.parametrize(
