@@ -8323,3 +8323,4 @@ Firing rate: unmeasurable before implementation (no Re-fit has ever reached the 
 - 実装は 2 つの PR に分ける。server（受け入れ条件 1〜7 と 10）と、画面（8 と 9）。11 は、それぞれの PR で書く。
 - 2026-12-30 server を PR #920（`e9c7f74`）で merge した。何百段も入れ子の config と、answer として送れない文字を含む設定は、owner の決定で対象外とし、いまの保存の処理とまとめて #922 で直す。
 - 2026-12-30 owner の決定（[#628 comment 8216771854](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8216771854)）で、画面の動きを 2 つ補う。(1) 送った Re-fit が終わる前に利用者が Workspace を開いたら、読み込み中の表示だけを出し、終わってから server の状態で開く。それまでの実装では、画面に前のデータが残り、そこで設定を変えると、前の config と job の config が混ざって保存された。(2) 別の job を選んだときは、Jobs 画面を離れたときと同じに扱う。
+- 2026-12-30 owner の決定（[#628 comment 8218724431](https://github.com/nbx-liz/LizyStudio/issues/628#issuecomment-8218724431)）で、上の (1) は、ブラウザを再読み込みしない場合に限る。送った Re-fit が終わる前に再読み込みすると、Workspace は待たずに前のデータで開き、そこからの保存と Fit は、前の設定と job のデータを混ぜる。古い画面からの保存と Fit を server が断ることと合わせて、別の Proposal で直す（#924）。直すまで v0.15.0 は公開しない。
