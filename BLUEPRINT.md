@@ -2168,7 +2168,9 @@ P-0119: 受付が launcher の入口で `running` を書くため、準備中（
 3. 409 `WORKSPACE_NOT_EMPTY` なら、確認ダイアログ `Replace the Workspace?` を出す。データと設定が置き換わること、Undo で戻せないこと、Tune の tab の設定は残ることを示す。`Cancel` ではそれ以上送らない。`Replace` で `replace: true` を 1 回送る
 4. 成功したら、config・列・Tune の設定・status の cache を捨て、Workspace 画面（`/`）に遷移する。Workspace は server の状態を読み直す。job のデータのファイルが job のときと違えば（`loaded_changed`）、警告の toast を出す
 5. 失敗したら Jobs 画面に残り、理由を toast で示す。Workspace は変わらない。ほかの job が lock しているときは、案内の toast（§6.3）
-6. ユーザーは必要に応じてパラメータを調整し、Fit / Tune を実行
+6. 送ったあと、終わる前に利用者が Workspace を開いたら、Workspace は読み込み中の表示だけを出し、編集を受け付けない。終わってから、server の状態（成功なら job のもの、失敗なら前のもの）を読んで開く
+7. 別の job を選ぶと、Jobs 画面を離れたときと同じ扱いになる。まだ送っていなければ何も送らず、送ったあとなら Workspace は置き換わるが、画面は移らない
+8. ユーザーは必要に応じてパラメータを調整し、Fit / Tune を実行
 
 Workspace が自動で直した設定（task や CV に合わない項目、空の評価指標）を保存する PUT は、`tuning` を載せない。保存済みの Tune の設定は、利用者が変えるまで残る（P-0142、INV-RF3）。
 
