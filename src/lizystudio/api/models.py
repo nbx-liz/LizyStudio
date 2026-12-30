@@ -33,6 +33,7 @@ class DataLoadResponse(BaseModel):
 
     data_ref: DataRefResponse
     memory_usage_bytes: int
+    contents_id: str
 
 
 class ColumnInfoResponse(BaseModel):
@@ -91,6 +92,7 @@ class StatusDataRef(BaseModel):
 
     filename: str
     shape: list[int]
+    path: str
 
 
 class ActiveJobModel(BaseModel):
@@ -104,6 +106,8 @@ class WorkspaceStatusResponse(BaseModel):
     has_data: bool
     has_config: bool
     has_result: bool
+    contents_id: str
+    refit_running: bool
     data_ref: StatusDataRef | None = None
     current_job_id: str | None = None
     # P-0129: required, so a client can tell "no lock" from an old server.
@@ -166,6 +170,7 @@ class ConfigFromJobRequest(BaseModel):
 
 class ConfigFromJobResponse(ConfigUpdateResponse):
     data: Literal["kept", "loaded", "loaded_changed"]
+    contents_id: str
 
 
 class ProblemDetails(BaseModel):

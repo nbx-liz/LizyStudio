@@ -2,9 +2,9 @@
 
 While a job holds the slot, its config and its data must stay what the job
 was created with. Every route that changes them commits through
-:func:`workspace_write` or :func:`launch_write`: the holder check, the reset
-check and the write are one step under the lifecycle lock, so neither a
-launch nor a reset can fall between them.
+:func:`workspace_write` or :func:`launch_write`: the holder check, the
+contents or reset check and the write are one step under the lifecycle lock,
+so neither a launch nor a reset can fall between them.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from lizystudio.api.errors import (
     JobConflictError,
     LaunchInputsChangedError,
     WorkspaceLockedError,
+    WorkspaceReplacedError,
     WorkspaceResetError,
 )
 
@@ -66,6 +67,11 @@ def _refuse_data(holder: SlotHolder | None) -> None:
         raise WorkspaceLockedError(holder.job_id, what="Data")
 
 
+def _refuse_launch(holder: SlotHolder | None) -> None:
+    if holder is not None:
+        raise JobConflictError(holder.job_id)
+
+
 def require_config_unlocked(job_store: JobStore) -> None:
     """Refuse a config write before its content is read; the commit checks again."""
     _refuse_config(job_store.slot_holder())
@@ -76,47 +82,93 @@ def require_data_unlocked(job_store: JobStore) -> None:
     _refuse_data(job_store.slot_holder())
 
 
-@contextmanager
-def _same_generation(ws: WorkspaceState, epoch: int) -> Iterator[None]:
-    if ws.current_epoch() != epoch:
+def require_workspace_contents(ws: WorkspaceState, contents_id: str | None) -> None:
+    """Refuse a write if X-Workspace-Contents names other contents."""
+    if contents_id is not None and ws.contents_id != contents_id:
+        raise WorkspaceReplacedError()
+
+
+def require_launch_contents(
+    view: WorkspaceState, job_store: JobStore, contents_id: str | None
+) -> None:
+    """Check X-Workspace-Contents for a launch, giving the holder priority.
+
+    A matching ID still lets the launch validate its config in the usual order.
+    """
+    if contents_id is not None and view.contents_id != contents_id:
+        _refuse_launch(job_store.slot_holder())
+        raise WorkspaceReplacedError()
+
+
+def _require_write_target(
+    ws: WorkspaceState,
+    epoch: int,
+    contents_id: str | None,
+    holder: SlotHolder | None,
+    refuse_holder: Callable[[SlotHolder | None], None],
+) -> None:
+    """Check the reset epoch first for legacy callers, or use X-Workspace-Contents."""
+    if contents_id is None and ws.current_epoch() != epoch:
         raise WorkspaceResetError()
-    yield
+    refuse_holder(holder)
+    require_workspace_contents(ws, contents_id)
 
 
 @contextmanager
 def workspace_write(
-    ws: WorkspaceState, job_store: JobStore, *, epoch: int, data: bool = False
+    ws: WorkspaceState,
+    job_store: JobStore,
+    *,
+    epoch: int,
+    data: bool = False,
+    contents_id: str | None = None,
 ) -> Iterator[None]:
     """Commit a workspace write, or refuse it: 409 ``WORKSPACE_LOCKED`` under a
     job, 409 ``WORKSPACE_RESET`` when the workspace was cleared since *epoch*
     (:func:`arrival_epoch`).
 
+    With X-Workspace-Contents, check the holder first and refuse a different
+    ID with 409 ``WORKSPACE_REPLACED``.
+
     The body runs under the lifecycle lock: store what is ready, read nothing
     from disk.
     """
-    with job_store.slot_gate() as holder, _same_generation(ws, epoch):
-        (_refuse_data if data else _refuse_config)(holder)
+    with job_store.slot_gate() as holder:
+        _require_write_target(
+            ws, epoch, contents_id, holder, _refuse_data if data else _refuse_config
+        )
         yield
 
 
 @contextmanager
 def launch_write(
-    ws: WorkspaceState, job_store: JobStore, *, epoch: int
+    ws: WorkspaceState,
+    job_store: JobStore,
+    *,
+    epoch: int,
+    contents_id: str | None = None,
 ) -> Iterator[None]:
     """:func:`workspace_write` for the config in the body of ``/fit`` and
-    ``/tune``, which answer an occupied slot with 409 ``JOB_CONFLICT``."""
-    with job_store.slot_gate() as holder, _same_generation(ws, epoch):
-        if holder is not None:
-            raise JobConflictError(holder.job_id)
+    ``/tune``, which answer an occupied slot with 409 ``JOB_CONFLICT``.
+
+    X-Workspace-Contents also requires the named ID before saving the config.
+    """
+    with job_store.slot_gate() as holder:
+        _require_write_target(ws, epoch, contents_id, holder, _refuse_launch)
         yield
 
 
-def require_same_inputs(ws: WorkspaceState, launched: WorkspaceState) -> None:
+def require_same_inputs(
+    ws: WorkspaceState, launched: WorkspaceState, *, contents_id: str | None = None
+) -> None:
     """Refuse a launch whose validated inputs (*launched*, a
     :meth:`~WorkspaceState.launch_view`) are no longer the workspace's.
 
     Runs in the lock section that takes the slot. From there on the slot
     itself keeps the inputs unchanged.
+
+    X-Workspace-Contents also fences a reload or Re-fit of identical inputs.
     """
+    require_workspace_contents(ws, contents_id)
     if not ws.has_inputs_of(launched):
         raise LaunchInputsChangedError()
