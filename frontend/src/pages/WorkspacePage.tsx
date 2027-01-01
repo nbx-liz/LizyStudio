@@ -482,10 +482,6 @@ function Workspace({
   const dataPanelRef = useRef<DataPanelHandle | null>(null);
 
   const { isLocked, launch, receiveStatus, recheck } = lock;
-  useEffect(() => {
-    window.addEventListener("focus", recheck);
-    return () => window.removeEventListener("focus", recheck);
-  }, [recheck]);
 
   const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
   const [loadedDataNumber, setLoadedDataNumber] = useState(0);

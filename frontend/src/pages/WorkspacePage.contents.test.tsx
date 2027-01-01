@@ -9,7 +9,9 @@ import {
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
+import { STATUS_POLL_MS } from "@/api/queries";
 import { queryKeys } from "@/api/queryKeys";
+import { whenWorkspaceWorkEnds } from "@/lib/workspace-work";
 import { waitForWorkspace } from "@/test/helpers";
 import { page } from "@/test/replacementMocks";
 import {
@@ -85,11 +87,15 @@ function importYaml() {
   });
 }
 
-function replaceData({ config = true, path = "/other.csv" } = {}) {
+function replaceData({
+  config = true,
+  path = "/other.csv",
+  columns = ["a", "other_only", "y"],
+} = {}) {
   return replaceContents({
     path,
     firstCell: 472,
-    columns: ["a", "other_only", "y"],
+    columns,
     config: config
       ? {
           ...copy(BASE),
@@ -172,6 +178,60 @@ it("reopens on window focus alone", async () => {
   expect(server.sent).toEqual([]);
 });
 
+it.each(["fails", "never"] as const)(
+  "retries a return whose first status %s",
+  async (interruption) => {
+    mountWorkspaceRoutes();
+    await ready();
+    replaceData();
+    const before = server.statusReads;
+    server.status = interruption;
+    await focus();
+    await waitFor(() => {
+      if (server.statusReads === before) throw new Error("Waiting for status");
+    });
+    server.status = "ok";
+    await screen
+      .findByRole("cell", { name: "472" }, { timeout: 5000 })
+      .catch(() => {});
+    expect(
+      server.statusReads - before > 1,
+      "P-0143: a return asks again until a status has answered",
+    ).toBe(true);
+    await expectReplacement();
+    expect(server.sent).toEqual([]);
+  },
+  15_000,
+);
+
+it("stops asking after a return with unchanged contents", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  const before = server.statusReads;
+  const status = queryClient().getQueryData(queryKeys.workspaceStatus());
+  const release = hold("status answer");
+  try {
+    await focus();
+    await waitFor(() => expect(server.statusReads).toBe(before + 1));
+    expect(pathField()).toBeEnabled();
+    expect(leaves()).toBeEnabled();
+    expect(toast.info).toHaveBeenCalledTimes(0);
+  } finally {
+    await act(async () => release());
+  }
+  await waitFor(() =>
+    expect(queryClient().getQueryData(queryKeys.workspaceStatus())).not.toBe(
+      status,
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS + 100));
+  });
+  expect(server.statusReads).toBe(before + 1);
+  expect(leaves()).toBeEnabled();
+  expect(toast.info).toHaveBeenCalledTimes(0);
+}, 8000);
+
 it("deduplicates a status and a refusal of the same replacement", async () => {
   mountWorkspaceRoutes();
   await ready();
@@ -220,10 +280,35 @@ it("leaves the panels empty while opening after navigation", async () => {
   mountWorkspaceRoutes();
   await ready();
   expect(screen.getByRole("cell", { name: "1" })).toBeVisible();
+  expect(screen.getByTestId("column-row-b")).toBeVisible();
+  expect(leaves()).toHaveValue("31");
   fireEvent.click(screen.getByRole("link", { name: "Jobs" }));
   const configReads = server.configReads;
-  replaceData({ path: "/data.csv" });
-  const release = hold("status");
+  replaceData({
+    path: "/data.csv",
+    columns: server.columns.map((column) =>
+      column === "b" ? "other_only" : column,
+    ),
+  });
+  const releaseStatus = hold("status");
+  const releaseConfig = hold("GET /config");
+  const releaseColumns = hold("columns");
+  const stale = new Set<string>();
+  const recordStalePanels = () => {
+    if (screen.queryByRole("cell", { name: "1" })) stale.add("A's preview");
+    if (screen.queryByTestId("column-row-b")) stale.add("A's column rows");
+    const input = screen.queryByLabelText("Leaves");
+    if (input instanceof HTMLInputElement && input.value === "31") {
+      stale.add("Leaves 31");
+    }
+  };
+  const observer = new MutationObserver(recordStalePanels);
+  observer.observe(document.body, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
   try {
     fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
     expect(screen.getByRole("status")).toHaveTextContent(
@@ -233,11 +318,27 @@ it("leaves the panels empty while opening after navigation", async () => {
     expect(screen.queryByTestId("column-row-b")).toBeNull();
     expect(screen.queryByLabelText("Leaves")).toBeNull();
     expect(server.configReads).toBe(configReads);
+    await act(async () => releaseStatus());
+    await waitForWorkspace();
+    await waitFor(() =>
+      expect(server.configReads).toBeGreaterThan(configReads),
+    );
+    recordStalePanels();
+    expect([...stale]).toEqual([]);
+
+    await act(async () => {
+      releaseConfig();
+      releaseColumns();
+    });
+    expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+    await ready();
+    expect([...stale]).toEqual([]);
   } finally {
-    release();
+    observer.disconnect();
+    releaseStatus();
+    releaseConfig();
+    releaseColumns();
   }
-  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
-  await ready();
   expect(screen.queryByTestId("column-row-b")).toBeNull();
   expect(screen.getByTestId("column-row-other_only")).toBeVisible();
   expect(leaves()).toHaveValue("57");
@@ -281,6 +382,72 @@ it.each(["success", "refusal"] as const)(
     editLeaves("63");
     await waitFor(() => expect(server.named).toHaveLength(3));
     expect(server.named[2]).toEqual({ call: "PUT /config", shown: next });
+  },
+);
+
+it.each(["success", "refusal"] as const)(
+  "keeps reopened contents when a departed Fit returns a late %s",
+  async (outcome) => {
+    mountWorkspaceRoutes();
+    await ready();
+    const original = server.contentsId;
+    const release = hold(outcome === "success" ? "fit answer" : "fit");
+    try {
+      fireEvent.click(button("Fit"));
+      await waitFor(() =>
+        expect(server.named).toEqual([{ call: "fit", shown: original }]),
+      );
+      if (outcome === "success") {
+        await waitFor(() => expect(server.active?.job_id).toBe("job_mine"));
+      }
+      fireEvent.click(screen.getByRole("link", { name: "Jobs" }));
+      expect(screen.getByRole("heading", { name: "Jobs page" })).toBeVisible();
+      server.active = null;
+      server.currentJobId = null;
+      const next = replaceData();
+      fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
+      expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+      await ready();
+      const cache = () =>
+        copy(
+          [
+            queryKeys.config(),
+            queryKeys.columns(),
+            queryKeys.tuningSnapshot(),
+            queryKeys.workspaceStatus(),
+          ].map((key) => queryClient().getQueryData(key)),
+        );
+      const before = cache();
+      await act(async () => {
+        release();
+        await whenWorkspaceWorkEnds();
+      });
+
+      expect(cache()).toEqual(before);
+      expect(pathField()).toHaveValue("/other.csv");
+      expect(leaves()).toHaveValue("57");
+      expect(screen.getByRole("cell", { name: "472" })).toBeVisible();
+      expect(screen.getByTestId("column-row-other_only")).toBeVisible();
+      expect(screen.queryByText(/^Fit #/)).toBeNull();
+      expect(toast.info).toHaveBeenCalledTimes(0);
+      expect(toast.error).toHaveBeenCalledTimes(0);
+      expect(toast.success).toHaveBeenCalledTimes(0);
+      expect(toast.warning).toHaveBeenCalledTimes(0);
+
+      editLeaves("63");
+      await waitFor(() =>
+        expect(server.config).toMatchObject({
+          data: { path: "/other.csv" },
+          model: { params: { num_leaves: 63 } },
+        }),
+      );
+      expect(server.named).toEqual([
+        { call: "fit", shown: original },
+        { call: "PUT /config", shown: next },
+      ]);
+    } finally {
+      release();
+    }
   },
 );
 
@@ -348,16 +515,17 @@ it("selects the job if no selection followed the launch", async () => {
   expect(server.sent.filter(({ call }) => call === "fit")).toHaveLength(1);
 });
 
-it.each(["none", "different", "returned"] as const)(
+it.each(["none", "different", "returned", "after reopen"] as const)(
   "keeps the last selection across a reopen before a launch answers (%s)",
   async (selection) => {
     mountWorkspaceRoutes("/?job_id=job_tuned");
     await ready();
+    expect(await screen.findByText("Best Params")).toBeVisible();
     const release = hold("fit answer");
     fireEvent.click(button("Fit"));
     await waitFor(() => expect(server.active?.job_id).toBe("job_mine"));
 
-    if (selection !== "none") {
+    if (selection === "different" || selection === "returned") {
       fireEvent.click(screen.getByRole("link", { name: "Failed Tune" }));
       expect(await screen.findByText("boom")).toBeVisible();
     }
@@ -369,13 +537,17 @@ it.each(["none", "different", "returned"] as const)(
     replaceData();
     await focus();
     await expectReplacement();
+    if (selection === "after reopen") {
+      fireEvent.click(screen.getByRole("link", { name: "Failed Tune" }));
+      expect(await screen.findByText("boom")).toBeVisible();
+    }
     await act(async () => release());
     const results = within(
       screen.getByRole("region", { name: "Results region" }),
     );
     if (selection === "none") {
       expect(await results.findByText(/^Fit #/)).toBeVisible();
-    } else if (selection === "different") {
+    } else if (selection === "different" || selection === "after reopen") {
       expect(await results.findByText("boom")).toBeVisible();
       expect(results.queryByText(/^Fit #/)).toBeNull();
     } else {
@@ -387,14 +559,16 @@ it.each(["none", "different", "returned"] as const)(
 );
 
 it("keeps the page's paused Tune selected over a reopen", async () => {
-  mountWorkspaceRoutes();
+  mountWorkspaceRoutes("/?job_id=job_tuned");
   await ready();
   await userEvent.click(screen.getByRole("tab", { name: "Tune" }));
   await waitFor(() => expect(button("Tune")).toBeEnabled());
-  fireEvent.click(button("Tune"));
   const results = within(
     screen.getByRole("region", { name: "Results region" }),
   );
+  expect(await results.findByText("Best Params")).toBeVisible();
+  fireEvent.click(button("Tune"));
+  await waitFor(() => expect(results.queryByText("Best Params")).toBeNull());
   expect(await results.findByText(/^Tune #/)).toBeVisible();
 
   server.active = { job_id: "job_mine", status: "paused" };

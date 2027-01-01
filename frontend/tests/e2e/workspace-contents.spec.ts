@@ -1,9 +1,10 @@
-import { unlinkSync, writeFileSync } from "node:fs";
+import { rmSync, unlinkSync, writeFileSync } from "node:fs";
 import {
   type APIRequestContext,
   expect,
   type Page,
   type Response,
+  type Route,
   test,
 } from "@playwright/test";
 import { API, setupAndFit, waitForJobDone } from "./helpers/api";
@@ -16,6 +17,7 @@ const FIRST = e2eTmpPath("contents-first.csv");
 const SECOND = e2eTmpPath("contents-second.csv");
 const FIRST_CELL = "12001";
 const SECOND_CELL = "29001";
+const STATUS_URL = "**/api/workspace/status";
 const NOTICE =
   "The Workspace has changed. Showing its current data and settings.";
 
@@ -34,31 +36,41 @@ const rate = (page: Page) =>
 const cell = (page: Page, value: string) =>
   page.getByRole("cell", { name: value, exact: true });
 
-async function loadOtherData(request: APIRequestContext) {
+async function loadData(request: APIRequestContext, path: string) {
   const answer = await request.post(`${API}/workspace/data/path`, {
-    data: { path: SECOND },
+    data: { path },
   });
   expect(answer.ok()).toBe(true);
   return (await answer.json()).contents_id as string;
 }
 
-async function replace(request: APIRequestContext) {
-  const config = await readSavedConfig(request);
+async function saveConfigForData(
+  request: APIRequestContext,
+  config: Record<string, unknown>,
+  path: string,
+  learningRate: number,
+) {
   const next = {
     ...config,
-    data: { ...(config.data as object), path: SECOND },
+    data: { ...(config.data as object), path },
     model: {
       ...(config.model as object),
       params: {
         ...(config.model as { params: object }).params,
-        learning_rate: 0.145,
+        learning_rate: learningRate,
       },
     },
   };
-  const contentsId = await loadOtherData(request);
   const saved = await request.put(`${API}/workspace/config`, { data: next });
   expect(saved.ok()).toBe(true);
-  return { contentsId, config: await readSavedConfig(request) };
+  return readSavedConfig(request);
+}
+
+async function replace(request: APIRequestContext) {
+  const prior = await readSavedConfig(request);
+  const contentsId = await loadData(request, SECOND);
+  const config = await saveConfigForData(request, prior, SECOND, 0.145);
+  return { contentsId, config };
 }
 
 async function collectToasts(page: Page) {
@@ -132,89 +144,83 @@ test.describe("Workspace contents (P-0143)", () => {
     expect(reset.ok()).toBe(true);
   });
 
-  for (const action of ["edit", "Fit", "Tune", "import"] as const) {
-    test(`refuses a stale ${action} and opens the current contents`, async ({
-      page,
-      request,
-    }, testInfo) => {
-      await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
-      await expect(cell(page, FIRST_CELL)).toBeVisible();
-      if (action === "Tune") {
-        await page.getByRole("tab", { name: "Tune", exact: true }).click();
-        await expect(page.getByRole("button", { name: "Tune", exact: true }))
-          .toBeEnabled();
-      }
-      const prior = await readSavedConfig(request);
-      const before = await request.get(`${API}/jobs/`);
-      expect(before.ok()).toBe(true);
-      const existing = (await before.json()) as Array<{ job_id: string }>;
-      const { contentsId, config } = await replace(request);
-      const writes = trackWrites(page);
-      const toasts = await collectToasts(page);
+  for (const replacement of ["data and config", "data only"] as const) {
+    for (const action of ["edit", "Fit", "Tune", "import"] as const) {
+      test(`refuses a stale ${action} after replacing ${replacement}`, async ({
+        page,
+        request,
+      }, testInfo) => {
+        await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
+        await expect(cell(page, FIRST_CELL)).toBeVisible();
+        await expect(fit(page)).toBeEnabled();
+        if (action === "Tune") {
+          await page.getByRole("tab", { name: "Tune", exact: true }).click();
+          await expect(
+            page.getByRole("button", { name: "Tune", exact: true }),
+          ).toBeEnabled();
+        }
+        const prior = await readSavedConfig(request);
+        const before = await request.get(`${API}/jobs/`);
+        expect(before.ok()).toBe(true);
+        const existing = await before.json();
+        const { contentsId, config } =
+          replacement === "data only"
+            ? { contentsId: await loadData(request, SECOND), config: prior }
+            : await replace(request);
+        const writes = trackWrites(page);
+        const toasts = await collectToasts(page);
 
-      if (action === "edit") {
-        await rate(page).fill("0.11");
-      } else if (action === "import") {
-        await page.locator('input[type="file"][accept*="yaml"]').setInputFiles({
-          name: "old.json",
-          mimeType: "application/json",
-          buffer: Buffer.from(JSON.stringify(prior)),
-        });
-      } else {
-        await page.getByRole("button", { name: action, exact: true }).click();
-      }
+        if (action === "edit") {
+          await rate(page).fill("0.11");
+        } else if (action === "import") {
+          await page.locator('input[type="file"][accept*="yaml"]').setInputFiles({
+            name: "old.json",
+            mimeType: "application/json",
+            buffer: Buffer.from(JSON.stringify(prior)),
+          });
+        } else {
+          await page.getByRole("button", { name: action, exact: true }).click();
+        }
 
-      await expectOtherData(page);
-      await expect(rate(page)).toHaveValue("0.145");
-      await expect.poll(toasts).toEqual([NOTICE]);
-      expect(writes.map((answer) => answer.status())).toEqual([409]);
-      expect((await writes[0].json()).code).toBe("WORKSPACE_REPLACED");
-      expect(await readSavedConfig(request)).toEqual(config);
-      const after = await request.get(`${API}/jobs/`);
-      expect(after.ok()).toBe(true);
-      expect(
-        (await after.json() as typeof existing).map(({ job_id }) => job_id),
-      ).toEqual(existing.map(({ job_id }) => job_id));
+        await expectOtherData(page);
+        if (replacement === "data and config") {
+          await expect(rate(page)).toHaveValue("0.145");
+        }
+        await expect.poll(toasts).toEqual([NOTICE]);
+        expect(writes.map((answer) => answer.status())).toEqual([409]);
+        expect((await writes[0].json()).code).toBe("WORKSPACE_REPLACED");
+        expect(await readSavedConfig(request)).toEqual(config);
+        const after = await request.get(`${API}/jobs/`);
+        expect(after.ok()).toBe(true);
+        expect(await after.json()).toEqual(existing);
 
-      await rate(page).fill("0.16");
-      await expect.poll(() => readSavedConfig(request)).toMatchObject({
-        data: { path: SECOND, target: "target" },
-        model: { params: { learning_rate: 0.16 } },
+        if (replacement === "data only") {
+          await fit(page).click();
+          await expect.poll(() => writes.length).toBe(2);
+          const answer = writes[1];
+          expect(answer.ok()).toBe(true);
+          expect(await answer.request().headerValue("x-workspace-contents"))
+            .toBe(contentsId);
+          expect(answer.request().postDataJSON()).toMatchObject({
+            config: { data: { path: SECOND, target: "target" } },
+          });
+          const { job_id } = (await answer.json()) as { job_id: string };
+          expect((await waitForJobDone(request, job_id, 30_000)).status)
+            .toBe("completed");
+        } else {
+          await rate(page).fill("0.16");
+          await expect.poll(() => readSavedConfig(request)).toMatchObject({
+            data: { path: SECOND, target: "target" },
+            model: { params: { learning_rate: 0.16 } },
+          });
+          await expect.poll(() => writes.length).toBe(2);
+          expect(await writes[1].request().headerValue("x-workspace-contents"))
+            .toBe(contentsId);
+          expect(await toasts()).toEqual([NOTICE]);
+        }
       });
-      await expect.poll(() => writes.length).toBe(2);
-      expect(await writes[1].request().headerValue("x-workspace-contents"))
-        .toBe(contentsId);
-      expect(await toasts()).toEqual([NOTICE]);
-    });
+    }
   }
-
-  test("Fit uses the new data path even when no new config was saved", async ({
-    page,
-    request,
-  }, testInfo) => {
-    await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
-    await expect(fit(page)).toBeEnabled();
-    const toasts = await collectToasts(page);
-    const writes = trackWrites(page);
-    const contentsId = await loadOtherData(request);
-    await fit(page).click();
-    await expectOtherData(page);
-    expect(writes.map((answer) => answer.status())).toEqual([409]);
-    await expect.poll(toasts).toEqual([NOTICE]);
-
-    await fit(page).click();
-    await expect.poll(() => writes.length).toBe(2);
-    const answer = writes[1];
-    expect(answer.ok()).toBe(true);
-    expect(await answer.request().headerValue("x-workspace-contents"))
-      .toBe(contentsId);
-    expect(answer.request().postDataJSON()).toMatchObject({
-      config: { data: { path: SECOND, target: "target" } },
-    });
-    const { job_id } = await answer.json() as { job_id: string };
-    expect((await waitForJobDone(request, job_id, 30_000)).status)
-      .toBe("completed");
-  });
 
   test("a visibility change alone opens the current contents", async ({
     page,
@@ -231,6 +237,53 @@ test.describe("Workspace contents (P-0143)", () => {
     await expect.poll(toasts).toEqual([NOTICE]);
     expect(writes).toHaveLength(0);
   });
+
+  for (const interruption of ["aborted", "unanswered"] as const) {
+    test(`a return retries when its first status is ${interruption}`, async ({
+      page,
+      request,
+    }, testInfo) => {
+      await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
+      await expect(cell(page, FIRST_CELL)).toBeVisible();
+      await expect(fit(page)).toBeEnabled();
+      await replace(request);
+      const toasts = await collectToasts(page);
+      const writes: string[] = [];
+      page.on("request", (sent) => {
+        const path = new URL(sent.url()).pathname;
+        const method = sent.method();
+        if (
+          path.startsWith("/api/workspace/") &&
+          /^(POST|PUT|PATCH|DELETE)$/.test(method)
+        ) {
+          writes.push(`${method} ${path}`);
+        }
+      });
+      let reads = 0;
+      let held: Route | undefined;
+      await page.route(STATUS_URL, async (route) => {
+        reads += 1;
+        if (reads > 1) {
+          await route.continue();
+        } else if (interruption === "aborted") {
+          await route.abort();
+        } else {
+          held = route;
+        }
+      });
+
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expectOtherData(page);
+        expect(reads).toBeGreaterThan(1);
+        await expect.poll(toasts).toEqual([NOTICE]);
+        expect(writes).toEqual([]);
+      } finally {
+        await held?.abort().catch(() => {});
+        await page.unroute(STATUS_URL);
+      }
+    });
+  }
 
   test("holds the controls through its own load", async ({
     page,
@@ -293,44 +346,117 @@ test.describe("Workspace contents (P-0143)", () => {
     });
   });
 
-  test("waits to open until a later status says Re-fit has ended", async ({
-    page,
-    request,
-  }) => {
-    const jobId = await setupAndFit(
-      request,
-      SECOND,
-      "target",
-      "binary",
-      (config) => {
-        config.model.params.n_estimators = 8;
-      },
-    );
-    expect((await waitForJobDone(request, jobId, 30_000)).status)
-      .toBe("completed");
-    await dismissOnboarding(page);
-    let refitRunning = true;
-    let waitingStatuses = 0;
-    await page.route("**/api/workspace/status", async (route) => {
-      const answer = await route.fetch();
-      const status = await answer.json() as Record<string, unknown>;
-      if (refitRunning) waitingStatuses += 1;
-      await route.fulfill({
-        response: answer,
-        json: { ...status, refit_running: refitRunning },
-      });
+  for (const outcome of ["succeeds", "is refused"] as const) {
+    test(`waits on reload until Re-fit ${outcome}`, async ({ page, request }) => {
+      const missing = e2eTmpPath("contents-refit-removed.csv");
+      const jobFile = outcome === "succeeds" ? SECOND : missing;
+      if (jobFile === missing) writeCsv(missing, SECOND_CELL);
+
+      try {
+        const jobId = await setupAndFit(
+          request,
+          jobFile,
+          "target",
+          "binary",
+          (config) => {
+            config.model.params.n_estimators = 8;
+            config.model.params.learning_rate = 0.145;
+          },
+        );
+        expect((await waitForJobDone(request, jobId, 30_000)).status).toBe(
+          "completed",
+        );
+        const jobConfig = await readSavedConfig(request);
+        await loadData(request, FIRST);
+        await saveConfigForData(request, jobConfig, FIRST, 0.075);
+
+        await dismissOnboarding(page);
+        await page.goto("/");
+        await expect(pathInput(page)).toHaveValue(FIRST);
+        await expect(cell(page, FIRST_CELL)).toBeVisible();
+        await expect(rate(page)).toHaveValue("0.075");
+        await expect(fit(page)).toBeEnabled();
+
+        let refitRunning = true;
+        let interruptStatuses = false;
+        let waitingStatuses = 0;
+        let aborted = false;
+        let held: Route | undefined;
+        await page.route(STATUS_URL, async (route) => {
+          if (!refitRunning) {
+            await route.continue();
+            return;
+          }
+          if (interruptStatuses && !aborted) {
+            aborted = true;
+            await route.abort();
+            return;
+          }
+          if (interruptStatuses && !held) {
+            held = route;
+            return;
+          }
+          const answer = await route.fetch();
+          const status = (await answer.json()) as Record<string, unknown>;
+          await route.fulfill({
+            response: answer,
+            json: refitRunning ? { ...status, refit_running: true } : status,
+          });
+          if (refitRunning) waitingStatuses += 1;
+        });
+        const expectLoading = async () => {
+          await expect(page.getByRole("status")).toHaveText(
+            "Loading the Workspace...",
+          );
+          await expect(
+            page.getByRole("region", { name: "Data region" }),
+          ).toHaveCount(0);
+          await expect(page.getByRole("main").locator("input")).toHaveCount(0);
+        };
+
+        try {
+          await page.reload();
+          const toasts = await collectToasts(page);
+          await expect.poll(() => waitingStatuses).toBeGreaterThanOrEqual(1);
+          await expectLoading();
+
+          interruptStatuses = true;
+          await expect
+            .poll(() => aborted && held !== undefined, { timeout: 10_000 })
+            .toBe(true);
+          await expect.poll(() => waitingStatuses).toBeGreaterThanOrEqual(2);
+          await expectLoading();
+
+          if (outcome === "is refused") unlinkSync(missing);
+          const refit = await request.post(`${API}/workspace/config/from-job`, {
+            data: { job_id: jobId, replace: true },
+          });
+          if (outcome === "succeeds") {
+            expect(refit.ok()).toBe(true);
+          } else {
+            expect(refit.status()).toBeGreaterThanOrEqual(400);
+            expect(refit.status()).toBeLessThan(500);
+          }
+          refitRunning = false;
+
+          if (outcome === "succeeds") {
+            await expectOtherData(page);
+            await expect(rate(page)).toHaveValue("0.145");
+          } else {
+            await expect(pathInput(page)).toHaveValue(FIRST);
+            await expect(cell(page, FIRST_CELL)).toBeVisible();
+            await expect(cell(page, SECOND_CELL)).toHaveCount(0);
+            await expect(rate(page)).toHaveValue("0.075");
+            await expect(fit(page)).toBeEnabled();
+          }
+          expect(await toasts()).toEqual([]);
+        } finally {
+          await held?.abort().catch(() => {});
+          await page.unroute(STATUS_URL);
+        }
+      } finally {
+        if (jobFile === missing) rmSync(missing, { force: true });
+      }
     });
-    await page.goto("/");
-    const toasts = await collectToasts(page);
-    await expect.poll(() => waitingStatuses).toBeGreaterThanOrEqual(2);
-    await expect(page.getByRole("status")).toHaveText(
-      "Loading the Workspace...",
-    );
-    await expect(
-      page.getByRole("region", { name: "Data region" }),
-    ).toHaveCount(0);
-    refitRunning = false;
-    await expectOtherData(page);
-    expect(await toasts()).toEqual([]);
-  });
+  }
 });

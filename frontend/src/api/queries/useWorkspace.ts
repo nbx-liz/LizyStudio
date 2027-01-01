@@ -105,7 +105,7 @@ export function useColumns(options?: { enabled?: boolean }) {
 let statusRequests = 0;
 const requestOfAnswer = new WeakMap<WorkspaceStatus, number>();
 
-/** Period of the status requests while the Workspace is locked. */
+/** Period of status requests while locked or waiting for a return's answer. */
 export const STATUS_POLL_MS = 2000;
 /** Unanswered requests kept open; a browser allows six per server. */
 const MAX_OPEN_REQUESTS = 4;
@@ -127,9 +127,11 @@ function askUntilAnswered(
   insists: () => boolean,
   {
     accepts,
+    retryFailures = () => false,
     takeAnswer = (status) => status,
   }: {
     accepts?: (status: WorkspaceStatus) => boolean;
+    retryFailures?: () => boolean;
     takeAnswer?: (status: WorkspaceStatus) => WorkspaceStatus;
   } = {},
 ): Promise<WorkspaceStatus> {
@@ -181,7 +183,7 @@ function askUntilAnswered(
           const index = open.indexOf(controller);
           if (index === -1) return; // given up above
           open.splice(index, 1);
-          if (!accepts && open.length === 0) finish(() => reject(err));
+          if (open.length === 0 && !retryFailures()) finish(() => reject(err));
         },
       );
     };
@@ -198,7 +200,10 @@ export function readWorkspaceStatus(
   signal: AbortSignal,
   accepts: (status: WorkspaceStatus) => boolean = () => true,
 ): Promise<WorkspaceStatus> {
-  return askUntilAnswered(signal, () => true, { accepts });
+  return askUntilAnswered(signal, () => true, {
+    accepts,
+    retryFailures: () => true,
+  });
 }
 
 /** Number of the last status request sent. */
@@ -231,29 +236,41 @@ export function useWorkspaceStatus(options?: {
   refetchInterval?: (query: Query<WorkspaceStatus>) => number | false;
   /** Whether to ask again beside an unanswered request. */
   insists?: () => boolean;
+  /** A return waits for a request sent after this floor. */
+  returnFloor?: { current: number | null };
   /** Called with each answer at once, before the page renders it. */
   onAnswer?: (status: WorkspaceStatus) => void;
 }) {
   const client = useQueryClient();
   const queryKey = queryKeys.workspaceStatus();
+  const returnFloor = options?.returnFloor;
+  const waitingForReturn = () => returnFloor?.current != null;
   return useQuery({
     queryKey,
     queryFn: ({ signal }) =>
-      askUntilAnswered(signal, options?.insists ?? (() => false), {
-        takeAnswer: (answer) => {
-          const cached = client.getQueryData<WorkspaceStatus>(queryKey);
-          if (cached && statusRequestOf(cached) > statusRequestOf(answer)) {
-            return cached;
-          }
-          options?.onAnswer?.(answer);
-          return answer;
+      askUntilAnswered(
+        signal,
+        () => waitingForReturn() || options?.insists?.() === true,
+        {
+          accepts: (answer) =>
+            statusRequestOf(answer) > (returnFloor?.current ?? 0),
+          retryFailures: waitingForReturn,
+          takeAnswer: (answer) => {
+            if (returnFloor) returnFloor.current = null;
+            const cached = client.getQueryData<WorkspaceStatus>(queryKey);
+            if (cached && statusRequestOf(cached) > statusRequestOf(answer)) {
+              return cached;
+            }
+            options?.onAnswer?.(answer);
+            return answer;
+          },
         },
-      }),
+      ),
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
     retry: false,
   });
 }

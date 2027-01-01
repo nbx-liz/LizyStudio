@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
-import { fetchColumns } from "@/api/workspace";
+import { fetchColumns, fetchPreview } from "@/api/workspace";
 import { page } from "@/test/replacementMocks";
 import {
   BASE,
@@ -27,7 +27,11 @@ vi.mock("sonner", async () =>
 );
 vi.mock("@/api/workspace", async () => {
   const workspace = (await import("@/test/replacementMocks")).workspaceMock();
-  return { ...workspace, fetchColumns: vi.fn(workspace.fetchColumns) };
+  return {
+    ...workspace,
+    fetchColumns: vi.fn(workspace.fetchColumns),
+    fetchPreview: vi.fn(workspace.fetchPreview),
+  };
 });
 vi.mock(
   "@/api/jobs",
@@ -105,6 +109,7 @@ it("keeps the first path load within the config and columns read budget", async 
   await settle();
   const before = server.configReads;
   const columnsBefore = vi.mocked(fetchColumns).mock.calls.length;
+  const previewsBefore = vi.mocked(fetchPreview).mock.calls.length;
 
   load();
   await expectHandover();
@@ -119,6 +124,10 @@ it("keeps the first path load within the config and columns read budget", async 
   expect(
     server.configReads - before,
     "P-0143: a first load reads the config once",
+  ).toBe(1);
+  expect(
+    vi.mocked(fetchPreview).mock.calls.length - previewsBefore,
+    "P-0143: a first load reads the preview once",
   ).toBe(1);
 });
 

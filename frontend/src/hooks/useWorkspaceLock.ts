@@ -65,6 +65,7 @@ export function useWorkspaceLock(
 
   // Read by event handlers and by the write funnel between renders.
   const lockedRef = useRef(true);
+  const returnFloor = useRef<number | null>(null);
   /** Counts every sign of another job; the job may have ended since. */
   const rivalsRef = useRef(0);
   const receiveStatus = useCallback(
@@ -85,6 +86,7 @@ export function useWorkspaceLock(
     refetchInterval: (query) =>
       isHeld(query.state.data) || !aligned ? LOCK_POLL_MS : false,
     insists: () => lockedRef.current,
+    returnFloor,
     onAnswer: receiveStatus,
   });
 
@@ -115,6 +117,25 @@ export function useWorkspaceLock(
 
   const recheck = useCallback(() => {
     if (mounted.current) void refetch();
+  }, [refetch]);
+
+  useEffect(() => {
+    const checkReturn = () => {
+      if (!mounted.current) return;
+      // Focus and visibility can both ask while the same query is pending.
+      const alreadyAsking = returnFloor.current !== null;
+      returnFloor.current = lastStatusRequest();
+      void refetch({ cancelRefetch: !alreadyAsking });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "hidden") checkReturn();
+    };
+    window.addEventListener("focus", checkReturn);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", checkReturn);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [refetch]);
 
   const holdUntilNextAnswer = useCallback(
