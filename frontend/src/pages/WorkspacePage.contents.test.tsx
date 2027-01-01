@@ -178,6 +178,63 @@ it("reopens on window focus alone", async () => {
   expect(server.sent).toEqual([]);
 });
 
+it.each([
+  ["visibilitychange", "focus"],
+  ["focus", "visibilitychange"],
+] as const)("%s then %s share a return status", async (first, second) => {
+  mountWorkspaceRoutes();
+  await ready();
+  expect(screen.getByRole("cell", { name: "1" })).toBeVisible();
+  replaceData();
+  const before = server.statusReads;
+  const release = hold("status answer");
+  try {
+    await act(async () => {
+      for (const event of [first, second]) {
+        (event === "focus" ? window : document).dispatchEvent(new Event(event));
+      }
+    });
+    expect(server.statusReads).toBe(before + 1);
+  } finally {
+    await act(async () => release());
+  }
+
+  const left = await waitFor(
+    () => expect(screen.queryByRole("cell", { name: "1" })).toBeNull(),
+    { timeout: 1000 },
+  )
+    .then(() => true)
+    .catch(() => false);
+  expect(left, "P-0143: one return takes the answer to its first status").toBe(
+    true,
+  );
+  await expectReplacement();
+  expect(server.sent).toEqual([]);
+});
+
+it("rejects a status from before a second return", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  const before = server.statusReads;
+  const release = hold("status answer");
+  try {
+    await focus();
+    await waitFor(() => expect(server.statusReads).toBe(before + 1));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+      replaceData();
+      window.dispatchEvent(new Event("focus"));
+    });
+  } finally {
+    await act(async () => release());
+  }
+
+  await screen.findByRole("cell", { name: "472" }, { timeout: 5000 });
+  expect(server.statusReads).toBeGreaterThan(before + 1);
+  await expectReplacement();
+  expect(server.sent).toEqual([]);
+}, 8000);
+
 it.each(["fails", "never"] as const)(
   "retries a return whose first status %s",
   async (interruption) => {
@@ -513,6 +570,22 @@ it("selects the job if no selection followed the launch", async () => {
   );
   expect(await results.findByText(/^Fit #/)).toBeVisible();
   expect(server.sent.filter(({ call }) => call === "fit")).toHaveLength(1);
+});
+
+it("keeps an empty job selection over a reopen", async () => {
+  queryClient().setQueryData(queryKeys.job("job_tuned"), server.jobs.job_tuned);
+  mountWorkspaceRoutes();
+  await ready();
+  server.currentJobId = "job_tuned";
+  replaceData();
+  await focus();
+  await expectReplacement();
+
+  const results = within(
+    screen.getByRole("region", { name: "Results region" }),
+  );
+  expect(results.queryByText(/^Tune #/)).toBeNull();
+  expect(results.queryByText("Best Params")).toBeNull();
 });
 
 it.each(["none", "different", "returned", "after reopen"] as const)(

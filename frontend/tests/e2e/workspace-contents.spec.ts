@@ -1,4 +1,6 @@
-import { rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { constants, unlinkSync, writeFileSync } from "node:fs";
+import { open, readFile, rm } from "node:fs/promises";
 import {
   type APIRequestContext,
   expect,
@@ -8,7 +10,7 @@ import {
   test,
 } from "@playwright/test";
 import { API, setupAndFit, waitForJobDone } from "./helpers/api";
-import { readSavedConfig } from "./helpers/config-reflection";
+import { deepGet, readSavedConfig } from "./helpers/config-reflection";
 import { dismissOnboarding } from "./helpers/onboarding";
 import { e2eTmpPath } from "./helpers/temp-root";
 import { seedUiWorkspace } from "./helpers/workspace-ui";
@@ -116,8 +118,23 @@ function trackWrites(page: Page) {
   return responses;
 }
 
-async function expectOtherData(page: Page) {
-  await expect(pathInput(page)).toHaveValue(SECOND);
+function trackWriteRequests(page: Page) {
+  const writes: string[] = [];
+  page.on("request", (sent) => {
+    const path = new URL(sent.url()).pathname;
+    const method = sent.method();
+    if (
+      path.startsWith("/api/workspace/") &&
+      /^(POST|PUT|PATCH|DELETE)$/.test(method)
+    ) {
+      writes.push(`${method} ${path}`);
+    }
+  });
+  return writes;
+}
+
+async function expectOtherData(page: Page, path = SECOND) {
+  await expect(pathInput(page)).toHaveValue(path);
   await expect(cell(page, SECOND_CELL)).toBeVisible();
   await expect(cell(page, FIRST_CELL)).toHaveCount(0);
   await expect(fit(page)).toBeEnabled();
@@ -158,6 +175,11 @@ test.describe("Workspace contents (P-0143)", () => {
           await expect(
             page.getByRole("button", { name: "Tune", exact: true }),
           ).toBeEnabled();
+          await expect
+            .poll(async () =>
+              deepGet(await readSavedConfig(request), "model.params.inner_valid"),
+            )
+            .toBeDefined();
         }
         const prior = await readSavedConfig(request);
         const before = await request.get(`${API}/jobs/`);
@@ -238,6 +260,41 @@ test.describe("Workspace contents (P-0143)", () => {
     expect(writes).toHaveLength(0);
   });
 
+  test("one return by both events needs only its first status", async ({
+    page,
+    request,
+  }, testInfo) => {
+    await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
+    await expect(cell(page, FIRST_CELL)).toBeVisible();
+    await expect(fit(page)).toBeEnabled();
+    await replace(request);
+    const toasts = await collectToasts(page);
+    const writes = trackWriteRequests(page);
+    let reads = 0;
+    const held: Route[] = [];
+    await page.route(STATUS_URL, async (route) => {
+      reads += 1;
+      if (reads === 1 || (await cell(page, FIRST_CELL).count()) === 0) {
+        await route.continue();
+      } else {
+        held.push(route);
+      }
+    });
+
+    try {
+      await page.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await expectOtherData(page);
+      await expect.poll(toasts).toEqual([NOTICE]);
+      expect(writes).toEqual([]);
+    } finally {
+      await page.unroute(STATUS_URL);
+      await Promise.all(held.map((route) => route.abort().catch(() => {})));
+    }
+  });
+
   for (const interruption of ["aborted", "unanswered"] as const) {
     test(`a return retries when its first status is ${interruption}`, async ({
       page,
@@ -248,17 +305,7 @@ test.describe("Workspace contents (P-0143)", () => {
       await expect(fit(page)).toBeEnabled();
       await replace(request);
       const toasts = await collectToasts(page);
-      const writes: string[] = [];
-      page.on("request", (sent) => {
-        const path = new URL(sent.url()).pathname;
-        const method = sent.method();
-        if (
-          path.startsWith("/api/workspace/") &&
-          /^(POST|PUT|PATCH|DELETE)$/.test(method)
-        ) {
-          writes.push(`${method} ${path}`);
-        }
-      });
+      const writes = trackWriteRequests(page);
       let reads = 0;
       let held: Route | undefined;
       await page.route(STATUS_URL, async (route) => {
@@ -348,11 +395,9 @@ test.describe("Workspace contents (P-0143)", () => {
 
   for (const outcome of ["succeeds", "is refused"] as const) {
     test(`waits on reload until Re-fit ${outcome}`, async ({ page, request }) => {
-      const missing = e2eTmpPath("contents-refit-removed.csv");
-      const jobFile = outcome === "succeeds" ? SECOND : missing;
-      if (jobFile === missing) writeCsv(missing, SECOND_CELL);
-
+      const jobFile = e2eTmpPath("contents-refit-job.csv");
       try {
+        writeCsv(jobFile, SECOND_CELL);
         const jobId = await setupAndFit(
           request,
           jobFile,
@@ -377,16 +422,23 @@ test.describe("Workspace contents (P-0143)", () => {
         await expect(rate(page)).toHaveValue("0.075");
         await expect(fit(page)).toBeEnabled();
 
-        let refitRunning = true;
+        const jobBytes = await readFile(jobFile);
+        unlinkSync(jobFile);
+        execFileSync("mkfifo", [jobFile]);
+
         let interruptStatuses = false;
         let waitingStatuses = 0;
         let aborted = false;
         let held: Route | undefined;
-        await page.route(STATUS_URL, async (route) => {
-          if (!refitRunning) {
-            await route.continue();
-            return;
+        page.on("response", (response) => {
+          if (
+            new URL(response.url()).pathname === "/api/workspace/status" &&
+            response.ok()
+          ) {
+            waitingStatuses += 1;
           }
+        });
+        await page.route(STATUS_URL, async (route) => {
           if (interruptStatuses && !aborted) {
             aborted = true;
             await route.abort();
@@ -396,13 +448,7 @@ test.describe("Workspace contents (P-0143)", () => {
             held = route;
             return;
           }
-          const answer = await route.fetch();
-          const status = (await answer.json()) as Record<string, unknown>;
-          await route.fulfill({
-            response: answer,
-            json: refitRunning ? { ...status, refit_running: true } : status,
-          });
-          if (refitRunning) waitingStatuses += 1;
+          await route.continue();
         });
         const expectLoading = async () => {
           await expect(page.getByRole("status")).toHaveText(
@@ -414,9 +460,31 @@ test.describe("Workspace contents (P-0143)", () => {
           await expect(page.getByRole("main").locator("input")).toHaveCount(0);
         };
 
+        const openWriter = () =>
+          open(jobFile, constants.O_WRONLY | constants.O_NONBLOCK);
+        let refitPending = true;
+        const refit = request
+          .post(`${API}/workspace/config/from-job`, {
+            data: { job_id: jobId, replace: true },
+            timeout: 30_000,
+          })
+          .finally(() => {
+            refitPending = false;
+          });
+        void refit.catch(() => {});
+
         try {
+          await expect
+            .poll(async () => {
+              const status = await request.get(`${API}/workspace/status`);
+              expect(status.ok()).toBe(true);
+              return (await status.json()).refit_running;
+            })
+            .toBe(true);
+
           await page.reload();
           const toasts = await collectToasts(page);
+          expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
           await expect.poll(() => waitingStatuses).toBeGreaterThanOrEqual(1);
           await expectLoading();
 
@@ -427,20 +495,22 @@ test.describe("Workspace contents (P-0143)", () => {
           await expect.poll(() => waitingStatuses).toBeGreaterThanOrEqual(2);
           await expectLoading();
 
-          if (outcome === "is refused") unlinkSync(missing);
-          const refit = await request.post(`${API}/workspace/config/from-job`, {
-            data: { job_id: jobId, replace: true },
-          });
-          if (outcome === "succeeds") {
-            expect(refit.ok()).toBe(true);
-          } else {
-            expect(refit.status()).toBeGreaterThanOrEqual(400);
-            expect(refit.status()).toBeLessThan(500);
+          const writer = await openWriter();
+          try {
+            if (outcome === "succeeds") await writer.writeFile(jobBytes);
+          } finally {
+            await writer.close();
           }
-          refitRunning = false;
+          const answer = await refit;
+          if (outcome === "succeeds") {
+            expect(answer.status()).toBe(200);
+          } else {
+            expect(answer.status()).toBeGreaterThanOrEqual(400);
+            expect(answer.status()).toBeLessThan(500);
+          }
 
           if (outcome === "succeeds") {
-            await expectOtherData(page);
+            await expectOtherData(page, jobFile);
             await expect(rate(page)).toHaveValue("0.145");
           } else {
             await expect(pathInput(page)).toHaveValue(FIRST);
@@ -451,11 +521,29 @@ test.describe("Workspace contents (P-0143)", () => {
           }
           expect(await toasts()).toEqual([]);
         } finally {
-          await held?.abort().catch(() => {});
-          await page.unroute(STATUS_URL);
+          const releasePipe = async () => {
+            try {
+              const writer = await openWriter();
+              await writer.close();
+              return true;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error;
+              return !refitPending;
+            }
+          };
+          try {
+            // An early failure can reach cleanup before the server opens the pipe.
+            if (!(await releasePipe())) {
+              await expect.poll(releasePipe, { timeout: 30_000 }).toBe(true);
+            }
+          } finally {
+            await refit.catch(() => {});
+            await held?.abort().catch(() => {});
+            await page.unroute(STATUS_URL);
+          }
         }
       } finally {
-        if (jobFile === missing) rmSync(missing, { force: true });
+        await rm(jobFile, { force: true });
       }
     });
   }
