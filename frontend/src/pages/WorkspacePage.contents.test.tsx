@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
 import { STATUS_POLL_MS } from "@/api/queries";
 import { queryKeys } from "@/api/queryKeys";
+import { connectJobProgress } from "@/api/websocket";
 import { whenWorkspaceWorkEnds } from "@/lib/workspace-work";
 import { waitForWorkspace } from "@/test/helpers";
 import { page } from "@/test/replacementMocks";
@@ -39,7 +40,9 @@ vi.mock(
   "@/api/jobs",
   async () => (await import("@/test/workspaceServer")).jobsApi,
 );
-vi.mock("@/api/websocket", () => ({ connectJobProgress: () => () => {} }));
+vi.mock("@/api/websocket", () => ({
+  connectJobProgress: vi.fn(() => () => {}),
+}));
 vi.mock("@/components/workspace/PlotlyChart", () => ({
   PlotlyChart: () => null,
 }));
@@ -71,6 +74,24 @@ const focus = () =>
 async function ready() {
   await waitForWorkspace();
   await waitFor(() => expect(leaves()).toBeEnabled());
+}
+
+async function openWithRunningJob() {
+  mountWorkspaceRoutes("/?job_id=job_other");
+  await ready();
+  expect(await screen.findByText("Running")).toBeVisible();
+}
+
+async function finishShownJob() {
+  const subscription = vi.mocked(connectJobProgress).mock.lastCall;
+  if (subscription?.[0] !== "job_other" || !subscription[1].onCompleted) {
+    throw new Error("The displayed job has no completion subscription");
+  }
+  const [jobId, { onCompleted }] = subscription;
+  await act(async () => {
+    server.jobs[jobId].status = "completed";
+    onCompleted({ type: "completed", job_id: jobId, message: "Completed." });
+  });
 }
 
 function editLeaves(value: string) {
@@ -178,23 +199,20 @@ it("reopens on window focus alone", async () => {
   expect(server.sent).toEqual([]);
 });
 
-it.each([
-  ["visibilitychange", "focus"],
-  ["focus", "visibilitychange"],
-] as const)("%s then %s share a return status", async (first, second) => {
-  mountWorkspaceRoutes();
-  await ready();
+it("keeps the status of a return when the shown job ends", async () => {
+  await openWithRunningJob();
   expect(screen.getByRole("cell", { name: "1" })).toBeVisible();
+  await act(async () => {
+    window.dispatchEvent(new Event("blur"));
+  });
   replaceData();
   const before = server.statusReads;
   const release = hold("status answer");
   try {
-    await act(async () => {
-      for (const event of [first, second]) {
-        (event === "focus" ? window : document).dispatchEvent(new Event(event));
-      }
-    });
-    expect(server.statusReads).toBe(before + 1);
+    await focus();
+    await waitFor(() => expect(server.statusReads).toBe(before + 1));
+    server.status = "never";
+    await finishShownJob();
   } finally {
     await act(async () => release());
   }
@@ -205,35 +223,108 @@ it.each([
   )
     .then(() => true)
     .catch(() => false);
-  expect(left, "P-0143: one return takes the answer to its first status").toBe(
+  expect(left, "P-0143: the end of a job keeps the status of a return").toBe(
     true,
   );
+  server.status = "ok";
+  await screen.findByRole("cell", { name: "472" }, { timeout: 5000 });
   await expectReplacement();
   expect(server.sent).toEqual([]);
+}, 15_000);
+
+it("asks for status when the shown job ends without a return", async () => {
+  await openWithRunningJob();
+  const before = server.statusReads;
+  await finishShownJob();
+  expect(server.statusReads).toBe(before + 1);
 });
 
-it("rejects a status from before a second return", async () => {
-  mountWorkspaceRoutes();
-  await ready();
-  const before = server.statusReads;
-  const release = hold("status answer");
-  try {
-    await focus();
-    await waitFor(() => expect(server.statusReads).toBe(before + 1));
-    await act(async () => {
-      window.dispatchEvent(new Event("blur"));
-      replaceData();
-      window.dispatchEvent(new Event("focus"));
-    });
-  } finally {
-    await act(async () => release());
-  }
+it.each([
+  ["no departure", "visibilitychange", "focus"],
+  ["no departure", "focus", "visibilitychange"],
+  ["blur", "visibilitychange", "focus"],
+  ["blur", "focus", "visibilitychange"],
+  ["hidden", "visibilitychange", "focus"],
+  ["hidden", "focus", "visibilitychange"],
+] as const)(
+  "with %s, %s then %s share a return status",
+  async (departure, first, second) => {
+    mountWorkspaceRoutes();
+    await ready();
+    expect(screen.getByRole("cell", { name: "1" })).toBeVisible();
+    const before = server.statusReads;
+    const release = hold("status answer");
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      await act(async () => {
+        if (departure === "blur") window.dispatchEvent(new Event("blur"));
+        if (departure === "hidden") {
+          visibility.mockReturnValue("hidden");
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+        visibility.mockReturnValue("visible");
+        replaceData();
+        for (const event of [first, second]) {
+          (event === "focus" ? window : document).dispatchEvent(
+            new Event(event),
+          );
+        }
+      });
+      expect(server.statusReads).toBe(before + 1);
+    } finally {
+      visibility.mockRestore();
+      await act(async () => release());
+    }
 
-  await screen.findByRole("cell", { name: "472" }, { timeout: 5000 });
-  expect(server.statusReads).toBeGreaterThan(before + 1);
-  await expectReplacement();
-  expect(server.sent).toEqual([]);
-}, 8000);
+    const left = await waitFor(
+      () => expect(screen.queryByRole("cell", { name: "1" })).toBeNull(),
+      { timeout: 1000 },
+    )
+      .then(() => true)
+      .catch(() => false);
+    expect(
+      left,
+      "P-0143: one return takes the answer to its first status",
+    ).toBe(true);
+    await expectReplacement();
+    expect(server.sent).toEqual([]);
+  },
+);
+
+it.each(["blur", "hidden"] as const)(
+  "rejects a status from before a second return after %s",
+  async (departure) => {
+    mountWorkspaceRoutes();
+    await ready();
+    const before = server.statusReads;
+    const release = hold("status answer");
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      await focus();
+      await waitFor(() => expect(server.statusReads).toBe(before + 1));
+      await act(async () => {
+        if (departure === "blur") {
+          window.dispatchEvent(new Event("blur"));
+        } else {
+          visibility.mockReturnValue("hidden");
+          document.dispatchEvent(new Event("visibilitychange"));
+          visibility.mockReturnValue("visible");
+        }
+        replaceData();
+        window.dispatchEvent(new Event("focus"));
+      });
+    } finally {
+      visibility.mockRestore();
+      await act(async () => release());
+    }
+
+    await screen.findByRole("cell", { name: "472" }, { timeout: 5000 });
+    expect(server.statusReads).toBeGreaterThan(before + 1);
+    await expectReplacement();
+    expect(server.sent).toEqual([]);
+  },
+  8000,
+);
 
 it.each(["fails", "never"] as const)(
   "retries a return whose first status %s",

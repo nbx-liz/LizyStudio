@@ -267,6 +267,7 @@ test.describe("Workspace contents (P-0143)", () => {
     await seedUiWorkspace(page, testInfo, { csvPath: FIRST });
     await expect(cell(page, FIRST_CELL)).toBeVisible();
     await expect(fit(page)).toBeEnabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     await replace(request);
     const toasts = await collectToasts(page);
     const writes = trackWriteRequests(page);

@@ -117,7 +117,9 @@ export function useWorkspaceLock(
   }, []);
 
   const recheck = useCallback(() => {
-    if (mounted.current) void refetch();
+    if (!mounted.current) return;
+    // A pending return can already tell us that the Workspace changed.
+    void refetch({ cancelRefetch: returnFloor.current === null });
   }, [refetch]);
 
   useEffect(() => {
