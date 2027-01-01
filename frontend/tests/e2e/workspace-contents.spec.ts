@@ -225,7 +225,7 @@ test.describe("Workspace contents (P-0143)", () => {
     const writes = trackWrites(page);
     await replace(request);
     await page.evaluate(() =>
-      document.dispatchEvent(new Event("visibilitychange")),
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
     );
     await expectOtherData(page);
     await expect.poll(toasts).toEqual([NOTICE]);
@@ -274,7 +274,7 @@ test.describe("Workspace contents (P-0143)", () => {
       // A status can already name the data accepted by the server.
       const status = page.waitForResponse("**/api/workspace/status");
       await page.evaluate(() =>
-        document.dispatchEvent(new Event("visibilitychange")),
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
       );
       await status;
     } finally {

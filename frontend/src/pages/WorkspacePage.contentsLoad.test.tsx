@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
+import { fetchColumns } from "@/api/workspace";
 import { page } from "@/test/replacementMocks";
 import {
   BASE,
@@ -17,15 +18,17 @@ import {
   freshPageForEachTest,
   mountWorkspaceRoutes,
   queryClient,
+  settle,
 } from "@/test/replacementPage";
 import { copy, hold, replaceContents, server } from "@/test/workspaceServer";
 
 vi.mock("sonner", async () =>
   (await import("@/test/replacementMocks")).toastMock(),
 );
-vi.mock("@/api/workspace", async () =>
-  (await import("@/test/replacementMocks")).workspaceMock(),
-);
+vi.mock("@/api/workspace", async () => {
+  const workspace = (await import("@/test/replacementMocks")).workspaceMock();
+  return { ...workspace, fetchColumns: vi.fn(workspace.fetchColumns) };
+});
 vi.mock(
   "@/api/jobs",
   async () => (await import("@/test/workspaceServer")).jobsApi,
@@ -92,6 +95,32 @@ async function expectHandover() {
   expect(toast.warning).toHaveBeenCalledTimes(0);
   expect(toast.error).toHaveBeenCalledTimes(0);
 }
+
+it("keeps the first path load within the config and columns read budget", async () => {
+  server.hasData = false;
+  server.config = {};
+  mountWorkspaceRoutes();
+  await userEvent.click(await screen.findByRole("radio", { name: "Path" }));
+  await waitFor(() => expect(pathField()).toBeEnabled());
+  await settle();
+  const before = server.configReads;
+  const columnsBefore = vi.mocked(fetchColumns).mock.calls.length;
+
+  load();
+  await expectHandover();
+  await settle();
+
+  expect
+    .soft(
+      vi.mocked(fetchColumns).mock.calls.length - columnsBefore,
+      "P-0143: a first load reads the columns at most twice",
+    )
+    .toBeLessThanOrEqual(2);
+  expect(
+    server.configReads - before,
+    "P-0143: a first load reads the config once",
+  ).toBe(1);
+});
 
 it.each([
   { key: "Ctrl+Enter", label: "Fit", call: "fit", shift: false },

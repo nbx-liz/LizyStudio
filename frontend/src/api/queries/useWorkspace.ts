@@ -28,6 +28,20 @@ const INFINITE_STALE_TIME = Number.POSITIVE_INFINITY;
 
 export const workspaceCacheContents = new WeakMap<QueryClient, string>();
 
+const freshLoadReads = new WeakSet<Query["state"]>();
+
+/** Reuse these cache states while observers enable during the load handover. */
+export function keepLoadReadsFresh(...states: (Query["state"] | undefined)[]) {
+  const reads = states.filter((state) => state !== undefined);
+  for (const state of reads) freshLoadReads.add(state);
+  return () => {
+    for (const state of reads) freshLoadReads.delete(state);
+  };
+}
+
+const loadReadStaleTime = ({ state }: { state: Query["state"] }) =>
+  freshLoadReads.has(state) ? INFINITE_STALE_TIME : 0;
+
 export async function dropWorkspaceCaches(client: QueryClient): Promise<void> {
   workspaceCacheContents.delete(client);
   const queries = [
@@ -46,6 +60,7 @@ export function useConfig(options?: { enabled?: boolean; retry?: boolean }) {
     queryFn: fetchConfig,
     enabled: options?.enabled !== false,
     retry: options?.retry,
+    staleTime: loadReadStaleTime,
   });
 }
 
@@ -78,6 +93,7 @@ export function useColumns(options?: { enabled?: boolean }) {
     queryKey: queryKeys.columns(),
     queryFn: ({ signal }) => fetchColumns(undefined, signal),
     enabled: options?.enabled !== false,
+    staleTime: loadReadStaleTime,
   });
 }
 

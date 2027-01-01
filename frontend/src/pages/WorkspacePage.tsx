@@ -19,6 +19,7 @@ import {
 import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
 import {
   cachedTask,
+  keepLoadReadsFresh,
   lastStatusRequest,
   readWorkspaceStatus,
   renewTuningSnapshot,
@@ -170,7 +171,14 @@ function Workspace({
   const loadStatusFloor = useRef(0);
   const comparedStatus = useRef(statusRequestOf(openingStatus));
   const checkingLoad = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => checkingLoad.current?.abort(), []);
+  const releaseLoadReads = useRef<(() => void) | null>(null);
+  useLayoutEffect(
+    () => () => {
+      checkingLoad.current?.abort();
+      releaseLoadReads.current?.();
+    },
+    [],
+  );
 
   const observeStatus = useCallback(
     (status: WorkspaceStatus) => {
@@ -502,6 +510,7 @@ function Workspace({
       ]);
       if (!canFinish()) return false;
       queryClient.setQueryData(queryKeys.config(), stored);
+      const configRead = queryClient.getQueryState(queryKeys.config());
       await Promise.allSettled([
         queryClient.resetQueries(columns),
         queryClient.resetQueries(tuning),
@@ -523,6 +532,10 @@ function Workspace({
           }),
       ]);
       if (!canFinish()) return false;
+      releaseLoadReads.current = keepLoadReadsFresh(
+        configRead,
+        queryClient.getQueryState(columns.queryKey),
+      );
       clearTuneRefusal();
       setHasData(true);
       hydrationRef.current = Promise.resolve();
@@ -544,6 +557,9 @@ function Workspace({
       await whenWritesSettle(writeFunnelRef.current);
       if (!isMounted() || !ownsCache()) return;
       await replaceConfig(load, () => {
+        // The query observers have enabled with the loaded cache states.
+        releaseLoadReads.current?.();
+        releaseLoadReads.current = null;
         if (loadedId.current !== null) adopt(loadedId.current);
         loadedId.current = null;
         loadStatusFloor.current = lastStatusRequest();
