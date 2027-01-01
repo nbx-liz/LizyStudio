@@ -423,6 +423,19 @@ test.describe("Workspace contents (P-0143)", () => {
         await expect(rate(page)).toHaveValue("0.075");
         await expect(fit(page)).toBeEnabled();
 
+        // Wait for the page to save its defaults before Re-fit reads the config.
+        await expect
+          .poll(async () => {
+            const config = await readSavedConfig(request);
+            const metrics = deepGet(config, "evaluation.metrics");
+            return (
+              deepGet(config, "model.params.objective") === "binary" &&
+              Array.isArray(metrics) &&
+              metrics.length > 0
+            );
+          })
+          .toBe(true);
+
         const jobBytes = await readFile(jobFile);
         unlinkSync(jobFile);
         execFileSync("mkfifo", [jobFile]);
