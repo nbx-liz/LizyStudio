@@ -19,6 +19,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { waitForWorkspace } from "@/test/helpers";
 import {
   CONFIG,
   hold,
@@ -101,10 +102,9 @@ async function tryControl(user: User, control: HTMLElement) {
 }
 
 /** Every control inside the form is off, so its values cannot be changed. */
-function expectFormOff(empty: boolean) {
+function expectFormOff() {
   const form = screen.getByTestId("config-form-area");
   expect(form).toBeDisabled();
-  if (empty) return;
   const controls = form.querySelectorAll("input, button[role], select");
   expect(controls.length).toBeGreaterThan(0);
   for (const control of controls) expect(control).toBeDisabled();
@@ -163,6 +163,26 @@ describe("the controls of a locked page", () => {
     ])("$job: the launches and writes are off", async ({ job, launches }) => {
       const user = userEvent.setup();
       openPage(`/?job_id=${job}`);
+      if (status === "never") {
+        expect(server.statusReads).toBe(1);
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "Loading the Workspace...",
+        );
+        expect(screen.queryAllByRole("region")).toHaveLength(0);
+        expect(screen.queryAllByRole("button")).toHaveLength(0);
+        expect(screen.queryByTestId("config-form-area")).toBeNull();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByRole("menuitem")).toBeNull();
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+        await settle();
+        expect(server.configReads).toBe(0);
+        expect(server.sent).toEqual([]);
+        expect(mockToast.error).toHaveBeenCalledTimes(0);
+        expect(mockToast.info).toHaveBeenCalledTimes(0);
+        return;
+      }
+      await waitForWorkspace();
       await waitFor(() => expect(launches[0]()).toBeVisible());
       await screen.findByTestId("config-form-area");
       await settle();
@@ -183,8 +203,7 @@ describe("the controls of a locked page", () => {
         const start = button(active === RUNNING ? "Running..." : tab);
         expect(start).toBeDisabled();
         await tryControl(user, start);
-        // The page knows no data yet before the first status.
-        expectFormOff(status === "never" && tab === "Fit");
+        expectFormOff();
       }
       await user.keyboard("{Control>}{Enter}{/Control}");
       await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
@@ -199,6 +218,7 @@ describe("the controls of a locked page", () => {
     server.active = RUNNING;
     const user = userEvent.setup();
     openPage();
+    await waitForWorkspace();
     await screen.findByTestId("running-info-bar");
     await settle();
     await user.click(screen.getByText("Path"));
@@ -222,6 +242,7 @@ describe("the controls of a locked page", () => {
     const user = userEvent.setup();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     openPage("/?job_id=job_tuned");
+    await waitForWorkspace();
     await screen.findByTestId("running-info-bar");
 
     // The results of the older job.
@@ -260,6 +281,7 @@ describe("a failed cancel", () => {
     server.cancelFails = true;
     const user = userEvent.setup();
     openPage();
+    await waitForWorkspace();
     await waitFor(() => expect(folds()).toBeEnabled());
     await settle();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -296,6 +318,7 @@ describe("Re-tune and Resume", () => {
     async (way) => {
       const user = userEvent.setup();
       openPage(`/?job_id=${way.job}`);
+      await waitForWorkspace();
       await waitFor(() => expect(way.open()).toBeEnabled());
       await settle();
 
@@ -340,6 +363,7 @@ describe("Re-tune and Resume", () => {
     server.jobs.job_failed.parent_job_id = "job_tuned";
     const user = userEvent.setup();
     openPage("/?job_id=job_failed");
+    await waitForWorkspace();
     await waitFor(() => expect(resume()).toBeEnabled());
     await user.click(resume());
     expect(screen.getByRole("dialog").querySelector("input")).toBeNull();
@@ -355,6 +379,7 @@ describe("Re-tune and Resume", () => {
     server.resumeError = message;
     const user = userEvent.setup();
     openPage("/?job_id=job_failed");
+    await waitForWorkspace();
     await waitFor(() => expect(resume()).toBeEnabled());
     await user.click(resume());
     await user.click(screen.getByRole("button", { name: "Start Resume" }));
@@ -368,6 +393,7 @@ describe("Re-tune and Resume", () => {
     async (way) => {
       const user = userEvent.setup();
       openPage(`/?job_id=${way.job}`);
+      await waitForWorkspace();
       await waitFor(() => expect(way.open()).toBeEnabled());
       await user.click(way.open());
       const start = await screen.findByRole("button", { name: way.start });
@@ -385,6 +411,7 @@ describe("a menu left open", () => {
   it("a preset cannot be loaded once the lock began", async () => {
     const user = userEvent.setup();
     openPage();
+    await waitForWorkspace();
     await waitFor(() => expect(button("Load preset")).toBeEnabled());
     await user.click(button("Load preset"));
     const preset = await screen.findByRole("menuitem", { name: "mine" });
@@ -399,6 +426,7 @@ describe("a menu left open", () => {
   it("a target cannot be picked once the lock began", async () => {
     const user = userEvent.setup();
     openPage();
+    await waitForWorkspace();
     await waitFor(() => expect(folds()).toBeEnabled());
     await settle();
     await user.click(screen.getAllByRole("combobox")[0]);

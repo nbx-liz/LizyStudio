@@ -28,6 +28,7 @@ import { useConfigSync } from "@/hooks/useConfigSync";
 import { useConfigWriteFunnelOptional } from "@/hooks/useConfigWriteFunnelContext";
 import { useTargetSelection } from "@/hooks/useTargetSelection";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import { waitForWorkspace } from "@/test/helpers";
 import { WorkspacePage } from "./WorkspacePage";
 
 const { server, probe } = vi.hoisted(() => ({
@@ -89,6 +90,8 @@ vi.mock("@/api/workspace", () => ({
   }),
   fetchUiSchema: vi.fn().mockResolvedValue({}),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: true,
     has_config: false,
     has_result: false,
@@ -218,6 +221,7 @@ async function renderWithCache() {
     </QueryClientProvider>,
   );
   // Data loaded: the config query is enabled and caches GET.
+  await waitForWorkspace();
   act(() => (dataPanelProps.onDataChanged as () => void)());
   await waitFor(() => expect(cached()).toEqual(OLD));
   // P-0129: the page writes only once it knows the workspace is free.

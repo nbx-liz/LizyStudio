@@ -91,7 +91,9 @@ function withTuning(sent: Config, before: Config): Config {
 async function answer(write: () => Promise<{ config: unknown }>) {
   const before = server.config;
   if (page.outcome === "locked") server.rival = true;
+  const id = server.contentsId;
   const saved = await write();
+  if (server.contentsId !== id) return saved;
   if (page.outcome !== "saved") {
     server.config = before;
     throw page.outcome === "refused"
@@ -122,12 +124,13 @@ export const workspaceMock = () => ({
     await slow;
     return asked;
   },
-  updateConfig: (body: Config) => answer(() => api.updateConfig(body)),
-  uploadConfig: (file: File) => {
+  updateConfig: (body: Config, options?: { shown?: string }) =>
+    answer(() => api.updateConfig(body, options)),
+  uploadConfig: (file: File, shown?: string) => {
     page.uploads.push(file.name);
     return answer(async () => {
       server.imported = JSON.parse(await textOf(file)) as Config;
-      return api.uploadConfig();
+      return api.uploadConfig(file, shown);
     });
   },
   fetchTuningSnapshot: async () => {

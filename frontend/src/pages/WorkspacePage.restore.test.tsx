@@ -9,13 +9,14 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { forwardRef, StrictMode, useImperativeHandle } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceStatus } from "@/api/workspace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import { waitForWorkspace } from "@/test/helpers";
 import { WorkspacePage } from "./WorkspacePage";
 
 interface StatusRequest {
@@ -37,10 +38,12 @@ const { mockRunFit, page, statusRequests } = vi.hoisted(() => ({
 
 function statusOf(jobId: string | null): WorkspaceStatus {
   return {
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: true,
     has_config: true,
     has_result: true,
-    data_ref: { filename: "data.csv", shape: [10, 2] },
+    data_ref: { path: "/p.csv", filename: "data.csv", shape: [10, 2] },
     current_job_id: jobId,
     active_job: null,
     files_root: "/home/rem",
@@ -127,10 +130,11 @@ async function visitWithOldJob(): Promise<void> {
   const close = openPage();
   await statusRequests[0].answer("job_old");
   await waitFor(() => expect(page.selected.at(-1)).toBe("job_old"));
+  expect(statusRequests).toHaveLength(2); // opening, then lock
   close();
 }
 
-/** The Data Panel hydrates from the cache while the request is pending. */
+/** The Data Panel hydrates once after the opening answers. */
 async function expectHydratedOnce(): Promise<void> {
   await waitFor(() => expect(page.hydrations).toBe(1));
 }
@@ -157,37 +161,50 @@ describe("WorkspacePage job restoration (P-0127)", () => {
     queryClient.clear();
   });
 
+  function expectWaiting() {
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Loading the Workspace...",
+    );
+    expect(screen.queryByRole("region", { name: "Data region" })).toBeNull();
+    expect(page.selected).toEqual([]);
+    expect(page.hydrations).toBe(0);
+  }
+
   it("waits for its own request, then restores the job it names", async () => {
     await visitWithOldJob();
 
     openPage();
-    await expectHydratedOnce();
-    expect(statusRequests).toHaveLength(2); // one per mount
-    expect(new Set(page.selected)).toEqual(new Set([null]));
+    expectWaiting();
+    expect(statusRequests).toHaveLength(3);
 
-    await statusRequests[1].answer("job_new");
+    await statusRequests[2].answer("job_new");
     await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
     expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
-    expect(page.hydrations).toBe(1);
+    await expectHydratedOnce();
+    expect(statusRequests).toHaveLength(4);
   });
 
-  it("restores nothing when its request fails", async () => {
+  it("retries a failed opening and restores the job the retry names", async () => {
     await visitWithOldJob();
 
     openPage();
-    await statusRequests[1].fail();
+    await statusRequests[2].fail();
+    expectWaiting();
+    expect(statusRequests).toHaveLength(3);
+    await waitFor(() => expect(statusRequests).toHaveLength(4), {
+      timeout: 3500,
+    });
+    await statusRequests[3].answer("job_new");
+    await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
+    expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
     await expectHydratedOnce();
-
-    expect(statusRequests).toHaveLength(2); // one per mount, no retry
-    expect(new Set(page.selected)).toEqual(new Set([null]));
-    expect(page.hydrations).toBe(1);
   });
 
   it("restores nothing when the answer names no job", async () => {
     await visitWithOldJob();
 
     openPage();
-    await statusRequests[1].answer(null);
+    await statusRequests[2].answer(null);
     await expectHydratedOnce();
 
     expect(new Set(page.selected)).toEqual(new Set([null]));
@@ -209,8 +226,8 @@ describe("WorkspacePage job restoration (P-0127)", () => {
       const started = statusRequests.length;
       await late.answer("job_old");
       expect(statusRequests).toHaveLength(started);
-      expect(started).toBe(cached ? 3 : 2); // one per mount
-      expect(new Set(page.selected)).toEqual(new Set([null]));
+      expect(started).toBe(cached ? 4 : 2);
+      expectWaiting();
 
       await statusRequests[started - 1].answer("job_new");
       await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
@@ -224,30 +241,31 @@ describe("WorkspacePage job restoration (P-0127)", () => {
     mockRunFit.mockResolvedValue({ job_id: "job_started" });
 
     openPage();
-    // P-0129: a Fit starts only on a page that knows the workspace is free,
-    // so the request that is pending here is the one the launch sends.
-    await statusRequests[1].answer(null);
+    await statusRequests[2].answer(null);
+    await waitForWorkspace();
+    await statusRequests[3].answer(null);
     await waitFor(() => expect(page.locked).toBe(false));
     await act(async () => (page.model.onFit as () => Promise<void>)());
     expect(page.selected.at(-1)).toBe("job_started");
-    await statusRequests[2].answer("job_other");
+    await statusRequests[4].answer("job_other");
     // The run ends.
     act(() => (page.results.onJobDone as () => void)());
 
     expect(new Set(page.selected)).toEqual(new Set([null, "job_started"]));
     expect(mockRunFit).toHaveBeenCalledTimes(1);
+    expect(mockRunFit).toHaveBeenCalledWith({}, "contents-1");
   });
 
   it("restores its job under StrictMode's double mount", async () => {
     await visitWithOldJob();
 
     openPage({ strict: true });
-    // 3 requests: the earlier visit, and one per StrictMode effect run.
-    expect(statusRequests).toHaveLength(3);
-    await statusRequests[1].answer("job_old");
-    expect(new Set(page.selected)).toEqual(new Set([null]));
+    // The earlier opening and lock, then both StrictMode openings.
+    expect(statusRequests).toHaveLength(4);
+    await statusRequests[2].answer("job_old");
+    expectWaiting();
 
-    await statusRequests[2].answer("job_new");
+    await statusRequests[3].answer("job_new");
     await waitFor(() => expect(page.selected.at(-1)).toBe("job_new"));
     expect(new Set(page.selected)).toEqual(new Set([null, "job_new"]));
   });

@@ -30,7 +30,12 @@ vi.mock("@/api/workspace", () => ({
       requests.push({
         signal,
         answer: async (holder) => {
-          resolve({ has_data: true, active_job: holder });
+          resolve({
+            contents_id: "contents-1",
+            refit_running: false,
+            has_data: true,
+            active_job: holder,
+          });
           await flush();
         },
         fail: async () => {
@@ -484,7 +489,7 @@ describe("useWorkspaceLock", () => {
       ready[0]();
       queryClient.setQueryData(key.queryKey, {
         ...(key.state.data as object),
-        data_ref: { filename: "c.csv", shape: [1, 1] },
+        data_ref: { path: "/c.csv", filename: "c.csv", shape: [1, 1] },
       });
     });
     expect(ready).toHaveLength(2);

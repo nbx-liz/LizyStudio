@@ -26,7 +26,10 @@ import { queryKeys } from "../queryKeys";
 
 const INFINITE_STALE_TIME = Number.POSITIVE_INFINITY;
 
+export const workspaceCacheContents = new WeakMap<QueryClient, string>();
+
 export async function dropWorkspaceCaches(client: QueryClient): Promise<void> {
+  workspaceCacheContents.delete(client);
   const queries = [
     queryKeys.config(),
     queryKeys.columns(),
@@ -73,7 +76,7 @@ export function useBackends() {
 export function useColumns(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: queryKeys.columns(),
-    queryFn: () => fetchColumns(),
+    queryFn: ({ signal }) => fetchColumns(undefined, signal),
     enabled: options?.enabled !== false,
   });
 }
@@ -106,9 +109,19 @@ const PATIENCE = 15;
 function askUntilAnswered(
   signal: AbortSignal,
   insists: () => boolean,
-  onAnswer?: (status: WorkspaceStatus) => void,
+  {
+    accepts,
+    takeAnswer = (status) => status,
+  }: {
+    accepts?: (status: WorkspaceStatus) => boolean;
+    takeAnswer?: (status: WorkspaceStatus) => WorkspaceStatus;
+  } = {},
 ): Promise<WorkspaceStatus> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const open: AbortController[] = [];
     const sentAs = new WeakMap<AbortController, number>();
     let sent = 0;
@@ -137,18 +150,22 @@ function askUntilAnswered(
       statusRequests += 1;
       const request = statusRequests;
       fetchWorkspaceStatus({ signal: controller.signal }).then(
-        (status) =>
-          finish(() => {
-            const answer = { ...status };
-            requestOfAnswer.set(answer, request);
-            onAnswer?.(answer);
-            resolve(answer);
-          }),
+        (status) => {
+          const index = open.indexOf(controller);
+          if (settled || index === -1) return;
+          const answer = { ...status };
+          requestOfAnswer.set(answer, request);
+          if (accepts && !accepts(answer)) {
+            open.splice(index, 1);
+            return;
+          }
+          finish(() => resolve(takeAnswer(answer)));
+        },
         (err) => {
           const index = open.indexOf(controller);
           if (index === -1) return; // given up above
           open.splice(index, 1);
-          if (open.length === 0) finish(() => reject(err));
+          if (!accepts && open.length === 0) finish(() => reject(err));
         },
       );
     };
@@ -158,6 +175,14 @@ function askUntilAnswered(
     signal.addEventListener("abort", onAbort);
     ask();
   });
+}
+
+/** Keep asking through failures until an acceptable status answers. */
+export function readWorkspaceStatus(
+  signal: AbortSignal,
+  accepts: (status: WorkspaceStatus) => boolean = () => true,
+): Promise<WorkspaceStatus> {
+  return askUntilAnswered(signal, () => true, { accepts });
 }
 
 /** Number of the last status request sent. */
@@ -193,14 +218,21 @@ export function useWorkspaceStatus(options?: {
   /** Called with each answer at once, before the page renders it. */
   onAnswer?: (status: WorkspaceStatus) => void;
 }) {
+  const client = useQueryClient();
+  const queryKey = queryKeys.workspaceStatus();
   return useQuery({
-    queryKey: queryKeys.workspaceStatus(),
+    queryKey,
     queryFn: ({ signal }) =>
-      askUntilAnswered(
-        signal,
-        options?.insists ?? (() => false),
-        options?.onAnswer,
-      ),
+      askUntilAnswered(signal, options?.insists ?? (() => false), {
+        takeAnswer: (answer) => {
+          const cached = client.getQueryData<WorkspaceStatus>(queryKey);
+          if (cached && statusRequestOf(cached) > statusRequestOf(answer)) {
+            return cached;
+          }
+          options?.onAnswer?.(answer);
+          return answer;
+        },
+      }),
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,

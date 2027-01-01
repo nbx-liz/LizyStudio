@@ -18,12 +18,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CV_STRATEGY_LABELS } from "@/components/workspace/constants";
 import { WorkspacePage } from "@/pages/WorkspacePage";
+import { waitForWorkspace } from "./helpers";
 import { type Config, OBJECTIVES, page, resetPage } from "./replacementMocks";
 import { CONFIG, copy, resetServer, server } from "./workspaceServer";
 
@@ -124,6 +125,26 @@ export function mountPage(): RenderResult {
   );
 }
 
+/** A real Workspace on the same cache across route and URL changes. */
+export function mountWorkspaceRoutes(url = "/"): RenderResult {
+  return render(
+    <QueryClientProvider client={env.client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[url]}>
+          <Link to="/">Workspace</Link>
+          <Link to="/jobs">Jobs</Link>
+          <Link to="/?job_id=job_tuned">Earlier Tune</Link>
+          <Link to="/?job_id=job_failed">Failed Tune</Link>
+          <Routes>
+            <Route path="/" element={<WorkspacePage />} />
+            <Route path="/jobs" element={<h1>Jobs page</h1>} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
 /** Open the page on `base`, every one of the five able to lead to `next`. */
 export async function openPage(
   next: Config,
@@ -140,6 +161,7 @@ export async function openPage(
   page.file = copy(next);
   page.applied = copy(next);
   const view = mountPage();
+  await waitForWorkspace();
   // On mobile only the Data tab is mounted, so the results cannot tell.
   await waitFor(() =>
     env.mobile

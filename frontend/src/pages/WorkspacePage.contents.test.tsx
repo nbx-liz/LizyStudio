@@ -1,0 +1,557 @@
+/** P-0143: an opened Workspace sends the name of what it shows. */
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
+import { beforeEach, expect, it, vi } from "vitest";
+import { queryKeys } from "@/api/queryKeys";
+import { waitForWorkspace } from "@/test/helpers";
+import { page } from "@/test/replacementMocks";
+import {
+  BASE,
+  button,
+  freshPageForEachTest,
+  mountWorkspaceRoutes,
+  queryClient,
+} from "@/test/replacementPage";
+import {
+  copy,
+  hold,
+  replaceContents,
+  resetServer,
+  server,
+} from "@/test/workspaceServer";
+
+vi.mock("sonner", async () =>
+  (await import("@/test/replacementMocks")).toastMock(),
+);
+vi.mock("@/api/workspace", async () =>
+  (await import("@/test/replacementMocks")).workspaceMock(),
+);
+vi.mock(
+  "@/api/jobs",
+  async () => (await import("@/test/workspaceServer")).jobsApi,
+);
+vi.mock("@/api/websocket", () => ({ connectJobProgress: () => () => {} }));
+vi.mock("@/components/workspace/PlotlyChart", () => ({
+  PlotlyChart: () => null,
+}));
+vi.mock("@/components/ui/resizable", async () =>
+  (await import("@/test/replacementMocks")).resizableMock(),
+);
+
+freshPageForEachTest();
+beforeEach(() => {
+  page.stored = copy;
+  page.suggested.y = "binary";
+  page.suggested.a = "binary";
+  server.config = {
+    ...copy(BASE),
+    model: { ...BASE.model, params: { ...BASE.model.params, num_leaves: 31 } },
+  };
+});
+
+const NOTICE =
+  "The Workspace has changed. Showing its current data and settings.";
+const pathField = () => screen.getByPlaceholderText("/path/to/data.csv");
+const leaves = () => screen.getByLabelText("Leaves");
+const target = () => screen.getByRole("combobox", { name: "Target column" });
+const focus = () =>
+  act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+
+async function ready() {
+  await waitForWorkspace();
+  await waitFor(() => expect(leaves()).toBeEnabled());
+}
+
+function editLeaves(value: string) {
+  const input = leaves();
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+}
+
+function importYaml() {
+  const input = document.querySelector('input[type="file"][accept*="yaml"]');
+  if (!input) throw new Error("Config import is missing");
+  fireEvent.change(input, {
+    target: { files: [new File([JSON.stringify(BASE)], "config.yaml")] },
+  });
+}
+
+function replaceData({ config = true, path = "/other.csv" } = {}) {
+  return replaceContents({
+    path,
+    firstCell: 472,
+    columns: ["a", "other_only", "y"],
+    config: config
+      ? {
+          ...copy(BASE),
+          data: { ...BASE.data, path },
+          model: {
+            ...BASE.model,
+            params: { ...BASE.model.params, num_leaves: 57 },
+          },
+        }
+      : undefined,
+  });
+}
+
+async function expectReplacement(path = "/other.csv", value = "57") {
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  await ready();
+  expect(pathField()).toHaveValue(path);
+  expect(leaves()).toHaveValue(value);
+  expect(toast.info).toHaveBeenCalledTimes(1);
+  expect(toast.info).toHaveBeenCalledWith(NOTICE);
+  expect(toast.success).toHaveBeenCalledTimes(0);
+  expect(toast.error).toHaveBeenCalledTimes(0);
+  expect(toast.warning).toHaveBeenCalledTimes(0);
+}
+
+it.each([
+  ["edit", "PUT /config"],
+  ["Fit", "fit"],
+  ["Tune", "tune"],
+  ["import", "import"],
+] as const)("reopens once when a stale %s is refused", async (action, call) => {
+  const original = server.contentsId;
+  mountWorkspaceRoutes();
+  await ready();
+  if (action === "Tune") {
+    await userEvent.click(screen.getByRole("tab", { name: "Tune" }));
+    await waitFor(() => expect(button("Tune")).toBeEnabled());
+  }
+  const next = replaceData();
+  const kept = copy(server.config);
+
+  if (action === "edit") editLeaves("43");
+  else if (action === "import") importYaml();
+  else fireEvent.click(button(action));
+
+  await expectReplacement();
+  expect(server.named).toEqual([{ call, shown: original }]);
+  expect(server.config).toEqual(kept);
+  expect(server.active).toBeNull();
+
+  editLeaves("61");
+  await waitFor(() => expect(server.named).toHaveLength(2));
+  expect(server.named[1]).toEqual({ call: "PUT /config", shown: next });
+  expect(server.config).toMatchObject({
+    data: { path: "/other.csv", target: "y" },
+    model: { params: { num_leaves: 61 } },
+  });
+});
+
+it("opens replaced data with a config that names the old path", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  const next = replaceData({ config: false });
+  editLeaves("43");
+  await expectReplacement("/other.csv", "31");
+  fireEvent.click(button("Fit"));
+  await waitFor(() => expect(server.sent).toHaveLength(2));
+  expect(server.named[1]).toEqual({ call: "fit", shown: next });
+  expect(server.sent[1].body).toMatchObject({
+    data: { path: "/other.csv", target: "y" },
+  });
+});
+
+it("reopens on window focus alone", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  replaceData();
+  await focus();
+  await expectReplacement();
+  expect(server.sent).toEqual([]);
+});
+
+it("deduplicates a status and a refusal of the same replacement", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  const release = hold("PUT /config");
+  editLeaves("43");
+  await waitFor(() => expect(server.sent).toHaveLength(1));
+  replaceData();
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    release();
+  });
+  await expectReplacement();
+  expect(server.sent).toHaveLength(1);
+});
+
+it.each(["fails", "never"] as const)(
+  "waits for Re-fit through a status that %s",
+  async (interruption) => {
+    server.refitRunning = true;
+    mountWorkspaceRoutes();
+    await waitFor(() => expect(server.statusReads).toBe(1));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Loading the Workspace...",
+    );
+    expect(screen.queryByRole("tab", { name: "Fit" })).toBeNull();
+    expect(server.configReads).toBe(0);
+
+    server.status = interruption;
+    await waitFor(() => expect(server.statusReads).toBe(2), { timeout: 3000 });
+    expect(screen.queryByRole("tab", { name: "Fit" })).toBeNull();
+    server.status = "ok";
+    server.refitRunning = false;
+    await waitForWorkspaceAfterRetry();
+    expect(toast.info).toHaveBeenCalledTimes(0);
+    expect(toast.error).toHaveBeenCalledTimes(0);
+  },
+  8000,
+);
+
+async function waitForWorkspaceAfterRetry() {
+  await screen.findByRole("tab", { name: "Fit" }, { timeout: 3500 });
+  await ready();
+}
+
+it("leaves the panels empty while opening after navigation", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  expect(screen.getByRole("cell", { name: "1" })).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "Jobs" }));
+  const configReads = server.configReads;
+  replaceData({ path: "/data.csv" });
+  const release = hold("status");
+  try {
+    fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Loading the Workspace...",
+    );
+    expect(screen.queryByRole("cell", { name: "1" })).toBeNull();
+    expect(screen.queryByTestId("column-row-b")).toBeNull();
+    expect(screen.queryByLabelText("Leaves")).toBeNull();
+    expect(server.configReads).toBe(configReads);
+  } finally {
+    release();
+  }
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  await ready();
+  expect(screen.queryByTestId("column-row-b")).toBeNull();
+  expect(screen.getByTestId("column-row-other_only")).toBeVisible();
+  expect(leaves()).toHaveValue("57");
+  expect(toast.info).toHaveBeenCalledTimes(0);
+});
+
+it.each(["success", "refusal"] as const)(
+  "keeps departed writes on their own contents after a late %s",
+  async (outcome) => {
+    const original = server.contentsId;
+    mountWorkspaceRoutes();
+    await ready();
+    const gate = outcome === "success" ? "write answer" : "PUT /config";
+    const release = hold(gate);
+    editLeaves("43");
+    await waitFor(() => expect(server.named).toHaveLength(1));
+    // Another writer queues behind the held PUT.
+    const folds = screen.getByRole("textbox", { name: "Folds" });
+    fireEvent.change(folds, { target: { value: "8" } });
+    fireEvent.blur(folds);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("link", { name: "Jobs" }));
+    const next = replaceData();
+    fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
+    expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+    await ready();
+    const config = copy(queryClient().getQueryData(queryKeys.config()));
+    await act(async () => release());
+    await waitFor(() => expect(server.named).toHaveLength(2));
+    expect(server.named).toEqual([
+      { call: "PUT /config", shown: original },
+      { call: "PUT /config", shown: original },
+    ]);
+    expect(queryClient().getQueryData(queryKeys.config())).toEqual(config);
+    expect(leaves()).toHaveValue("57");
+    expect(toast.info).toHaveBeenCalledTimes(0);
+    expect(toast.error).toHaveBeenCalledTimes(0);
+    expect(toast.success).toHaveBeenCalledTimes(0);
+    expect(toast.warning).toHaveBeenCalledTimes(0);
+
+    editLeaves("63");
+    await waitFor(() => expect(server.named).toHaveLength(3));
+    expect(server.named[2]).toEqual({ call: "PUT /config", shown: next });
+  },
+);
+
+it("reopens on a restarted server with a different name", async () => {
+  const original = server.contentsId;
+  mountWorkspaceRoutes();
+  await ready();
+  resetServer();
+  expect(server.contentsId).not.toBe(original);
+  server.firstCell = 472;
+  server.config = {
+    ...copy(BASE),
+    model: { ...BASE.model, params: { ...BASE.model.params, num_leaves: 57 } },
+  };
+  await focus();
+  await expectReplacement("/data.csv");
+});
+
+it.each([
+  { label: "Fit", bodyless: false },
+  { label: "Fit", bodyless: true },
+  { label: "Tune", bodyless: false },
+  { label: "Tune", bodyless: true },
+] as const)(
+  "$label names the shown contents (body-less: $bodyless)",
+  async ({ label, bodyless }) => {
+    mountWorkspaceRoutes();
+    await ready();
+    if (label === "Tune") {
+      await userEvent.click(screen.getByRole("tab", { name: "Tune" }));
+      await waitFor(() => expect(button("Tune")).toBeEnabled());
+    }
+    if (bodyless) server.configReadsToFail = 1;
+    const call = label.toLowerCase();
+    fireEvent.click(button(label));
+    await waitFor(() => expect(server.named).toHaveLength(1));
+    expect(server.named).toEqual([{ call, shown: server.contentsId }]);
+    const sent = server.sent[0].body;
+    if (bodyless) expect(sent).toBeUndefined();
+    else expect(sent).toMatchObject({ data: { path: "/data.csv" } });
+    await waitFor(() => expect(server.active?.job_id).toBe("job_mine"));
+  },
+);
+
+it("only shows the replacement notice for a body-less launch", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  const original = server.contentsId;
+  replaceData();
+  server.configReadsToFail = 1;
+  fireEvent.click(button("Fit"));
+  await expectReplacement();
+  expect(server.named).toEqual([{ call: "fit", shown: original }]);
+  expect(server.sent[0].body).toBeUndefined();
+});
+
+it("selects the job if no selection followed the launch", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  fireEvent.click(button("Fit"));
+  const results = within(
+    screen.getByRole("region", { name: "Results region" }),
+  );
+  expect(await results.findByText(/^Fit #/)).toBeVisible();
+  expect(server.sent.filter(({ call }) => call === "fit")).toHaveLength(1);
+});
+
+it.each(["none", "different", "returned"] as const)(
+  "keeps the last selection across a reopen before a launch answers (%s)",
+  async (selection) => {
+    mountWorkspaceRoutes("/?job_id=job_tuned");
+    await ready();
+    const release = hold("fit answer");
+    fireEvent.click(button("Fit"));
+    await waitFor(() => expect(server.active?.job_id).toBe("job_mine"));
+
+    if (selection !== "none") {
+      fireEvent.click(screen.getByRole("link", { name: "Failed Tune" }));
+      expect(await screen.findByText("boom")).toBeVisible();
+    }
+    if (selection === "returned") {
+      fireEvent.click(screen.getByRole("link", { name: "Earlier Tune" }));
+      expect(await screen.findByText("Best Params")).toBeVisible();
+    }
+    server.active = null;
+    replaceData();
+    await focus();
+    await expectReplacement();
+    await act(async () => release());
+    const results = within(
+      screen.getByRole("region", { name: "Results region" }),
+    );
+    if (selection === "none") {
+      expect(await results.findByText(/^Fit #/)).toBeVisible();
+    } else if (selection === "different") {
+      expect(await results.findByText("boom")).toBeVisible();
+      expect(results.queryByText(/^Fit #/)).toBeNull();
+    } else {
+      expect(await results.findByText("Best Params")).toBeVisible();
+      expect(results.queryByText(/^Fit #/)).toBeNull();
+    }
+    expect(server.named).toHaveLength(1);
+  },
+);
+
+it("keeps the page's paused Tune selected over a reopen", async () => {
+  mountWorkspaceRoutes();
+  await ready();
+  await userEvent.click(screen.getByRole("tab", { name: "Tune" }));
+  await waitFor(() => expect(button("Tune")).toBeEnabled());
+  fireEvent.click(button("Tune"));
+  const results = within(
+    screen.getByRole("region", { name: "Results region" }),
+  );
+  expect(await results.findByText(/^Tune #/)).toBeVisible();
+
+  server.active = { job_id: "job_mine", status: "paused" };
+  server.jobs.job_mine.status = "paused";
+  server.currentJobId = "job_tuned";
+  await queryClient().invalidateQueries({
+    queryKey: queryKeys.job("job_mine"),
+  });
+  replaceData();
+  await focus();
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  expect(await screen.findByTestId("paused-info-bar")).toBeVisible();
+  const reopened = within(
+    screen.getByRole("region", { name: "Results region" }),
+  );
+  expect(await reopened.findByText(/^Tune #/)).toBeVisible();
+  expect(reopened.queryByText("Best Params")).toBeNull();
+  expect(server.named).toHaveLength(1);
+  expect(toast.info).toHaveBeenCalledTimes(1);
+});
+
+it("names edits, history, presets and import", async () => {
+  localStorage.setItem(
+    "lizystudio-config-presets",
+    JSON.stringify([
+      {
+        name: "different",
+        createdAt: "2026-01-01",
+        config: { split: { method: "kfold", n_splits: 3 } },
+      },
+    ]),
+  );
+  mountWorkspaceRoutes();
+  await ready();
+  const shown = server.contentsId;
+  const user = userEvent.setup();
+  const write = async (action: () => unknown, call = "PUT /config") => {
+    const before = server.named.length;
+    await action();
+    await waitFor(() => expect(server.named.length).toBeGreaterThan(before));
+    await waitFor(() => expect(button("Import YAML")).toBeEnabled());
+    expect(server.named.slice(before)).toContainEqual({ call, shown });
+    expect(server.named.slice(before).map((request) => request.shown)).toEqual(
+      server.named.slice(before).map(() => shown),
+    );
+  };
+  await write(async () => {
+    await user.click(target());
+    await user.click(await screen.findByRole("option", { name: "a" }));
+  });
+  await write(() =>
+    user.click(screen.getByRole("radio", { name: /^multiclass$/i })),
+  );
+  await write(() => {
+    const column = within(screen.getByTestId("column-row-b"));
+    fireEvent.click(column.getByRole("checkbox"));
+  });
+  await write(() => {
+    const folds = screen.getByRole("textbox", { name: "Folds" });
+    fireEvent.change(folds, { target: { value: "7" } });
+    fireEvent.blur(folds);
+  });
+  await write(() => editLeaves("41"));
+  await write(() => editLeaves("43"));
+  await write(() => fireEvent.click(button("Undo")));
+  await write(() => fireEvent.click(button("Redo")));
+  await write(async () => {
+    await user.click(button("Load preset"));
+    await user.click(screen.getByRole("menuitem", { name: "different" }));
+  });
+  await write(importYaml, "import");
+});
+
+it.each(["Apply to Fit", "Apply Best Params to Fit"])(
+  "names the contents for %s in Results",
+  async (label) => {
+    const result = server.jobs.job_tuned.tune_result;
+    if (!result) throw new Error("Missing Tune result");
+    result.rounds = [1, 2].map((round) => ({
+      round,
+      n_trials: 5,
+      best_score_before: 0.87,
+      best_score_after: 0.87,
+      expanded_dims: [],
+    }));
+    mountWorkspaceRoutes("/?job_id=job_tuned");
+    await ready();
+    const apply = await screen.findByRole("button", { name: label });
+    await waitFor(() => expect(apply).toBeEnabled());
+    fireEvent.click(apply);
+    await waitFor(() => expect(server.named).toHaveLength(1));
+    expect(server.named[0]).toEqual({
+      call: "PUT /config",
+      shown: server.contentsId,
+    });
+    expect(server.sent[0].body).toMatchObject({
+      model: { params: { learning_rate: 0.05 } },
+    });
+  },
+);
+
+it("names the contents for an automatic correction", async () => {
+  server.config = { ...server.config, evaluation: { metrics: [] } };
+  mountWorkspaceRoutes();
+  await ready();
+  await waitFor(() => expect(server.named).toHaveLength(1));
+  expect(server.named[0]).toEqual({
+    call: "PUT /config",
+    shown: server.contentsId,
+  });
+  expect(server.sent[0].body).toMatchObject({
+    evaluation: { metrics: expect.arrayContaining(["auc", "logloss"]) },
+  });
+});
+
+it("ignores an earlier false status during Re-fit", async () => {
+  const release = hold("status answer");
+  mountWorkspaceRoutes();
+  await act(async () => {});
+  expect(server.statusReads).toBe(1);
+  hold("status answer")();
+  server.refitRunning = true;
+  await waitFor(() => expect(server.statusReads).toBe(2), { timeout: 3000 });
+  await act(async () => {});
+  await act(async () => release());
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Loading the Workspace...",
+  );
+  expect(screen.queryByRole("tab", { name: "Fit" })).toBeNull();
+
+  server.refitRunning = false;
+  await waitForWorkspaceAfterRetry();
+  expect(toast.info).toHaveBeenCalledTimes(0);
+}, 8000);
+
+it.each(["success", "refusal"] as const)(
+  "ignores a departed import's late %s after another opening",
+  async (outcome) => {
+    const original = server.contentsId;
+    mountWorkspaceRoutes();
+    await ready();
+    const release = hold(outcome === "success" ? "import answer" : "import");
+    importYaml();
+    await waitFor(() => expect(server.named).toHaveLength(1));
+    fireEvent.click(screen.getByRole("link", { name: "Jobs" }));
+    replaceData();
+    fireEvent.click(screen.getByRole("link", { name: "Workspace" }));
+    expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+    await ready();
+    const config = copy(queryClient().getQueryData(queryKeys.config()));
+    await act(async () => release());
+    expect(server.named).toEqual([{ call: "import", shown: original }]);
+    expect(queryClient().getQueryData(queryKeys.config())).toEqual(config);
+    expect(leaves()).toHaveValue("57");
+    expect(toast.info).toHaveBeenCalledTimes(0);
+    expect(toast.error).toHaveBeenCalledTimes(0);
+    expect(toast.success).toHaveBeenCalledTimes(0);
+    expect(toast.warning).toHaveBeenCalledTimes(0);
+  },
+);

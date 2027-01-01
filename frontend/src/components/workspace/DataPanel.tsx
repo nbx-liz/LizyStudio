@@ -67,7 +67,7 @@ export interface DataPanelHandle {
       target: string | null;
       task: TaskType | null;
     },
-    source?: ServerData & { asOf: number; newPath: boolean },
+    source?: ServerData & { asOf: number },
   ) => Promise<HydrationOutcome>;
   /** P-0129: whether the panel shows the data the status tells of. */
   showsData: (data: ServerData) => boolean;

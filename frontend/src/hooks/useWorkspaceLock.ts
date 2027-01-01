@@ -1,5 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { isWorkspaceReplaced } from "@/api/errors";
 import {
   lastStatusRequest,
   STATUS_POLL_MS,
@@ -37,7 +45,9 @@ interface Floor {
  * returns; a failure is retried and keeps the lock, except for loading data.
  */
 export function useWorkspaceLock(
-  prepareUnlock: (status: WorkspaceStatus) => Promise<() => void>,
+  prepareUnlock: (status: WorkspaceStatus) => Promise<(() => void) | undefined>,
+  observeStatus?: (status: WorkspaceStatus) => void,
+  alignmentFloor = 0,
 ) {
   const [floor, setFloor] = useState<Floor>(() => ({
     request: lastStatusRequest(),
@@ -57,6 +67,15 @@ export function useWorkspaceLock(
   const lockedRef = useRef(true);
   /** Counts every sign of another job; the job may have ended since. */
   const rivalsRef = useRef(0);
+  const receiveStatus = useCallback(
+    (answer: WorkspaceStatus) => {
+      observeStatus?.(answer);
+      if ((answer.active_job ?? null) === null) return;
+      rivalsRef.current += 1;
+      lockedRef.current = true;
+    },
+    [observeStatus],
+  );
   const {
     data: status,
     isSuccess,
@@ -66,11 +85,7 @@ export function useWorkspaceLock(
     refetchInterval: (query) =>
       isHeld(query.state.data) || !aligned ? LOCK_POLL_MS : false,
     insists: () => lockedRef.current,
-    onAnswer: (answer) => {
-      if ((answer.active_job ?? null) === null) return;
-      rivalsRef.current += 1;
-      lockedRef.current = true;
-    },
+    onAnswer: receiveStatus,
   });
 
   const held = isHeld(status);
@@ -90,12 +105,21 @@ export function useWorkspaceLock(
   /** `rivalsRef` at the start of the launch being prepared. */
   const preparingRef = useRef<number | null>(null);
 
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const recheck = useCallback(() => {
-    void refetch();
+    if (mounted.current) void refetch();
   }, [refetch]);
 
   const holdUntilNextAnswer = useCallback(
     (launched: boolean) => {
+      if (!mounted.current) return;
       lockedRef.current = true;
       setFloor({ request: lastStatusRequest(), launched });
       void refetch();
@@ -113,13 +137,14 @@ export function useWorkspaceLock(
       trackWorkspaceWork(launch);
       lockedRef.current = true;
       setLaunches((n) => n + 1);
-      const settle = (accepted: boolean) => {
+      const settle = (accepted: boolean, reopening = false) => {
+        if (!mounted.current) return;
         setLaunches((n) => n - 1);
-        holdUntilNextAnswer(accepted);
+        if (!reopening) holdUntilNextAnswer(accepted);
       };
       launch.then(
         () => settle(true),
-        () => settle(false),
+        (err) => settle(false, isWorkspaceReplaced(err)),
       );
     },
     [holdUntilNextAnswer],
@@ -170,13 +195,17 @@ export function useWorkspaceLock(
   const prepareUnlockRef = useRef(prepareUnlock);
   prepareUnlockRef.current = prepareUnlock;
   const queryClient = useQueryClient();
+  // A data handover can make the current answer too old to align with.
+  const canAlign =
+    alignmentFloor === 0 ||
+    (status !== undefined && statusRequestOf(status) > alignmentFloor);
   useEffect(() => {
     if (held) {
       setAligned(false);
       setFailed(false);
       return;
     }
-    if (aligned) return;
+    if (aligned || !canAlign) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // From the cache: the last answer may not have been rendered yet.
@@ -185,9 +214,14 @@ export function useWorkspaceLock(
     const attempt = async () => {
       try {
         const answer = latest();
-        if (answer === undefined) return;
+        if (
+          answer === undefined ||
+          (alignmentFloor > 0 && statusRequestOf(answer) <= alignmentFloor)
+        ) {
+          return;
+        }
         const commit = await prepareUnlockRef.current(answer);
-        if (cancelled) return;
+        if (cancelled || !commit) return;
         const now = latest();
         if ((now?.active_job ?? null) !== null) {
           // The next render ends this attempt, unless that job is gone by then.
@@ -212,7 +246,7 @@ export function useWorkspaceLock(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [held, aligned, queryClient]);
+  }, [held, aligned, alignmentFloor, canAlign, queryClient]);
 
   const unread = !held && !aligned && failed;
   const state = useMemo<
@@ -233,6 +267,7 @@ export function useWorkspaceLock(
 
   return {
     status,
+    receiveStatus,
     /** P-0127: true once this mount's own status request was answered. */
     answeredSinceMount: isSuccess && isFetchedAfterMount,
     state,

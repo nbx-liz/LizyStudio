@@ -6,7 +6,12 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render } from "@testing-library/react";
+import {
+  type RenderResult,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { JobDetail, JobSummary } from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -38,6 +43,18 @@ export function renderWithProviders(
       </TooltipProvider>
     </QueryClientProvider>,
   );
+}
+
+/** Wait for the opening to render its panels (desktop or mobile). */
+export function waitForWorkspace() {
+  return waitFor(() => {
+    if (
+      !screen.queryByRole("region", { name: "Data region" }) &&
+      !screen.queryByRole("tablist", { name: "Workspace sections" })
+    ) {
+      throw new Error("The Workspace is still opening");
+    }
+  });
 }
 
 /** Factory for JobSummary test data (list endpoint shape). */

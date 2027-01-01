@@ -41,7 +41,7 @@ import {
   setFolds,
   settle,
 } from "@/test/replacementPage";
-import { copy, hold, server } from "@/test/workspaceServer";
+import { copy, hold, replaceContents, server } from "@/test/workspaceServer";
 
 vi.mock("sonner", async () =>
   (await import("@/test/replacementMocks")).toastMock(),
@@ -98,11 +98,10 @@ afterEach(async () => {
 });
 
 function loadJob(data: "loaded" | "loaded_changed" = "loaded") {
-  server.hasData = true;
-  server.config = copy(BOTH);
+  const contents_id = replaceContents({ path: "/data.csv", config: BOTH });
   return {
     config: server.config,
-    contents_id: "contents-2",
+    contents_id,
     data,
     validation_errors: [],
   };

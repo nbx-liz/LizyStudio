@@ -285,8 +285,8 @@ export function useDataPanel({
    * Workspace snapshot. Called once on mount when the server reports
    * ``has_data === true`` so the UI doesn't force the user to re-enter
    * the CSV path on every browser reload. ``data_ref.shape`` comes
-   * from /api/workspace/status; the path / target / task come from
-   * the cached /api/workspace/config response.
+   * from /api/workspace/status with its path; target and task come from
+   * the stored config.
    */
   const hydrateFromServer = useCallback(
     async (
@@ -296,7 +296,7 @@ export function useDataPanel({
         target: string | null;
         task: TaskType | null;
       },
-      source?: ServerData & { asOf: number; newPath: boolean },
+      source?: ServerData & { asOf: number },
     ) => {
       const outcome = await dataLoad.hydrateFromServer(
         params.path,

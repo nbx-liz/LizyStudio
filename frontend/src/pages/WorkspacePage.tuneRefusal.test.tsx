@@ -15,7 +15,13 @@ import {
   settle,
   slowRead,
 } from "@/test/replacementPage";
-import { copy, hold, RUNNING, server } from "@/test/workspaceServer";
+import {
+  copy,
+  hold,
+  RUNNING,
+  replaceContents,
+  server,
+} from "@/test/workspaceServer";
 
 vi.mock("sonner", async () =>
   (await import("@/test/replacementMocks")).toastMock(),
@@ -197,7 +203,7 @@ it("drops the refusal on reset during another tab's job", async () => {
   await act(async () => (page.results.onJobDone as () => void)());
   await waitFor(() => expect(page.locked).toBe(true));
   expect(banner()).not.toBeInTheDocument();
-  server.hasData = false;
+  replaceContents({ path: null });
   server.config = {};
   await endLock();
 

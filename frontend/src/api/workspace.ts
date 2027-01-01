@@ -18,22 +18,24 @@ function unwrap<T>(data: T | undefined, endpoint: string): T {
   return data;
 }
 
-export async function loadDataFromPath(path: string): Promise<{
-  data_ref: { path: string; filename: string; shape: [number, number] };
-}> {
+type DataLoadResponse = components["schemas"]["DataLoadResponse"];
+type LoadedData = Pick<DataLoadResponse, "contents_id"> & {
+  data_ref: Pick<DataLoadResponse["data_ref"], "path" | "filename" | "shape">;
+};
+type StatusResponse = components["schemas"]["WorkspaceStatusResponse"];
+
+function contentsHeaders(shown?: string) {
+  return shown === undefined ? undefined : { "X-Workspace-Contents": shown };
+}
+
+export async function loadDataFromPath(path: string): Promise<LoadedData> {
   const { data } = await apiClient.POST("/api/workspace/data/path", {
     body: { path },
   });
-  // SSOT-EXEMPT (Issue #236): backend returns DataLoadResponse but the narrow
-  // consumer interface uses an inline subset; the generated shape is wider.
-  return unwrap(data, "/api/workspace/data/path") as unknown as {
-    data_ref: { path: string; filename: string; shape: [number, number] };
-  };
+  return unwrap(data, "/api/workspace/data/path");
 }
 
-export async function uploadData(file: File): Promise<{
-  data_ref: { path: string; filename: string; shape: [number, number] };
-}> {
+export async function uploadData(file: File): Promise<LoadedData> {
   const formData = new FormData();
   formData.append("file", file);
   const { data } = await apiClient.POST("/api/workspace/data/upload", {
@@ -43,10 +45,7 @@ export async function uploadData(file: File): Promise<{
     body: formData as unknown as components["schemas"]["Body_data_upload_api_workspace_data_upload_post"],
     bodySerializer: (body) => body as unknown as BodyInit,
   });
-  // SSOT-EXEMPT (Issue #236): inline subset of DataLoadResponse.
-  return unwrap(data, "/api/workspace/data/upload") as unknown as {
-    data_ref: { path: string; filename: string; shape: [number, number] };
-  };
+  return unwrap(data, "/api/workspace/data/upload");
 }
 
 export async function fetchPreview(rows = 5): Promise<PreviewResponse> {
@@ -89,16 +88,11 @@ export async function fetchColumnStats(
  * Workspace status snapshot — used for UI rehydration on reload
  * (Issue #363).
  */
-export interface WorkspaceStatus {
-  has_data: boolean;
-  has_config: boolean;
-  has_result: boolean;
-  data_ref: { filename: string; shape: number[] } | null;
-  current_job_id: string | null;
-  /** P-0129: the job that holds the workspace, or null when none does. */
-  active_job: components["schemas"]["ActiveJobModel"] | null;
-  files_root: string;
-}
+export type WorkspaceStatus = Omit<
+  StatusResponse,
+  "data_ref" | "current_job_id"
+> &
+  Required<Pick<StatusResponse, "data_ref" | "current_job_id">>;
 
 export async function fetchWorkspaceStatus(opts?: {
   signal?: AbortSignal;
@@ -106,10 +100,12 @@ export async function fetchWorkspaceStatus(opts?: {
   const { data } = await apiClient.GET("/api/workspace/status", {
     signal: opts?.signal,
   });
-  // SSOT-EXEMPT: the generated WorkspaceStatusResponse type uses
-  // optional fields where the runtime value is null; the local
-  // interface normalises them to ``X | null`` for ergonomics.
-  return unwrap(data, "/api/workspace/status") as unknown as WorkspaceStatus;
+  const status = unwrap(data, "/api/workspace/status");
+  return {
+    ...status,
+    data_ref: status.data_ref ?? null,
+    current_job_id: status.current_job_id ?? null,
+  };
 }
 
 export async function fetchSplitPreview(): Promise<SplitPreviewResponse> {
@@ -165,11 +161,12 @@ export async function loadJobIntoWorkspace(
 
 export async function updateConfig(
   config: Record<string, unknown>,
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; shown?: string },
 ): Promise<ConfigUpdateResponse> {
   const { data } = await apiClient.PUT("/api/workspace/config", {
     body: config,
     signal: opts?.signal,
+    headers: contentsHeaders(opts?.shown),
   });
   // SSOT-EXEMPT (Issue #236): ConfigUpdateResponse mirrors the backend model;
   // cast needed to align optional/null handling with the hand-written narrow type.
@@ -193,10 +190,14 @@ export async function validateConfig(
   };
 }
 
-export async function uploadConfig(file: File): Promise<ConfigUpdateResponse> {
+export async function uploadConfig(
+  file: File,
+  shown?: string,
+): Promise<ConfigUpdateResponse> {
   const formData = new FormData();
   formData.append("file", file);
   const { data } = await apiClient.POST("/api/workspace/config/upload", {
+    headers: contentsHeaders(shown),
     // SSOT-EXEMPT (Issue #236): FormData bodySerializer pattern, same as uploadData.
     body: formData as unknown as components["schemas"]["Body_config_upload_api_workspace_config_upload_post"],
     bodySerializer: (body) => body as unknown as BodyInit,
@@ -221,32 +222,24 @@ export function getConfigDownloadUrl(): string {
 // before pressing Fit.
 export async function runFit(
   config?: Record<string, unknown>,
+  shown?: string,
 ): Promise<{ job_id: string }> {
-  // SSOT-EXEMPT (Issue #236): openapi-fetch's generated body type for
-  // /api/workspace/fit is ``WorkspaceFitRequest | undefined``, but the
-  // body must be wrapped under ``{ body: ... }`` for the client and
-  // also allow complete omission when ``config`` is undefined. The
-  // conditional-wrapper + cast keeps the single call-site ergonomic.
-  const options =
-    config !== undefined
-      ? ({ body: { config } } as never)
-      : (undefined as never);
-  const { data } = await apiClient.POST("/api/workspace/fit", options);
-  // SSOT-EXEMPT (Issue #236): backend returns JobStartResponse — wider than this subset.
-  return unwrap(data, "/api/workspace/fit") as unknown as { job_id: string };
+  const { data } = await apiClient.POST("/api/workspace/fit", {
+    body: config === undefined ? undefined : { config },
+    headers: contentsHeaders(shown),
+  });
+  return unwrap(data, "/api/workspace/fit");
 }
 
 export async function runTune(
   config?: Record<string, unknown>,
+  shown?: string,
 ): Promise<{ job_id: string }> {
-  // SSOT-EXEMPT (Issue #236): see runFit above.
-  const options =
-    config !== undefined
-      ? ({ body: { config } } as never)
-      : (undefined as never);
-  const { data } = await apiClient.POST("/api/workspace/tune", options);
-  // SSOT-EXEMPT (Issue #236): backend returns JobStartResponse — wider than this subset.
-  return unwrap(data, "/api/workspace/tune") as unknown as { job_id: string };
+  const { data } = await apiClient.POST("/api/workspace/tune", {
+    body: config === undefined ? undefined : { config },
+    headers: contentsHeaders(shown),
+  });
+  return unwrap(data, "/api/workspace/tune");
 }
 
 export async function fetchBackends(): Promise<BackendInfo[]> {

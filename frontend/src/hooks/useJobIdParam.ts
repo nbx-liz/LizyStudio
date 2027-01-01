@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "react-router-dom";
 
 /**
@@ -47,6 +53,8 @@ export interface UseJobIdParamOptions {
 
 export interface UseJobIdParamResult {
   jobId: string | null;
+  /** Changes on every local selection or change to the URL's job. */
+  selectionCount: () => number;
   /**
    * Update the job id. Pass `{ writeUrl: true }` to also push the new
    * value through `setSearchParams` (or clear the param if `next` is
@@ -80,7 +88,12 @@ export function useJobIdParam(
   // the URL decides.
   const urlParam = readParam(searchParams);
   const urlParamRef = useRef(urlParam);
-  urlParamRef.current = urlParam;
+  const selections = useRef(0);
+  useLayoutEffect(() => {
+    if (urlParamRef.current !== urlParam) selections.current += 1;
+    urlParamRef.current = urlParam;
+  }, [urlParam]);
+  const selectionCount = useCallback(() => selections.current, []);
   const replacedParamRef = useRef<string | null | undefined>(undefined);
 
   // Re-sync state when the URL param changes after mount (e.g. user
@@ -114,6 +127,7 @@ export function useJobIdParam(
       // Lock the fallback latch on any explicit user write so a later
       // workspaceStatus refetch cannot re-hydrate after the user
       // intentionally cleared or replaced the id.
+      selections.current += 1;
       fallbackConsumedRef.current = true;
       setJobIdState(next);
       replacedParamRef.current =
@@ -136,5 +150,5 @@ export function useJobIdParam(
     [setSearchParams],
   );
 
-  return { jobId, setJobId };
+  return { jobId, setJobId, selectionCount };
 }
