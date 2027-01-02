@@ -102,7 +102,7 @@ export function ModelPanel({
       />
 
       <ModelPanelActions
-        locked={locked}
+        locked={locked || replacing}
         config={config}
         canUndo={history.canUndo}
         canRedo={history.canRedo}

@@ -1819,11 +1819,11 @@ HISTORY.md P-0143（Accepted 2026-12-30）。Workspace の中身に名前を付�
 
 | サブフェーズ | 内容 | 状態 | PR |
 |---|---|---|---|
-| v3-50a | `contents_id`、`refit_running`、header `X-Workspace-Contents`、`WORKSPACE_REPLACED`、test、文書 | 🚧 実装中 | — |
-| v3-50b | 開く前の status、名前を載せる送信、開き直し、自分の読み込みの引き継ぎ、test、文書 | 未着手 | — |
+| v3-50a | `contents_id`、`refit_running`、header `X-Workspace-Contents`、`WORKSPACE_REPLACED`、test、文書 | ✅ merged 2026-12-30（`412da4a`） | #925 |
+| v3-50b | 開く前の status、名前を載せる送信、開き直し、自分の読み込みの引き継ぎ、test、文書 | 🚧 実装中 | — |
 
 **DoD:**
-- [ ] P-0143 の受け入れ条件 1〜5 と 13 の API の部分（v3-50a）
+- [x] P-0143 の受け入れ条件 1〜5 と 13 の API の部分（v3-50a）
 - [ ] P-0143 の受け入れ条件 6〜12 と 13 の画面の部分（v3-50b）
 - [ ] P-0143 の受け入れ条件 14（両方）
 

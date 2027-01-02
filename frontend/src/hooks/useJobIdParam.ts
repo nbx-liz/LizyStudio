@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "react-router-dom";
 
 /**
@@ -47,6 +53,8 @@ export interface UseJobIdParamOptions {
 
 export interface UseJobIdParamResult {
   jobId: string | null;
+  /** Select the returned job if this launch still has priority. */
+  pressLaunch: () => (jobId: string) => void;
   /**
    * Update the job id. Pass `{ writeUrl: true }` to also push the new
    * value through `setSearchParams` (or clear the param if `next` is
@@ -80,7 +88,11 @@ export function useJobIdParam(
   // the URL decides.
   const urlParam = readParam(searchParams);
   const urlParamRef = useRef(urlParam);
-  urlParamRef.current = urlParam;
+  const selections = useRef(0);
+  useLayoutEffect(() => {
+    if (urlParamRef.current !== urlParam) selections.current += 1;
+    urlParamRef.current = urlParam;
+  }, [urlParam]);
   const replacedParamRef = useRef<string | null | undefined>(undefined);
 
   // Re-sync state when the URL param changes after mount (e.g. user
@@ -109,16 +121,35 @@ export function useJobIdParam(
     setJobIdState(fallbackJobId);
   }, [urlParam, filter, fallbackJobId]);
 
+  const selectLocal = useCallback((next: string | null) => {
+    fallbackConsumedRef.current = true;
+    setJobIdState(next);
+    replacedParamRef.current = next === null ? undefined : urlParamRef.current;
+  }, []);
+
+  const presses = useRef(0);
+  const selectedPress = useRef(0);
+  const pressLaunch = useCallback(() => {
+    const press = ++presses.current;
+    const selection = selections.current;
+    return (jobId: string) => {
+      if (selection !== selections.current || press <= selectedPress.current) {
+        return;
+      }
+      selectedPress.current = press;
+      selectLocal(jobId);
+    };
+  }, [selectLocal]);
+
   const setJobId = useCallback(
     (next: string | null, opts?: { writeUrl?: boolean }) => {
       // Lock the fallback latch on any explicit user write so a later
       // workspaceStatus refetch cannot re-hydrate after the user
       // intentionally cleared or replaced the id.
-      fallbackConsumedRef.current = true;
-      setJobIdState(next);
-      replacedParamRef.current =
-        opts?.writeUrl || next === null ? undefined : urlParamRef.current;
+      selections.current += 1;
+      selectLocal(next);
       if (opts?.writeUrl) {
+        replacedParamRef.current = undefined;
         setSearchParams(
           (prev) => {
             const sp = new URLSearchParams(prev);
@@ -133,8 +164,8 @@ export function useJobIdParam(
         );
       }
     },
-    [setSearchParams],
+    [selectLocal, setSearchParams],
   );
 
-  return { jobId, setJobId };
+  return { jobId, setJobId, pressLaunch };
 }

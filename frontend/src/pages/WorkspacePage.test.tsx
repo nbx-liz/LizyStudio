@@ -2,7 +2,7 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { forwardRef, useImperativeHandle } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
-import { renderWithProviders } from "@/test/helpers";
+import { renderWithProviders, waitForWorkspace } from "@/test/helpers";
 import {
   validationProblem,
   workspaceLockedProblem,
@@ -33,6 +33,8 @@ const {
 const { mockFetchConfig, mockFetchWorkspaceStatus } = vi.hoisted(() => ({
   mockFetchConfig: vi.fn().mockResolvedValue({ model: { name: "lgbm" } }),
   mockFetchWorkspaceStatus: vi.fn().mockResolvedValue({
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: false,
     has_config: false,
     has_result: false,
@@ -90,6 +92,8 @@ async function openUnlockedPage(
 /** From now on the server reports the job a launch creates, until it ends. */
 function serverJob(jobId: string | null) {
   mockFetchWorkspaceStatus.mockResolvedValue({
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: false,
     has_config: false,
     has_result: false,
@@ -191,6 +195,8 @@ describe("WorkspacePage", () => {
     // Reset rehydration mock to the empty default; tests that need a
     // populated server snapshot opt in via mockResolvedValueOnce.
     mockFetchWorkspaceStatus.mockResolvedValue({
+      contents_id: "contents-1",
+      refit_running: false,
       has_data: false,
       has_config: false,
       has_result: false,
@@ -218,22 +224,25 @@ describe("WorkspacePage", () => {
     cleanup();
   });
 
-  it("renders the 3-panel structure", () => {
+  it("renders the 3-panel structure", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
     expect(screen.getByTestId("data-panel")).toBeInTheDocument();
     expect(screen.getByTestId("model-panel")).toBeInTheDocument();
     expect(screen.getByTestId("results-panel")).toBeInTheDocument();
   });
 
-  it("renders all three panels with expected text", () => {
+  it("renders all three panels with expected text", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
     expect(screen.getByText("DataPanel")).toBeInTheDocument();
     expect(screen.getByText("ModelPanel")).toBeInTheDocument();
     expect(screen.getByText("ResultsPanel")).toBeInTheDocument();
   });
 
-  it("passes running=false initially to ModelPanel", () => {
+  it("passes running=false initially to ModelPanel", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
     expect(capturedModelPanelProps.running).toBe(false);
   });
 
@@ -317,8 +326,9 @@ describe("WorkspacePage", () => {
     await waitFor(() => expect(capturedModelPanelProps.running).toBe(false));
   });
 
-  it("updates hasData when onDataChanged is called", () => {
+  it("updates hasData when onDataChanged is called", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
 
     expect(capturedModelPanelProps.hasData).toBe(false);
 
@@ -338,23 +348,26 @@ describe("WorkspacePage", () => {
     await act(async () => onApplyToFit({ model: { name: "LGBMClassifier" } }));
 
     expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
-    expect(mockUpdateConfig).toHaveBeenCalledWith({
-      model: { name: "LGBMClassifier" },
-    });
+    expect(mockUpdateConfig).toHaveBeenCalledWith(
+      { model: { name: "LGBMClassifier" } },
+      { shown: "contents-1" },
+    );
     expect(mockToast.success).toHaveBeenCalledTimes(1);
     expect(mockToast.success).toHaveBeenCalledWith(
       "Best params applied to Fit tab. Click Fit to run.",
     );
   });
 
-  it("does not call fetchConfig before data is loaded", () => {
+  it("does not call fetchConfig before data is loaded", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
     // hasData is false initially — fetchConfig should not be called
     expect(mockFetchConfig).not.toHaveBeenCalled();
   });
 
-  it("calls fetchConfig after data is loaded", () => {
+  it("calls fetchConfig after data is loaded", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
     const onDataChanged = capturedDataPanelProps.onDataChanged as () => void;
     act(() => onDataChanged());
     // hasData is now true — fetchConfig should eventually be called via react-query
@@ -366,6 +379,7 @@ describe("WorkspacePage", () => {
   it("does not freeze when fetchConfig rejects", async () => {
     mockFetchConfig.mockRejectedValue(new Error("No session"));
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
 
     const onDataChanged = capturedDataPanelProps.onDataChanged as () => void;
     act(() => onDataChanged());
@@ -450,8 +464,9 @@ describe("WorkspacePage", () => {
     expect(mockToast.success).toHaveBeenCalledTimes(0);
   });
 
-  it("updates task when onTaskChanged is called", () => {
+  it("updates task when onTaskChanged is called", async () => {
     renderWithProviders(<WorkspacePage />);
+    await waitForWorkspace();
 
     // Initially task is null
     expect(capturedModelPanelProps.task).toBeNull();
@@ -522,10 +537,16 @@ describe("WorkspacePage", () => {
   describe("workspace rehydration from server (Issue #363)", () => {
     it("calls DataPanel.hydrateFromServer when status reports has_data=true", async () => {
       mockFetchWorkspaceStatus.mockResolvedValue({
+        contents_id: "contents-1",
+        refit_running: false,
         has_data: true,
         has_config: true,
         has_result: false,
-        data_ref: { filename: "data.csv", shape: [418, 13] },
+        data_ref: {
+          path: "/home/rem/data/x.csv",
+          filename: "data.csv",
+          shape: [418, 13],
+        },
         current_job_id: null,
         files_root: "/home/rem",
       });
@@ -535,6 +556,7 @@ describe("WorkspacePage", () => {
       });
 
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       // status + config are async — wait for the rehydration effect.
       await waitFor(() => {
         expect(hydrateCallsRef.current).toHaveLength(1);
@@ -550,6 +572,7 @@ describe("WorkspacePage", () => {
     it("does not call hydrateFromServer when status reports has_data=false", async () => {
       // mockFetchWorkspaceStatus default already returns has_data=false.
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       // Give the component time to settle; the hydration effect must
       // remain dormant when the server has no persisted data.
       await new Promise((r) => setTimeout(r, 50));
@@ -558,10 +581,12 @@ describe("WorkspacePage", () => {
 
     it("does not re-call hydrateFromServer when status/config refetches with the same payload (latched once)", async () => {
       mockFetchWorkspaceStatus.mockResolvedValue({
+        contents_id: "contents-1",
+        refit_running: false,
         has_data: true,
         has_config: true,
         has_result: false,
-        data_ref: { filename: "data.csv", shape: [10, 2] },
+        data_ref: { path: "/p.csv", filename: "data.csv", shape: [10, 2] },
         current_job_id: null,
         files_root: "/home/rem",
       });
@@ -571,6 +596,7 @@ describe("WorkspacePage", () => {
       });
 
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       await waitFor(() => {
         expect(hydrateCallsRef.current).toHaveLength(1);
       });
@@ -584,12 +610,14 @@ describe("WorkspacePage", () => {
       expect(hydrateCallsRef.current).toHaveLength(1);
     });
 
-    it("skips rehydration when config.data.path is missing", async () => {
+    it("rehydrates the status path when config.data.path is missing", async () => {
       mockFetchWorkspaceStatus.mockResolvedValue({
+        contents_id: "contents-1",
+        refit_running: false,
         has_data: true,
         has_config: false,
         has_result: false,
-        data_ref: { filename: "data.csv", shape: [10, 2] },
+        data_ref: { path: "/data.csv", filename: "data.csv", shape: [10, 2] },
         current_job_id: null,
         files_root: "/home/rem",
       });
@@ -599,8 +627,14 @@ describe("WorkspacePage", () => {
       });
 
       renderWithProviders(<WorkspacePage />);
-      await new Promise((r) => setTimeout(r, 50));
-      expect(hydrateCallsRef.current).toHaveLength(0);
+      await waitForWorkspace();
+      await waitFor(() => expect(hydrateCallsRef.current).toHaveLength(1));
+      expect(hydrateCallsRef.current[0]).toEqual({
+        path: "/data.csv",
+        shape: [10, 2],
+        target: null,
+        task: null,
+      });
     });
   });
 
@@ -610,29 +644,33 @@ describe("WorkspacePage", () => {
   // on the selected job's Results panel instead of an empty Workspace.
   // -----------------------------------------------------------------
   describe("job hydration from URL", () => {
-    it("hydrates currentJobId from ?job_id=<id> on mount", () => {
+    it("hydrates currentJobId from ?job_id=<id> on mount", async () => {
       renderWithProviders(<WorkspacePage />, {
         initialEntries: ["/?job_id=job_abc123"],
       });
+      await waitForWorkspace();
       expect(capturedResultsPanelProps.jobId).toBe("job_abc123");
     });
 
-    it("leaves currentJobId null when no ?job param is present", () => {
+    it("leaves currentJobId null when no ?job param is present", async () => {
       renderWithProviders(<WorkspacePage />, { initialEntries: ["/"] });
+      await waitForWorkspace();
       expect(capturedResultsPanelProps.jobId).toBeNull();
     });
 
-    it("does not start the running spinner when hydrating from URL", () => {
+    it("does not start the running spinner when hydrating from URL", async () => {
       // The job being hydrated is a completed historical job, not a
       // freshly-started run — ModelPanel must not show Running.
       renderWithProviders(<WorkspacePage />, {
         initialEntries: ["/?job_id=job_already_done"],
       });
+      await waitForWorkspace();
       expect(capturedModelPanelProps.running).toBe(false);
     });
 
-    it("ignores an empty ?job_id= value", () => {
+    it("ignores an empty ?job_id= value", async () => {
       renderWithProviders(<WorkspacePage />, { initialEntries: ["/?job_id="] });
+      await waitForWorkspace();
       expect(capturedResultsPanelProps.jobId).toBeNull();
     });
 
@@ -675,9 +713,10 @@ describe("WorkspacePage", () => {
       });
     }
 
-    it("renders a tablist with Data / Model / Results triggers", () => {
+    it("renders a tablist with Data / Model / Results triggers", async () => {
       enableMobile();
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       const tablist = screen.getByRole("tablist", {
         name: /workspace sections/i,
       });
@@ -687,9 +726,10 @@ describe("WorkspacePage", () => {
       expect(screen.getByRole("tab", { name: /results/i })).toBeInTheDocument();
     });
 
-    it("only renders the active tab's panel content (Radix unmounts inactive)", () => {
+    it("only renders the active tab's panel content (Radix unmounts inactive)", async () => {
       enableMobile();
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       // Data is selected by default — only its TabsContent is mounted.
       expect(screen.getByTestId("data-panel")).toBeInTheDocument();
       expect(screen.queryByTestId("model-panel")).not.toBeInTheDocument();
@@ -700,6 +740,7 @@ describe("WorkspacePage", () => {
       const { userEvent } = await import("@testing-library/user-event");
       enableMobile();
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       const user = userEvent.setup();
       await user.click(screen.getByRole("tab", { name: /model/i }));
       expect(screen.getByTestId("model-panel")).toBeInTheDocument();
@@ -709,6 +750,7 @@ describe("WorkspacePage", () => {
       const { userEvent } = await import("@testing-library/user-event");
       enableMobile();
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       const user = userEvent.setup();
 
       // Go to Results tab so onJobStarted prop gets captured.
@@ -740,6 +782,7 @@ describe("WorkspacePage", () => {
       const { userEvent } = await import("@testing-library/user-event");
       enableMobile();
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       const user = userEvent.setup();
 
       // Park on Model tab.
@@ -780,7 +823,11 @@ describe("WorkspacePage", () => {
       const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
       await act(async () => onFit());
 
-      expect(mockRunFit).toHaveBeenCalledWith(submitConfigRef.current);
+      expect(mockRunFit).toHaveBeenCalledTimes(1);
+      expect(mockRunFit).toHaveBeenCalledWith(
+        submitConfigRef.current,
+        "contents-1",
+      );
     });
 
     it("passes DataPanel's merged config as runTune body", async () => {
@@ -794,7 +841,11 @@ describe("WorkspacePage", () => {
       const onTune = capturedModelPanelProps.onTune as () => Promise<void>;
       await act(async () => onTune());
 
-      expect(mockRunTune).toHaveBeenCalledWith(submitConfigRef.current);
+      expect(mockRunTune).toHaveBeenCalledTimes(1);
+      expect(mockRunTune).toHaveBeenCalledWith(
+        submitConfigRef.current,
+        "contents-1",
+      );
     });
 
     it("falls back to body-less runFit and warns when getSubmitConfig throws", async () => {
@@ -809,7 +860,8 @@ describe("WorkspacePage", () => {
       const onFit = capturedModelPanelProps.onFit as () => Promise<void>;
       await act(async () => onFit());
 
-      expect(mockRunFit).toHaveBeenCalledWith(undefined);
+      expect(mockRunFit).toHaveBeenCalledTimes(1);
+      expect(mockRunFit).toHaveBeenCalledWith(undefined, "contents-1");
       expect(mockToast.warning).toHaveBeenCalledWith(
         expect.stringContaining("network down"),
       );

@@ -24,6 +24,7 @@ import { queryKeys } from "@/api/queryKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useModelPanelData } from "@/hooks/useModelPanelData";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import { waitForWorkspace } from "@/test/helpers";
 import { WorkspacePage } from "./WorkspacePage";
 
 type Config = Record<string, unknown>;
@@ -73,6 +74,8 @@ vi.mock("@/api/workspace", () => ({
   fetchBackends: vi.fn().mockResolvedValue([{ name: "lizyml", version: "0" }]),
   fetchColumns: vi.fn().mockResolvedValue({ columns: [] }),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: true,
     has_config: false,
     has_result: false,
@@ -160,6 +163,7 @@ async function renderWithData(initial: Config) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  await waitForWorkspace();
   act(() => (dataPanelProps.onDataChanged as () => void)());
   await waitFor(() => expect(cached()).toEqual(initial));
   // P-0129: the page writes only once it knows the workspace is free.

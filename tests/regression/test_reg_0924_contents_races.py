@@ -7,9 +7,11 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from lizystudio.api import workspace as ws_api
+from lizystudio.backends.types import DataRef
 from lizystudio.services.data import load_dataframe, make_data_ref
 from lizystudio.services.jobs import JobStore
 from lizystudio.services.workspace import WorkspaceState
@@ -30,6 +32,7 @@ from tests.regression.test_reg_0924_contents import (
     other_path,
     send,
     snapshot,
+    upload,
 )
 
 __all__ = ["env"]
@@ -438,3 +441,91 @@ def test_contents_are_checked_under_the_commit_lock(
     finally:
         if holder is not None:
             env.store.release_active(holder)
+
+
+@pytest.mark.parametrize("route", ["import", "fit", "tune"])
+@pytest.mark.parametrize("replacement", ["data", "reset"])
+def test_named_write_keeps_lock_until_saved(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str, replacement: str
+) -> None:
+    shown = name(env)
+    config = changed(env.config)
+    if route != "import":
+        config.pop("tuning", None)
+    path = other_path(env)
+    frame = load_dataframe(str(path))
+    ref = make_data_ref(
+        frame, source_type="path", path=str(path.resolve()), filename=path.name
+    )
+    gate = Gate()
+    monkeypatch.setattr(
+        env.ws, "set_config_and_overrides", gate.wrap(env.ws.set_config_and_overrides)
+    )
+    write = Call(lambda: send(env, route, shown, config))
+    gate.wait_reached()
+
+    attempted = threading.Event()
+
+    def replace() -> str:
+        attempted.set()
+        with env.store.lifecycle_lock:
+            if replacement == "data":
+                return env.ws.set_data(frame, ref)
+            env.ws.reset()
+            return env.ws.contents_id
+
+    other = Call(replace)
+    try:
+        assert attempted.wait(5), "the replacement did not start"
+        overtook = other.finished_within(0.5)
+    finally:
+        gate.release.set()
+
+    answer = write.result()
+    replacement_id = other.result()
+    assert not overtook
+    if answer.status_code == 200 and route != "import":
+        join_worker(env.client)
+    elif answer.status_code != 200:
+        assert route in ("fit", "tune"), answer.text
+        assert (answer.status_code, answer.json()["code"]) == (
+            409,
+            "WORKSPACE_REPLACED",
+        ), answer.text
+    assert env.ws.contents_id == replacement_id != shown
+    if replacement == "data":
+        assert env.ws.data_ref == ref
+        assert env.ws.dataframe is frame
+        assert env.ws.config["split"] == config["split"]
+    else:
+        assert env.ws.data_ref is None
+        assert env.ws.dataframe is None
+        assert env.ws.config == {}
+
+
+@pytest.mark.parametrize("route", ["upload", "reset"])
+def test_replacement_holds_the_lifecycle_lock(
+    env: Env, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    held: list[bool] = []
+
+    if route == "upload":
+        set_data = env.ws.set_data
+
+        def checked_set_data(frame: pd.DataFrame, ref: DataRef) -> str:
+            held.append(env.store.lifecycle_lock.locked())
+            return set_data(frame, ref)
+
+        monkeypatch.setattr(env.ws, "set_data", checked_set_data)
+        answer = upload(env)
+    else:
+        reset = env.ws.reset
+
+        def checked_reset() -> None:
+            held.append(env.store.lifecycle_lock.locked())
+            reset()
+
+        monkeypatch.setattr(env.ws, "reset", checked_reset)
+        answer = env.reset()
+    assert answer.status_code == 200, answer.text
+    assert held == [True]

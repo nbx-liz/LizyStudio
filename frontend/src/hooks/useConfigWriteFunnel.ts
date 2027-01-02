@@ -6,7 +6,7 @@ import {
   useRef,
 } from "react";
 import { ApiError } from "@/api/client";
-import { isWorkspaceLocked } from "@/api/errors";
+import { isWorkspaceLocked, isWorkspaceReplaced } from "@/api/errors";
 import type { ConfigUpdateResponse } from "@/api/types";
 import { updateConfig } from "@/api/workspace";
 import { withoutTuning } from "@/hooks/configWriteAnswer";
@@ -238,12 +238,15 @@ export function coalesceByReason(queued: WriteOp, next: WriteOp): WriteOp {
  * to re-detect 409 WORKSPACE_LOCKED itself.
  */
 function classifyPutError(err: unknown): {
-  error: "locked" | "rejected" | "network";
+  error: "aborted" | "locked" | "rejected" | "network";
   details: unknown;
 } {
   if (err instanceof ApiError) {
     // P-0110: PUT /config answers RFC 9457 Problem Details; the accessor
     // reads the code from either envelope.
+    // The owner of the shown contents handles this refusal. End the
+    // caller's write like a teardown, without a toast or a refetch.
+    if (isWorkspaceReplaced(err)) return { error: "aborted", details: err };
     if (isWorkspaceLocked(err)) {
       return { error: "locked", details: err };
     }
@@ -415,6 +418,11 @@ export function useConfigWriteFunnel(
     for (const entry of refused) settleEntry(entry, lockedResult());
   }, [settleEntry, lockedResult]);
 
+  // Issue #783: set by the unmount cleanup. A write enqueued after the
+  // funnel was torn down (a pick that outlived its Workspace) is refused
+  // without a network call, so it cannot land on a re-entered Workspace.
+  const disposedRef = useRef(false);
+
   const flushOne = useCallback(async (): Promise<void> => {
     if (isLocked?.()) {
       refusePending();
@@ -436,7 +444,10 @@ export function useConfigWriteFunnel(
       result = { ok: false, ...classified };
     }
 
-    settleEntry(entry, result);
+    settleEntry(
+      entry,
+      disposedRef.current ? { ok: false, error: "aborted" } : result,
+    );
     if (!result.ok && result.error === "locked") {
       // The writes behind it would meet the same refusal.
       lockedResultRef.current = result;
@@ -469,11 +480,6 @@ export function useConfigWriteFunnel(
     stateRef.current = { ...stateRef.current, currentFlush: null };
     notifyPending();
   }, [flushOne, notifyPending]);
-
-  // Issue #783: set by the unmount cleanup. A write enqueued after the
-  // funnel was torn down (a pick that outlived its Workspace) is refused
-  // without a network call, so it cannot land on a re-entered Workspace.
-  const disposedRef = useRef(false);
 
   const enqueueWrite = useCallback(
     (op: WriteOp): Promise<WriteResult> => {

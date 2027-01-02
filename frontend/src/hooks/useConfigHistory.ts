@@ -80,7 +80,16 @@ export function useConfigHistory() {
       : null;
   }, []);
 
+  const clear = useCallback(() => {
+    pastRef.current = [];
+    futureRef.current = [];
+    currentRef.current = "";
+    setCanUndo(false);
+    setCanRedo(false);
+  }, []);
+
   return {
+    clear,
     push,
     undo,
     redo,

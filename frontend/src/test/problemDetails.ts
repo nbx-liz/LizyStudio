@@ -67,3 +67,16 @@ export function workspaceLockedProblem(jobId = "job_running"): ApiError {
     validation_errors: null,
   } satisfies ProblemDetailsBody);
 }
+
+/** The 409 a named request receives after the contents change. */
+export function workspaceReplacedProblem(): ApiError {
+  return new ApiError(409, {
+    type: "about:blank",
+    title: "Conflict",
+    status: 409,
+    detail: "The Workspace contents have been replaced",
+    code: "WORKSPACE_REPLACED",
+    details: {},
+    validation_errors: null,
+  } satisfies ProblemDetailsBody);
+}

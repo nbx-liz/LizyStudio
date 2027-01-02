@@ -9,7 +9,11 @@
 import type { JobDetail, ValidationEntry } from "@/api/types";
 import type { WorkspaceStatus } from "@/api/workspace";
 import { makeJob } from "./helpers";
-import { validationProblem, workspaceLockedProblem } from "./problemDetails";
+import {
+  validationProblem,
+  workspaceLockedProblem,
+  workspaceReplacedProblem,
+} from "./problemDetails";
 
 type Config = Record<string, unknown>;
 type Holder = { job_id: string; status: string } | null;
@@ -62,21 +66,34 @@ const jobs = (): Record<string, JobDetail> => ({
   }),
 });
 
+let contentsSerial = 0;
+const newContentsId = () => `contents-${++contentsSerial}`;
+
 const initial = () => ({
+  contentsId: newContentsId(),
+  refitRunning: false,
+  statusReads: 0,
+  currentJobId: null as string | null,
+  launchJobId: "job_mine",
   config: copy(CONFIG) as Config,
   active: null as Holder,
   hasData: true,
   /** The loaded data. */
   file: "data.csv",
+  dataPath: "/data.csv",
+  firstCell: 1,
   columns: ["a", "b", "c", "period", "y"],
   columnsFail: false,
   /** The config of the next import, when it is another one. */
   imported: null as Config | null,
+  importWarnings: [] as ValidationEntry[],
   /** Values of every column, as the server lists them: strings, cut off. */
   values: ["p1", "p2", "p3"],
   status: "ok" as "ok" | "fails" | "never",
   /** Every write and launch, in order. */
   sent: [] as Array<{ call: string; body?: unknown }>,
+  named: [] as Array<{ call: string; shown: string | null }>,
+  loadErrorAfterSave: false,
   resumeError: null as string | null,
   configReads: 0,
   configReadsToFail: 0,
@@ -90,6 +107,26 @@ const initial = () => ({
 });
 
 export const server = initial();
+
+export function replaceContents(
+  options: {
+    path?: string | null;
+    config?: Config;
+    columns?: string[];
+    firstCell?: number;
+  } = {},
+) {
+  server.contentsId = newContentsId();
+  if (options.path !== undefined) {
+    server.hasData = options.path !== null;
+    server.dataPath = options.path ?? "";
+    server.file = server.dataPath.split("/").at(-1) ?? "";
+  }
+  if (options.config) server.config = copy(options.config);
+  if (options.columns) server.columns = [...options.columns];
+  if (options.firstCell !== undefined) server.firstCell = options.firstCell;
+  return server.contentsId;
+}
 
 const gates = new Map<string, Promise<void>>();
 
@@ -111,18 +148,23 @@ export function hold(call: string): () => void {
   };
 }
 
-const send = async (call: string, body?: unknown) => {
+const send = async (call: string, body?: unknown, shown?: string) => {
   server.sent.push({ call, body: body && copy(body) });
+  server.named.push({ call, shown: shown ?? null });
   await gates.get(call);
   if (server.rival) {
     server.rival = false;
     server.active = RUNNING;
   }
   if (server.active) throw workspaceLockedProblem();
+  if (shown !== undefined && shown !== server.contentsId) {
+    throw workspaceReplacedProblem();
+  }
 };
 
 const start = (job_id: string, job_type: "fit" | "tune") => {
   server.active = { job_id, status: "running" };
+  server.currentJobId = job_id;
   server.jobs[job_id] = makeJob({
     job_id,
     job_type,
@@ -133,8 +175,9 @@ const start = (job_id: string, job_type: "fit" | "tune") => {
 };
 
 const launch =
-  (call: "fit" | "tune") => async (body?: Record<string, unknown>) => {
-    await send(call, body);
+  (call: "fit" | "tune") =>
+  async (body?: Record<string, unknown>, shown?: string) => {
+    await send(call, body, shown);
     if (body) server.config = copy(body);
     if (server.refusal !== null) {
       if (server.afterRefusal !== null) {
@@ -142,7 +185,9 @@ const launch =
       }
       throw validationProblem(server.refusal);
     }
-    return start("job_mine", call);
+    const answer = start(server.launchJobId, call);
+    await gates.get(`${call} answer`);
+    return answer;
   };
 
 const continueTune = (call: string) => async (jobId: string, body: unknown) => {
@@ -161,28 +206,38 @@ const column = (name: string) => ({
   exclude_reason: null,
 });
 
-const loaded = (path: string) => {
-  server.hasData = true;
-  server.file = path.slice(path.lastIndexOf("/") + 1);
-  return { data_ref: { filename: server.file, path, shape: [50, 5] } };
+const loaded = async (path: string) => {
+  const contents_id = replaceContents({ path });
+  const answer = {
+    contents_id,
+    data_ref: { filename: server.file, path, shape: [50, 5] },
+  };
+  await gates.get("load answer");
+  if (server.loadErrorAfterSave) throw new Error("Connection lost");
+  return answer;
 };
 
 export const workspaceApi = {
   fetchWorkspaceStatus: async (): Promise<WorkspaceStatus> => {
+    server.statusReads += 1;
     if (server.status === "never") return new Promise(() => {});
     if (server.status === "fails") throw new Error("offline");
     await gates.get("status");
-    return copy({
+    const answer: WorkspaceStatus = copy({
       has_data: server.hasData,
       has_config: true,
       has_result: false,
+      contents_id: server.contentsId,
+      refit_running: server.refitRunning,
       data_ref: server.hasData
-        ? { filename: server.file, shape: [50, 5] as [number, number] }
+        ? { filename: server.file, path: server.dataPath, shape: [50, 5] }
         : null,
-      current_job_id: null,
+      current_job_id: server.currentJobId,
       active_job: server.active as WorkspaceStatus["active_job"],
       files_root: "/",
     });
+    await gates.get("status answer");
+    return answer;
   },
   fetchConfig: async () => {
     server.configReads += 1;
@@ -191,18 +246,24 @@ export const workspaceApi = {
       throw new Error("offline");
     }
     await gates.get("GET /config");
-    return copy(server.config);
+    const answer = copy(server.config);
+    await gates.get("config answer");
+    return answer;
   },
   fetchConfigDefaults: async () => copy(CONFIG),
-  updateConfig: async (body: Config) => {
-    await send("PUT /config", body);
+  updateConfig: async (body: Config, options?: { shown?: string }) => {
+    await send("PUT /config", body, options?.shown);
     server.config = copy(body);
+    await gates.get("write answer");
     return { config: copy(body), validation_errors: [] };
   },
-  uploadConfig: async () => {
-    await send("import");
+  uploadConfig: async (_file: File, shown?: string) => {
+    await send("import", undefined, shown);
     if (server.imported) server.config = copy(server.imported);
-    return { config: server.config, validation_errors: [] };
+    const config = copy(server.config);
+    const validation_errors = copy(server.importWarnings);
+    await gates.get("import answer");
+    return { config, validation_errors };
   },
   loadDataFromPath: async (path: string) => {
     server.sent.push({ call: "load", body: path });
@@ -212,11 +273,18 @@ export const workspaceApi = {
   },
   uploadData: async () => {
     server.sent.push({ call: "upload" });
+    if (server.active?.status === "running") throw workspaceLockedProblem();
+    await gates.get("upload");
     return loaded("/new.csv");
   },
   runFit: launch("fit"),
   runTune: launch("tune"),
-  fetchPreview: async () => ({ columns: ["a"], data: [{ a: 1 }] }),
+  fetchPreview: async () => {
+    const answer = { columns: ["a"], data: [{ a: server.firstCell }] };
+    const gate = gates.get("preview");
+    if (gate) await gate;
+    return answer;
+  },
   fetchColumns: async () => {
     const columns = server.columns; // as asked, however late the answer
     await gates.get("columns");

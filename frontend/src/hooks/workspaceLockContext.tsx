@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext } from "react";
+import type { uploadConfig } from "@/api/workspace";
 
 /**
  * P-0129: what the Workspace lock means for a component below the page.
@@ -32,6 +33,15 @@ export interface WorkspaceLockState {
    * is possible and waits.
    */
   replacing: boolean;
+  /** P-0143: Fit and Tune are also off during a data load. */
+  loadingData?: boolean;
+  loadData?: (load: () => Promise<void>) => Promise<void>;
+  takeLoadedConfig?: (contentsId: string) => Promise<boolean>;
+  /** Counts successful data handovers, which discard the undo history. */
+  loadedDataNumber?: number;
+  importConfig?: typeof uploadConfig;
+  isMounted?: () => boolean;
+  stillCurrent?: (loadedId?: string) => boolean;
   /** P-0131: run such an operation (see `useConfigReplacement`). */
   replaceConfig: <T>(write: () => Promise<T>) => Promise<T>;
   /**

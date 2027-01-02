@@ -126,35 +126,75 @@ export function useDataLoad({
     toast.error(`${label}: ${getErrorMessage(err)}`);
   };
 
+  const load = async (
+    request: () => ReturnType<typeof loadDataFromPath>,
+    success: (shape: [number, number]) => string,
+    failure: string,
+    showUploadPath = false,
+  ) => {
+    if (loadsRef.current.running > 0 || loadingIsOff()) return;
+    const perform = async () => {
+      const mounted = () => lockRef.current.isMounted?.() !== false;
+      if (mounted() && lockRef.current.dataLocked) return;
+      keptRef.current = false;
+      loadsRef.current.begun += 1;
+      loadsRef.current.running += 1;
+      if (mounted()) setLoading(true);
+      try {
+        const { data_ref, contents_id } = await request();
+        const shape: [number, number] = [
+          data_ref.shape[0] ?? 0,
+          data_ref.shape[1] ?? 0,
+        ];
+        const finishIfDeparted = () => {
+          if (mounted()) return false;
+          if (lockRef.current.stillCurrent?.(contents_id) !== false) {
+            toast.success(success(shape));
+          }
+          return true;
+        };
+        if (finishIfDeparted()) return;
+        accept(data_ref, data_ref.path);
+        setShape(shape);
+        if (showUploadPath) putPath(data_ref.path);
+        const prev = await fetchPreview(5);
+        if (finishIfDeparted()) return;
+        setPreview(prev);
+        const cols = await fetchColumns();
+        if (finishIfDeparted()) return;
+        const takeConfig = lockRef.current.takeLoadedConfig;
+        if (takeConfig) {
+          const taken = await takeConfig(contents_id);
+          if (finishIfDeparted() || !taken) return;
+        }
+
+        onColumnsLoaded(
+          cols.columns,
+          cols.columns.map((c) => c.name),
+        );
+        startNewSelection();
+        if (takeConfig) putPath(data_ref.path);
+        showAccepted(data_ref.path);
+        if (!takeConfig) onDataChanged();
+        toast.success(success(shape));
+      } catch (err) {
+        reportFailure(failure, err);
+      } finally {
+        loadsRef.current.running -= 1;
+        if (mounted()) setLoading(false);
+      }
+    };
+    const loadData = lockRef.current.loadData;
+    await (loadData ? loadData(perform) : perform());
+  };
+
   const handleLoadPathByValue = async (path: string) => {
-    if (!path.trim() || loadingIsOff()) return;
-    keptRef.current = false;
-    loadsRef.current.begun += 1;
-    loadsRef.current.running += 1;
-    setLoading(true);
-    try {
-      const res = await loadDataFromPath(path);
-      accept(res.data_ref, path);
-      setShape(res.data_ref.shape);
-      const prev = await fetchPreview(5);
-      setPreview(prev);
-      const cols = await fetchColumns();
-      onColumnsLoaded(
-        cols.columns,
-        cols.columns.map((c) => c.name),
-      );
-      startNewSelection();
-      showAccepted(path);
-      onDataChanged();
-      toast.success(
-        `Data loaded: ${res.data_ref.shape[0]} rows x ${res.data_ref.shape[1]} columns`,
-      );
-    } catch (err) {
-      reportFailure("Failed to load data", err);
-    } finally {
-      loadsRef.current.running -= 1;
-      setLoading(false);
-    }
+    if (!path.trim()) return;
+    await load(
+      () => loadDataFromPath(path),
+      ([rows, columns]) => `Data loaded: ${rows} rows x ${columns} columns`,
+      "Failed to load data",
+    );
   };
 
   /**
@@ -171,28 +211,22 @@ export function useDataLoad({
    * attempt ("replaced"), nor over what is being typed.
    *
    * @param source The server's data as told by the status request `asOf`.
-   *   `newPath`: `path` comes from another tab's config.
    */
   const hydrateFromServer = async (
-    configPath: string,
+    path: string,
     initialShape: [number, number],
     // ``target`` is accepted for symmetry with ``handleLoadPathByValue``
     // but intentionally NOT forwarded to ``fetchColumns`` — see the
     // inline comment below.
     _target: string | null,
-    source?: ServerData & { asOf: number; newPath: boolean },
+    source?: ServerData & { asOf: number },
   ): Promise<HydrationOutcome> => {
-    if (!configPath.trim()) return "shown";
+    if (!path.trim()) return "shown";
     const loads = loadsRef.current;
     const accepted = acceptedRef.current;
     if (loads.running > 0) return "failed";
     // The status is older than the last load: wait for the next one.
     if (source && accepted && accepted.request >= source.asOf) return "failed";
-    // A load the page could not show leaves its path out of the config.
-    const path =
-      source && !source.newPath && accepted && sameData(source, accepted)
-        ? accepted.path
-        : configPath;
     hydrationsRef.current += 1;
     const hydration = hydrationsRef.current;
     const overtaken = () =>
@@ -250,32 +284,13 @@ export function useDataLoad({
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || loadingIsOff()) return;
-    loadsRef.current.begun += 1;
-    loadsRef.current.running += 1;
-    setLoading(true);
-    try {
-      const res = await uploadData(file);
-      accept(res.data_ref, res.data_ref.path);
-      setShape(res.data_ref.shape);
-      putPath(res.data_ref.path);
-      const prev = await fetchPreview(5);
-      setPreview(prev);
-      const cols = await fetchColumns();
-      onColumnsLoaded(
-        cols.columns,
-        cols.columns.map((c) => c.name),
-      );
-      startNewSelection();
-      showAccepted(res.data_ref.path);
-      onDataChanged();
-      toast.success(`Uploaded: ${file.name}`);
-    } catch (err) {
-      reportFailure("Upload failed", err);
-    } finally {
-      loadsRef.current.running -= 1;
-      setLoading(false);
-    }
+    if (!file) return;
+    await load(
+      () => uploadData(file),
+      () => `Uploaded: ${file.name}`,
+      "Upload failed",
+      true,
+    );
   };
 
   /** Whether the page shows the data the status tells of. */

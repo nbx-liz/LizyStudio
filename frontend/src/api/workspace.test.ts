@@ -38,6 +38,69 @@ afterEach(() => {
 // openapi-fetch builder is proven to produce the same wire-level shape
 // that the hand-rolled ``apiFetch`` did.
 
+describe("X-Workspace-Contents", () => {
+  it("names the contents a config write is for", async () => {
+    let header: string | null = null;
+    server.use(
+      http.put("/api/workspace/config", ({ request }) => {
+        header = request.headers.get("X-Workspace-Contents");
+        return HttpResponse.json({ config: {}, validation_errors: [] });
+      }),
+    );
+    await updateConfig({}, { shown: "contents-1" });
+    expect(header, "P-0143: a config write names the contents it is for").toBe(
+      "contents-1",
+    );
+  });
+
+  describe.each([
+    [
+      "import",
+      "config/upload",
+      (id?: string) => uploadConfig(new File(["{}"], "config.yaml"), id),
+    ],
+    ["Fit with config", "fit", (id?: string) => runFit({}, id)],
+    ["Fit without config", "fit", (id?: string) => runFit(undefined, id)],
+    ["Tune with config", "tune", (id?: string) => runTune({}, id)],
+    ["Tune without config", "tune", (id?: string) => runTune(undefined, id)],
+  ] as const)("%s", (_label, path, send) => {
+    function recordHeader() {
+      let header: string | null | undefined;
+      server.use(
+        http.post(`/api/workspace/${path}`, ({ request }) => {
+          header = request.headers.get("X-Workspace-Contents");
+          return HttpResponse.json({ job_id: "job-1", validation_errors: [] });
+        }),
+      );
+      return () => header;
+    }
+
+    it("names the contents when given an id", async () => {
+      const header = recordHeader();
+      await send("contents-1");
+      expect(header()).toBe("contents-1");
+    });
+
+    it("omits the header without an id", async () => {
+      const header = recordHeader();
+      await send();
+      expect(header()).toBeNull();
+    });
+  });
+
+  it("omits the header for an unnamed config write", async () => {
+    let header: string | null | undefined;
+    server.use(
+      http.put("/api/workspace/config", ({ request }) => {
+        header = request.headers.get("X-Workspace-Contents");
+        return HttpResponse.json({ config: {}, validation_errors: [] });
+      }),
+    );
+    await updateConfig({});
+    expect(header).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // loadDataFromPath — POST /api/workspace/data/path
 // ---------------------------------------------------------------------------

@@ -2169,7 +2169,7 @@ P-0119: 受付が launcher の入口で `running` を書くため、準備中（
 3. 409 `WORKSPACE_NOT_EMPTY` なら、確認ダイアログ `Replace the Workspace?` を出す。データと設定が置き換わること、Undo で戻せないこと、Tune の tab の設定は残ることを示す。`Cancel` ではそれ以上送らない。`Replace` で `replace: true` を 1 回送る
 4. 成功したら、config・列・Tune の設定・status の cache を捨て、Workspace 画面（`/`）に遷移する。Workspace は server の状態を読み直す。job のデータのファイルが job のときと違えば（`loaded_changed`）、警告の toast を出す
 5. 失敗したら Jobs 画面に残り、理由を toast で示す。Workspace は変わらない。ほかの job が lock しているときは、案内の toast（§6.3）
-6. 送ったあと、終わる前に利用者が Workspace を開いたら、Workspace は読み込み中の表示だけを出し、編集を受け付けない。終わってから、server の状態（成功なら job のもの、失敗なら前のもの）を読んで開く。送ったあと、終わる前にブラウザを再読み込みすると、この待ちは失われ、前の状態で開く（#924 で直す）
+6. 送ったあと、終わる前に利用者が Workspace を開いたら、Workspace は読み込み中の表示だけを出し、編集を受け付けない。終わってから、server の状態（成功なら job のもの、失敗なら前のもの）を読んで開く。送ったあと、終わる前にブラウザを再読み込みしても、server が処理している間は同じように待つ（status の `refit_running`。P-0143）。要求が server に届く前に送信が止まったか、最初の status が Re-fit より先に着いたときだけは、前の状態で開く。そのあと Re-fit が終われば、window に戻ったとき、または最初の保存か実行が断られたときに、job の中身に切り替わる
 7. 別の job を選ぶと、Jobs 画面を離れたときと同じ扱いになる。まだ送っていなければ何も送らず、送ったあとなら Workspace は置き換わるが、画面は移らない
 8. ユーザーは必要に応じてパラメータを調整し、Fit / Tune を実行
 
@@ -2636,12 +2636,19 @@ Workspace の `workspace_result` は完了時に自動更新される。
 **Workspace 画面の lock (P-0129):** 画面は、どう開いたかに関係なく、`GET /api/workspace/status` の `active_job` で lock する（`useWorkspaceLock`）。
 
 - **lock の間:** `active_job` があるとき。加えて、画面が知りようのない間も lock する。画面を開いてから最初の status の答えまで、起動を送ってから、その答えのあとに送った status の答えまで、`WORKSPACE_LOCKED` を受けてから、そのあとに送った status の答えまで。答えの新旧は、request を送った順番で決める。
-- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても、前の request に答えがなくても続け、最初に来た答えを使う（答え待ちは 4 本までで、古い 2 本と新しい 2 本を残す。2 本目は 30 秒で打ち切り、その時間は打ち切るたびに 2 倍にする。最初の 1 本は打ち切らない）。lock でなければ定期的には取り直さない。
+- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても、前の request に答えがなくても続け、最初に来た答えを使う（答え待ちは 4 本までで、古い 2 本と新しい 2 本を残す。2 本目は 30 秒で打ち切り、その時間は打ち切るたびに 2 倍にする。最初の 1 本は打ち切らない）。lock でなければ定期的には取り直さない。window に戻ったときは 1 度取り直し（離れる動きをはさまずに 1 秒以内に続く `focus` と `visibilitychange` は、1 回の戻りと数える）、失敗するか答えがなければ、答えが 1 つ来るまで同じ間隔で続ける（P-0143）。
 - **止めるもの:** Data と Model の欄の入力、Undo / Redo、Preset の読み込み、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。`paused` の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export、Raw Config、Preset の保存は止めない。
 - **config の送信:** lock の間は write funnel が何も送らない。自動の保存は、通知も出さずに待つ。画面が知る前に送って `WORKSPACE_LOCKED` で断られた自動の保存も通知しない。ユーザーの編集が断られたときは 1 回だけ通知する。起動（Fit / Tune / Re-tune / Resume）は、直前の編集の保存を待ってから送る。待つ間に別の job が分かるか、その保存が `WORKSPACE_LOCKED` で断られたら、起動しない。
-- **解けるとき:** 送信中の書き込みが終わるのを待ち、server の config を取り直し、画面の選択（データ、target、列、CV）をそれに合わせてから入力を戻す。取り直しに失敗したら、lock のまま 2 秒ごとにやり直す。その間、job がなければデータの読み込みだけを使える（preview を返せないデータでは、やり直しても直らないため）。読み込めば lock が解け、選択は server の config のものになる。config に保存する path は、欄に入力した文字ではなく、画面に出ているデータの path。別の tab がデータだけを読み込み直したことは、status の `data_ref`（file 名と行・列数）の違いで分かる。合わせている途中で違うデータになったら、読み終えてからやり直す。データを読み終えたら config をもう一度取り直し、別の tab の保存で変わっていれば合わせ直す。server にデータがなければ、画面のデータと選択も消す。合わせただけでは何も保存しない。足りない項目の補完（metrics など）だけが、そのあとに保存される。
+- **解けるとき:** 送信中の書き込みが終わるのを待ち、server の config を取り直し、画面の選択（データ、target、列、CV）をそれに合わせてから入力を戻す。取り直しに失敗したら、lock のまま 2 秒ごとにやり直す。その間、job がなければデータの読み込みだけを使える（preview を返せないデータでは、やり直しても直らないため）。読み込めば lock が解け、選択は server の config のものになる。config に保存する path は、欄に入力した文字ではなく、画面に出ているデータの path。別の tab がデータを入れ替えたことは、status の `contents_id` の違いで分かる。file 名と行・列数が同じでも分かる。違えば、合わせずに、いまの中身で開き直す（下の P-0143）。データを読み終えたら config をもう一度取り直し、別の tab の保存で変わっていれば合わせ直す。server にデータがなければ、画面のデータと選択も消す。合わせただけでは何も保存しない。足りない項目の補完（metrics など）だけが、そのあとに保存される。
 - **表示:** `pending` / `running` と起動の答え待ちは `Running...` と学習中の案内。`paused` は `Running...` にせず、Jobs の画面で再開か cancel をするよう案内する。開いた直後は案内を出さない。
 - **表示する job:** 画面で始めた job や選んだ job は、URL が変わるまで表示し続ける。
+
+**Workspace 画面と中身の名前 (P-0143):** 開いた Workspace は、開いたときの `contents_id` を 1 つ持ち、config の書き込み、Import、Fit / Tune のすべてに header `X-Workspace-Contents` で載せる（`useShownContents`）。画面が送る名前は、見せている中身より新しくならない（INV-WC2）。
+
+- **開くとき:** まず status を読み、答えが来るまで「Loading the Workspace...」だけを出す（`useOpenWorkspace`）。失敗しても、答えのない要求が残っていても、読み直す。`refit_running` が true なら、false になるまで待つ。config、列、Tune の設定の cache が別の中身のものなら、開く前に捨てる。
+- **切り替え:** `WORKSPACE_REPLACED` で断られるか、status が別の名前を返したら、info の toast 「The Workspace has changed. Showing its current data and settings.」を 1 つ出し、server のいまの中身で開き直す。断られた編集は残らない。選んでいる job は替わらない。離れた Workspace があとで `WORKSPACE_REPLACED` で断られても、開き直しも toast も起こさない。離れる前に始めた Fit、Tune、Import、データの読み込みが、ほかの理由で断られたり失敗したりしたときは、離れたあとも通知する。Import と読み込みの成功も通知するが、別の中身で開いたあとなら通知しない。
+- **データの path:** status の `data_ref.path` から取る。config が別の path を持っていても、path を持たなくても、読み込まれているデータを見せる。
+- **自分の読み込み:** 送りかけの書き込みが終わってから送る。結果を見せ終わるまで、入力、Undo / Redo、Import、別の読み込み、Fit / Tune（ショートカットを含む）を使えない。見せ終わったら、答えの `contents_id` に替え、Undo の履歴と書きかけの入力を捨てる。そのあと status を 1 度確かめ、別の名前なら切り替える。
 
 #### Validate response envelope (P-0100 / P-0101 / Issue #394)
 
@@ -3245,7 +3252,7 @@ lizystudio_active_jobs 0.0
 - API エラーは Toast（sonner）で画面上部に表示
 - バリデーションエラーはフォームフィールドにインラインで表示
 - Tune が 422 で断られたら、toast に加えて、Tune の tab の先頭の枠に `path`、理由、直し方を出す（P-0140）。枠は、画面が送った config の結果で、画面の config がそれと同じ間だけ出す。編集、Import、preset、Undo / Redo、データの読み直し、reset、次の Fit / Tune の開始で消え、config が元に戻っても出さない。config を送らずに始めた Tune では出さない。errors state には入れないので、Fit / Tune のボタンは止めない
-- config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする
+- config の書き込み（`PUT /api/workspace/config`、`POST /api/workspace/config/upload`）が 422 を返したら、最初の blocking な entry の message を toast に出し、config の cache は書き換えない（P-0110。旧 `saved=false` の扱いを 4xx に移した）。成功判定は HTTP status だけで行う。409 `WORKSPACE_LOCKED` は info toast にする。409 `WORKSPACE_REPLACED` は、書き込みと実行のどれでも、画面の切り替えの info toast 1 つだけにする（§5.2、P-0143）
 - `validation_errors` を Model Panel の errors state（inline 表示と Fit / Tune の可否）に入れるのは、Model Panel 自身の書き込み（form の編集、Import、undo / redo、preset の load）だけ。Data Panel の書き込み（target の変更、CV の同期）、form の auto-reset、Apply to Fit は、toast だけで errors state に入れない。errors state は Model Panel の hook が持っていて、ほかの writer から届かないため
 - target の変更、preset の load、undo / redo、Import、Apply to Fit は、1 回の書き込みの結果で取り消しか確定をする。そのため、config の書き込みが queue か実行中、または始まろうとしている間は、これらの control を disabled にし、handler も何もしないで戻る（PR #781 round 2 の owner 判断、Import と Apply to Fit は P-0131。書き込みが割り込まないようにする）。拒否された target の変更は、server がまだ持っている選択に control を戻す
 - WebSocket の error メッセージは Training 画面のログに表示

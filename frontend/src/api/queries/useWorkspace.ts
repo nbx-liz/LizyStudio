@@ -26,7 +26,24 @@ import { queryKeys } from "../queryKeys";
 
 const INFINITE_STALE_TIME = Number.POSITIVE_INFINITY;
 
+export const workspaceCacheContents = new WeakMap<QueryClient, string>();
+
+const freshLoadReads = new WeakSet<Query["state"]>();
+
+/** Reuse these cache states while observers enable during the load handover. */
+export function keepLoadReadsFresh(...states: (Query["state"] | undefined)[]) {
+  const reads = states.filter((state) => state !== undefined);
+  for (const state of reads) freshLoadReads.add(state);
+  return () => {
+    for (const state of reads) freshLoadReads.delete(state);
+  };
+}
+
+const loadReadStaleTime = ({ state }: { state: Query["state"] }) =>
+  freshLoadReads.has(state) ? INFINITE_STALE_TIME : 0;
+
 export async function dropWorkspaceCaches(client: QueryClient): Promise<void> {
+  workspaceCacheContents.delete(client);
   const queries = [
     queryKeys.config(),
     queryKeys.columns(),
@@ -43,6 +60,7 @@ export function useConfig(options?: { enabled?: boolean; retry?: boolean }) {
     queryFn: fetchConfig,
     enabled: options?.enabled !== false,
     retry: options?.retry,
+    staleTime: loadReadStaleTime,
   });
 }
 
@@ -73,8 +91,9 @@ export function useBackends() {
 export function useColumns(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: queryKeys.columns(),
-    queryFn: () => fetchColumns(),
+    queryFn: ({ signal }) => fetchColumns(undefined, signal),
     enabled: options?.enabled !== false,
+    staleTime: loadReadStaleTime,
   });
 }
 
@@ -86,7 +105,7 @@ export function useColumns(options?: { enabled?: boolean }) {
 let statusRequests = 0;
 const requestOfAnswer = new WeakMap<WorkspaceStatus, number>();
 
-/** Period of the status requests while the Workspace is locked. */
+/** Period of status requests while locked or waiting for a return's answer. */
 export const STATUS_POLL_MS = 2000;
 /** Unanswered requests kept open; a browser allows six per server. */
 const MAX_OPEN_REQUESTS = 4;
@@ -106,9 +125,21 @@ const PATIENCE = 15;
 function askUntilAnswered(
   signal: AbortSignal,
   insists: () => boolean,
-  onAnswer?: (status: WorkspaceStatus) => void,
+  {
+    accepts,
+    retryFailures = () => false,
+    takeAnswer = (status) => status,
+  }: {
+    accepts?: (status: WorkspaceStatus) => boolean;
+    retryFailures?: () => boolean;
+    takeAnswer?: (status: WorkspaceStatus) => WorkspaceStatus;
+  } = {},
 ): Promise<WorkspaceStatus> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const open: AbortController[] = [];
     const sentAs = new WeakMap<AbortController, number>();
     let sent = 0;
@@ -137,18 +168,22 @@ function askUntilAnswered(
       statusRequests += 1;
       const request = statusRequests;
       fetchWorkspaceStatus({ signal: controller.signal }).then(
-        (status) =>
-          finish(() => {
-            const answer = { ...status };
-            requestOfAnswer.set(answer, request);
-            onAnswer?.(answer);
-            resolve(answer);
-          }),
+        (status) => {
+          const index = open.indexOf(controller);
+          if (settled || index === -1) return;
+          const answer = { ...status };
+          requestOfAnswer.set(answer, request);
+          if (accepts && !accepts(answer)) {
+            open.splice(index, 1);
+            return;
+          }
+          finish(() => resolve(takeAnswer(answer)));
+        },
         (err) => {
           const index = open.indexOf(controller);
           if (index === -1) return; // given up above
           open.splice(index, 1);
-          if (open.length === 0) finish(() => reject(err));
+          if (open.length === 0 && !retryFailures()) finish(() => reject(err));
         },
       );
     };
@@ -157,6 +192,17 @@ function askUntilAnswered(
     }, STATUS_POLL_MS);
     signal.addEventListener("abort", onAbort);
     ask();
+  });
+}
+
+/** Keep asking through failures until an acceptable status answers. */
+export function readWorkspaceStatus(
+  signal: AbortSignal,
+  accepts: (status: WorkspaceStatus) => boolean = () => true,
+): Promise<WorkspaceStatus> {
+  return askUntilAnswered(signal, () => true, {
+    accepts,
+    retryFailures: () => true,
   });
 }
 
@@ -190,22 +236,43 @@ export function useWorkspaceStatus(options?: {
   refetchInterval?: (query: Query<WorkspaceStatus>) => number | false;
   /** Whether to ask again beside an unanswered request. */
   insists?: () => boolean;
+  /** A return waits for a request sent after this floor. */
+  returnFloor?: { current: number | null };
   /** Called with each answer at once, before the page renders it. */
   onAnswer?: (status: WorkspaceStatus) => void;
 }) {
+  const client = useQueryClient();
+  const queryKey = queryKeys.workspaceStatus();
+  const returnFloor = options?.returnFloor;
+  const waitingForReturn = () => returnFloor?.current != null;
   return useQuery({
-    queryKey: queryKeys.workspaceStatus(),
+    queryKey,
     queryFn: ({ signal }) =>
       askUntilAnswered(
         signal,
-        options?.insists ?? (() => false),
-        options?.onAnswer,
+        () => waitingForReturn() || options?.insists?.() === true,
+        {
+          accepts: (answer) =>
+            statusRequestOf(answer) > (returnFloor?.current ?? 0),
+          retryFailures: waitingForReturn,
+          takeAnswer: (answer) => {
+            if (returnFloor) returnFloor.current = null;
+            const cached = client.getQueryData<WorkspaceStatus>(queryKey);
+            if (cached && statusRequestOf(cached) > statusRequestOf(answer)) {
+              return cached;
+            }
+            options?.onAnswer?.(answer);
+            return answer;
+          },
+        },
       ),
+    // The local server can answer while the browser reports offline.
+    networkMode: "always",
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
     retry: false,
   });
 }

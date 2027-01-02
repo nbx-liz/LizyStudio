@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
-import { renderWithProviders } from "@/test/helpers";
+import { renderWithProviders, waitForWorkspace } from "@/test/helpers";
 import { validationProblem } from "@/test/problemDetails";
 import { WorkspacePage } from "./WorkspacePage";
 
@@ -16,6 +16,8 @@ vi.mock("@/api/workspace", () => ({
   fetchConfig: vi.fn().mockResolvedValue({ model: { name: "lgbm" } }),
   fetchUiSchema: vi.fn().mockResolvedValue(null),
   fetchWorkspaceStatus: vi.fn().mockResolvedValue({
+    contents_id: "contents-1",
+    refit_running: false,
     has_data: false,
     has_config: false,
     has_result: false,
@@ -145,6 +147,7 @@ describe("WorkspacePage launch refusal", () => {
       const run = label === "Fit" ? runFit : runTune;
       run.mockRejectedValueOnce(error);
       renderWithProviders(<WorkspacePage />);
+      await waitForWorkspace();
       const button = screen.getByRole("button", { name: label });
       await waitFor(() => expect(button).toBeEnabled());
       fireEvent.click(button);

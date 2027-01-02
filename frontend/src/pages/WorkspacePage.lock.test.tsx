@@ -19,12 +19,14 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
+import { waitForWorkspace } from "@/test/helpers";
 import {
   CONFIG,
   copy,
   hold,
   PAUSED,
   RUNNING,
+  replaceContents,
   resetServer,
   server,
 } from "@/test/workspaceServer";
@@ -99,6 +101,7 @@ const shown = () => screen.findByRole("textbox", { name: "Folds" });
 
 /** The path field, after the source type is switched to it. */
 async function pathInput(user: ReturnType<typeof userEvent.setup>) {
+  await waitForWorkspace();
   await user.click(screen.getByText("Path"));
   return screen.getByPlaceholderText("/path/to/data.csv");
 }
@@ -248,7 +251,16 @@ describe("a page under a job", () => {
       openPage();
       await settle();
       expect(screen.queryByText(/a job is currently/i)).toBeNull();
-      await tryEverything(userEvent.setup());
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Loading the Workspace...",
+      );
+      expect(screen.queryByRole("region", { name: "Data region" })).toBeNull();
+      fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true });
+      fireEvent.keyDown(document.body, {
+        key: "Enter",
+        ctrlKey: true,
+        shiftKey: true,
+      });
       expect(server.sent).toEqual([]);
       expect(mockToast.error).toHaveBeenCalledTimes(0);
     },
@@ -324,10 +336,10 @@ describe("the end of the lock", () => {
     openPage();
     await shown();
     await settle();
-    server.config = {
-      ...copy(CONFIG),
-      data: { path: "/theirs.csv", target: "y" },
-    };
+    replaceContents({
+      path: "/theirs.csv",
+      config: { ...copy(CONFIG), data: { path: "/theirs.csv", target: "y" } },
+    });
     server.active = null;
     await jobDone();
     await unlocked();
@@ -350,9 +362,11 @@ describe("the end of the lock", () => {
     await shown();
     await settle();
     const theirs = (path: string) => {
-      server.file = path.slice(1);
-      server.columns = ["a", `only_${path[1]}`, "y"];
-      server.config = { ...copy(CONFIG), data: { path, target: "y" } };
+      replaceContents({
+        path,
+        columns: ["a", `only_${path[1]}`, "y"],
+        config: { ...copy(CONFIG), data: { path, target: "y" } },
+      });
     };
     const older = hold("columns");
     theirs("/b.csv");
@@ -387,7 +401,7 @@ describe("the end of the lock", () => {
       await shown();
       await settle();
       const release = hold("columns");
-      server.file = "b.csv";
+      replaceContents({ path: "/b.csv" });
       server.columns = ["a", "only_b", "y"];
       server.config = {
         ...copy(CONFIG),
@@ -397,14 +411,14 @@ describe("the end of the lock", () => {
       await jobDone();
       await settle();
       // Another client resets the workspace while B is read.
-      server.hasData = false;
-      server.config = {};
+      replaceContents({ path: null, config: {} });
       server.columnsFail = fails;
       await jobDone();
       await settle();
-      expect(page.locked).toBe(true);
+      await unlocked();
+      expect(screen.queryAllByText(/only_b/)).toHaveLength(0);
       release();
-      // A read that failed is tried again after 2 s.
+      // The old read leaves the reopened Workspace unlocked.
       await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
       await settle();
       expect(server.sent).toEqual([]);
@@ -440,8 +454,7 @@ describe("the end of the lock", () => {
       openPage();
       await settle();
       server.active = null;
-      server.hasData = false;
-      server.config = {};
+      replaceContents({ path: null, config: {} });
       server.columnsFail = fails;
       await jobDone();
       await settle();
@@ -460,8 +473,7 @@ describe("the end of the lock", () => {
     openPage();
     await settle();
     expect(page.locked).toBe(true);
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     await jobDone();
     await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
     await settle();
@@ -471,8 +483,7 @@ describe("the end of the lock", () => {
   });
 
   it("a page without data reads the config once", async () => {
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     openPage();
     await unlocked();
     await settle();
@@ -491,8 +502,7 @@ describe("the end of the lock", () => {
     await settle();
     expect(screen.getAllByRole("table")).toHaveLength(1); // the preview
     server.active = null;
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     server.columnsFail = true;
     await jobDone();
     await settle();
@@ -504,18 +514,15 @@ describe("the end of the lock", () => {
     expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
     expect(server.sent).toEqual([{ call: "load", body: "/data.csv" }]);
     server.columnsFail = false;
-    fireEvent.change(path, { target: { value: "/d.csv" } });
+    const currentPath = await pathInput(userEvent.setup());
+    fireEvent.change(currentPath, { target: { value: "/d.csv" } });
     await userEvent.click(screen.getByRole("button", { name: "Load" }));
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: /target/i })).toBeEnabled(),
     );
   });
 
-  async function uploadThenReset(
-    typedPaths: string[],
-    expectedPath: string,
-    hasData = false,
-  ) {
+  async function uploadThenReset(typedPaths: string[], hasData = false) {
     server.active = PAUSED;
     server.hasData = hasData;
     openPage();
@@ -534,17 +541,17 @@ describe("the end of the lock", () => {
     const release = hold("columns");
     await user.upload(file, new File(["a\n1"], "new.csv"));
     await screen.findByRole("table");
-    const path = await pathInput(user);
-    await waitFor(() => expect(path).toHaveValue("/new.csv"));
+    expect(file).toBeDisabled();
     for (const typedPath of typedPaths) {
-      expect(path).toBeEnabled();
-      fireEvent.change(path, { target: { value: typedPath } });
-      expect(path).toHaveValue(typedPath);
+      await user.click(screen.getByText("Path"));
+      expect(
+        screen.queryByPlaceholderText("/path/to/data.csv"),
+        `Cannot enter ${typedPath} while the upload is running`,
+      ).toBeNull();
     }
 
     server.active = null;
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     server.columnsFail = true;
     await jobDone();
     await settle();
@@ -552,7 +559,7 @@ describe("the end of the lock", () => {
     release();
     await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
     await settle();
-    expect(path).toHaveValue(expectedPath);
+    expect(await pathInput(user)).toHaveValue("");
     expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
     expect(screen.queryAllByRole("table")).toHaveLength(0);
     expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
@@ -560,19 +567,19 @@ describe("the end of the lock", () => {
   }
 
   it("a failed upload clears the unedited path after the workspace was cleared", async () => {
-    await uploadThenReset([], "");
+    await uploadThenReset([]);
   }, 10_000);
 
-  it("a failed upload preserves typed text after the workspace was cleared", async () => {
-    await uploadThenReset(["/typed.csv"], "/typed.csv");
+  it("a failed upload blocks typed text and opens an empty path after reset", async () => {
+    await uploadThenReset(["/typed.csv"]);
   }, 10_000);
 
-  it("a failed upload preserves the re-entered upload path after the workspace was cleared", async () => {
-    await uploadThenReset(["/typed.csv", "/new.csv"], "/new.csv");
+  it("a failed upload blocks re-entry of the upload path before reset", async () => {
+    await uploadThenReset(["/typed.csv", "/new.csv"]);
   }, 10_000);
 
-  it("a failed upload preserves the re-entered loaded path after the workspace was cleared", async () => {
-    await uploadThenReset(["/data.csv"], "/data.csv", true);
+  it("a failed upload blocks re-entry of the earlier loaded path before reset", async () => {
+    await uploadThenReset(["/data.csv"], true);
   }, 10_000);
 
   it("a successful path load clears the loaded path after the workspace was cleared", async () => {
@@ -590,12 +597,11 @@ describe("the end of the lock", () => {
     expect(screen.getAllByRole("table")).toHaveLength(1);
 
     server.active = null;
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     await jobDone();
     await unlocked();
     await settle();
-    expect(path).toHaveValue("");
+    expect(await pathInput(user)).toHaveValue("");
     expect(screen.queryAllByText(/50 rows/)).toHaveLength(0);
     expect(screen.queryAllByRole("table")).toHaveLength(0);
     expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
@@ -614,8 +620,7 @@ describe("the end of the lock", () => {
     await settle();
     expect(server.sent).toEqual([{ call: "load", body: "/other.csv" }]);
     server.active = null;
-    server.hasData = false;
-    server.config = {};
+    replaceContents({ path: null, config: {} });
     release();
     await jobDone();
     await waitFor(() => expect(page.locked).toBe(false), { timeout: 4000 });
@@ -625,19 +630,19 @@ describe("the end of the lock", () => {
     expect(server.sent).toHaveLength(1);
   });
 
-  it("other data that no config names empties the panel", async () => {
+  it("shows other data that no config names", async () => {
     server.active = RUNNING;
     openPage();
     await shown();
     await settle();
-    server.file = "new.csv";
+    replaceContents({ path: "/new.csv" });
     server.config = {};
     server.active = null;
     await jobDone();
     await unlocked();
     await settle();
-    expect(screen.getByRole("combobox", { name: /target/i })).toBeDisabled();
-    expect(await pathInput(userEvent.setup())).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: /target/i })).toBeEnabled();
+    expect(await pathInput(userEvent.setup())).toHaveValue("/new.csv");
     expect(server.sent).toEqual([]);
   });
 
@@ -652,7 +657,7 @@ describe("the end of the lock", () => {
       features: { exclude, categorical: ["b"] },
     });
     const release = hold("columns");
-    server.file = "b.csv";
+    replaceContents({ path: "/b.csv" });
     server.config = theirs(["c"]);
     server.active = null;
     await jobDone();
@@ -774,7 +779,7 @@ describe("the end of the lock", () => {
 
       // Once that job has ended, another tab loads and saves its own data.
       server.sent = [];
-      server.file = "theirs.csv";
+      replaceContents({ path: "/theirs.csv" });
       server.columns = ["y", "theirs_only"];
       server.config = {
         ...copy(CONFIG),
@@ -1185,7 +1190,7 @@ describe("the data on the page and the config that is saved", () => {
     server.columns = ["a", "b", "period", "y", "other_only"];
     await waitFor(() => expect(page.locked).toBe(false), { timeout: 6000 });
     await settle();
-    expect(path).toHaveValue("/other.csv");
+    expect(await pathInput(user)).toHaveValue("/other.csv");
     expect(screen.getAllByText("other_only").length).toBeGreaterThan(0);
     await editFolds("4");
     expect(puts()).toHaveLength(1);
@@ -1200,7 +1205,7 @@ describe("the data on the page and the config that is saved", () => {
     await settle();
     server.active = null;
     server.columns = ["a", "b", "period", "y", "theirs_only"];
-    server.file = "theirs.csv";
+    replaceContents({ path: "/theirs.csv" });
     server.config = {
       ...copy(CONFIG),
       data: { path: "/theirs.csv", target: "y" },
@@ -1230,9 +1235,10 @@ describe("the data on the page and the config that is saved", () => {
     await user.click(screen.getByRole("button", { name: "Load" }));
     server.active = null;
     await jobDone();
-    await unlocked();
+    expect(path).toBeDisabled();
     release();
-    await settle();
+    await unlocked();
+    await waitFor(() => expect(path).toBeEnabled());
     expect(path).toHaveValue("/mine.csv");
   });
 
@@ -1292,7 +1298,7 @@ describe("the data on the page and the config that is saved", () => {
     openPage();
     await shown();
     await settle();
-    server.file = "theirs.csv";
+    replaceContents({ path: "/theirs.csv" });
     server.columns = ["a", "b", "period", "y", "theirs_only"];
     server.active = null;
     await jobDone();

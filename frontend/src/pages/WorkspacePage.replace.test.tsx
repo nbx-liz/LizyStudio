@@ -14,6 +14,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { queryKeys } from "@/api/queryKeys";
+import { waitForWorkspace } from "@/test/helpers";
 import {
   type Config,
   OBJECTIVES,
@@ -51,7 +52,13 @@ import {
   TUNING,
   useMobile,
 } from "@/test/replacementPage";
-import { CONFIG, copy, hold, server } from "@/test/workspaceServer";
+import {
+  CONFIG,
+  copy,
+  hold,
+  replaceContents,
+  server,
+} from "@/test/workspaceServer";
 
 vi.mock("sonner", async () =>
   (await import("@/test/replacementMocks")).toastMock(),
@@ -763,21 +770,24 @@ describe("where the Data Panel cannot follow at once", () => {
     expect(server.config).toMatchObject({ task: "regression" });
   });
 
-  it("data that is still being shown gets the replaced config", async () => {
+  it("imports once the page has reopened on the other tab’s data", async () => {
     // Another tab loads the data; this page hears of it on its next status.
     server.hasData = false;
     await openPage(BOTH);
-    server.hasData = true;
+    replaceContents({ path: "/data.csv" });
     const release = hold("columns");
     await act(async () => {
       void queryClient().refetchQueries({
         queryKey: queryKeys.workspaceStatus(),
       });
     });
-    await settle();
+    await waitForWorkspace();
+    await waitFor(() => expect(button("Import YAML")).toBeDisabled());
     await perform("Import");
+    expect(server.sent).toEqual([]);
     release();
-    await settle();
+    await waitFor(() => expect(button("Import YAML")).toBeEnabled());
+    await perform("Import");
     expect(shown()).toEqual(means(server.config));
     expect(shown()).toMatchObject({ task: ["regression"], folds: "3" });
     expect(server.sent).toEqual([{ call: "import", body: undefined }]);

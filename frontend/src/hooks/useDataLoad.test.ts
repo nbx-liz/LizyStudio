@@ -35,7 +35,8 @@ vi.mock("sonner", () => ({
 import { useDataLoad } from "./useDataLoad";
 
 const DATA_LOAD_OK = {
-  data_ref: { path: "/data/x.csv", shape: [100, 5] as [number, number] },
+  contents_id: "contents-1",
+  data_ref: { path: "/data/x.csv", filename: "x.csv", shape: [100, 5] },
 };
 
 const COLS_OK = {

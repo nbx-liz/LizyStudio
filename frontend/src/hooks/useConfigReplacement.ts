@@ -34,7 +34,10 @@ export function useConfigReplacement(funnelRef: RefObject<ConfigWriteFunnel>) {
   }, []);
 
   const replaceConfig = useCallback(
-    async <T>(write: () => Promise<T>): Promise<T> => {
+    async <T>(
+      write: () => Promise<T>,
+      afterRender?: () => void,
+    ): Promise<T> => {
       const release = funnelRef.current.holdPending?.() ?? (() => {});
       const lifetime = funnelRef.current.lifetime?.();
       setState({ replacing: true });
@@ -44,7 +47,10 @@ export function useConfigReplacement(funnelRef: RefObject<ConfigWriteFunnel>) {
         if (lifetime?.aborted) {
           release(); // the page is gone, nothing renders any more
         } else {
-          endedRef.current.push(release);
+          endedRef.current.push(() => {
+            if (!lifetime?.aborted) afterRender?.();
+            release();
+          });
           setState({ replacing: false });
         }
       }

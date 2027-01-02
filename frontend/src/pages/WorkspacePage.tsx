@@ -13,15 +13,26 @@ import { toast } from "sonner";
 import {
   getErrorMessage,
   getValidationErrors,
+  isWorkspaceReplaced,
   summarizeValidationErrors,
 } from "@/api/errors";
 import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
-import { cachedTask, renewTuningSnapshot } from "@/api/queries/useWorkspace";
-import { queryKeys } from "@/api/queryKeys";
 import {
+  cachedTask,
+  keepLoadReadsFresh,
+  renewTuningSnapshot,
+  workspaceCacheContents,
+} from "@/api/queries/useWorkspace";
+import { queryKeys } from "@/api/queryKeys";
+import type { JobDetail } from "@/api/types";
+import {
+  fetchColumns,
   fetchConfig,
+  fetchTuningSnapshot,
   runFit,
   runTune,
+  updateConfig,
+  uploadConfig,
   type WorkspaceStatus,
 } from "@/api/workspace";
 import {
@@ -51,11 +62,17 @@ import {
   whenWritesSettle,
 } from "@/hooks/useConfigWritePending";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { useJobIdParam } from "@/hooks/useJobIdParam";
+import { type UseJobIdParamResult, useJobIdParam } from "@/hooks/useJobIdParam";
+import { isTerminalStatus } from "@/hooks/useJobProgress";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useOpenWorkspace } from "@/hooks/useOpenWorkspace";
+import { useShownContents } from "@/hooks/useShownContents";
 import { useTuneRefusal } from "@/hooks/useTuneRefusal";
-import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
+import {
+  useWorkspaceLock,
+  type WorkspaceReturn,
+} from "@/hooks/useWorkspaceLock";
 import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
 import {
   isRefitRunning,
@@ -89,10 +106,59 @@ export function WorkspacePage() {
       </div>
     );
   }
-  return <Workspace />;
+  return <WorkspaceOpening />;
 }
 
-function Workspace() {
+function WorkspaceOpening() {
+  const { opened, reopen } = useOpenWorkspace();
+  const firstStatus = useRef<WorkspaceStatus | null>(null);
+  const lastToldJob = useRef<string | null>(null);
+  const lastReturn = useRef<WorkspaceReturn | null>(null);
+  if (opened) firstStatus.current ??= opened.status;
+  const selection = useJobIdParam({
+    fallbackJobId: firstStatus.current?.current_job_id,
+  });
+  const key = opened?.key;
+  const reopenWorkspace = useCallback(() => {
+    if (key !== undefined) reopen(key);
+  }, [key, reopen]);
+
+  if (!opened) {
+    return (
+      <div
+        role="status"
+        className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground"
+      >
+        Loading the Workspace...
+      </div>
+    );
+  }
+
+  return (
+    <Workspace
+      key={statusRequestOf(opened.status)}
+      openingStatus={opened.status}
+      selection={selection}
+      lastToldJob={lastToldJob}
+      lastReturn={lastReturn}
+      reopen={reopenWorkspace}
+    />
+  );
+}
+
+function Workspace({
+  openingStatus,
+  selection,
+  lastToldJob,
+  lastReturn,
+  reopen,
+}: {
+  openingStatus: WorkspaceStatus;
+  selection: UseJobIdParamResult;
+  lastToldJob: { current: string | null };
+  lastReturn: { current: WorkspaceReturn | null };
+  reopen: () => void;
+}) {
   const queryClient = useQueryClient();
   const [hasData, setHasData] = useState(false);
   const [task, setTask] = useState<string | null>(null);
@@ -102,56 +168,55 @@ function Workspace() {
 
   const isMobile = useMediaQuery(MOBILE_QUERY);
 
-  // Issue #363: probe the server on mount so the UI knows whether a
-  // previous session left data + config persisted. When ``has_data``
-  // is true, we flip the local ``hasData`` flag (via the same
-  // ``handleDataChanged`` callback the manual load path uses) and
-  // hand the snapshot to ``DataPanel.hydrateFromServer`` so the Path
-  // textbox / Target combobox / Column Settings / etc. all repopulate.
-  //
-  // P-0102 v3-24a: also expose ``current_job_id`` to ``useJobIdParam``
-  // as a fallback so a browser reload without ``?job_id=`` re-attaches
-  // the Workspace to the previously-running / -completed job.
-  //
-  // P-0129: the same status says which job locks the Workspace.
+  const {
+    jobId: currentJobId,
+    setJobId: setCurrentJobId,
+    pressLaunch,
+  } = selection;
+  const { shown, isMounted, ownsCache, stillCurrent, replaced, adopt, send } =
+    useShownContents(openingStatus.contents_id, reopen);
+  const skipFirstNoticeFor = useRef(lastToldJob.current);
+  const [loadingData, setLoadingData] = useState(false);
+  const loadInProgress = useRef(false);
+  const loadStatusFloor = useRef(0);
+  const comparedStatus = useRef(statusRequestOf(openingStatus));
+  const releaseLoadReads = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => releaseLoadReads.current?.(), []);
+
+  const observeStatus = useCallback(
+    (status: WorkspaceStatus) => {
+      const request = statusRequestOf(status);
+      if (
+        !isMounted() ||
+        loadInProgress.current ||
+        request <= Math.max(loadStatusFloor.current, comparedStatus.current)
+      ) {
+        return;
+      }
+      comparedStatus.current = request;
+      if (status.contents_id !== shown.current) reopen();
+    },
+    [isMounted, reopen, shown],
+  );
+
   const prepareUnlockRef = useRef<
-    (status: WorkspaceStatus) => Promise<() => void>
+    (status: WorkspaceStatus) => Promise<(() => void) | undefined>
   >(async () => () => {});
   const lock = useWorkspaceLock(
     useCallback((status) => prepareUnlockRef.current(status), []),
+    observeStatus,
+    loadStatusFloor.current,
+    lastReturn,
   );
-  const workspaceStatus = lock.status;
+  const workspaceStatus = lock.status ?? openingStatus;
   const running = lock.training;
-  // P-0127: the cached status can still name the job before the running
-  // one, and the fallback is used only once. So it takes the answer of this
-  // mount's own request; the rest of the page keeps using the cache.
-  const restorableJobId = lock.answeredSinceMount
-    ? (workspaceStatus?.current_job_id ?? null)
-    : null;
-
-  // Issue #101 + P-0102 v3-24a: hydrate currentJobId from the
-  // `?job_id=<id>` query param (deep-link / Jobs-page navigation)
-  // and fall back to ``workspaceStatus.current_job_id`` when the URL
-  // is empty (browser reload mid-run). The query-param name matches
-  // the convention established by InferencePage. `useJobIdParam`
-  // (B-8) owns URL→state sync. A job started or picked on this page stays
-  // selected until the URL changes (P-0129).
-  //
-  // Note on stale URL: after the user starts a fresh fit / tune via
-  // the Workspace UI, we intentionally do NOT rewrite `?job_id=` in
-  // the URL bar. If the user reloads the page in the middle of a new
-  // run, the URL still points at the previously-hydrated job — this
-  // matches the pre-Issue #101 behavior and we accept it consciously.
-  const { jobId: currentJobId, setJobId: setCurrentJobId } = useJobIdParam({
-    fallbackJobId: restorableJobId,
-  });
 
   useDocumentTitle(running ? "Running..." : null);
   const notify = useBackgroundNotification();
 
   const { data: uiSchema } = useUiSchema();
   const { data: config } = useConfig({
-    enabled: hasData || workspaceStatus?.has_data === true,
+    enabled: hasData || workspaceStatus.has_data,
     retry: false,
   });
   const {
@@ -180,14 +245,14 @@ function Workspace() {
   // path). Phase 4 routes user edits + undo/redo through the funnel,
   // so the wrapper-shaped cache entry now leaks into the next PUT.
   // P-0129: the data path in the server's config, as far as this page knows:
-  // read or written here. Another path later means another tab's data.
+  // read or written here.
   const serverPathRef = useRef<string | null>(null);
   // P-0131: take over a whole config the server holds, without sending
   // anything back: the panels, the page's task and the next launch mean it.
   const [configNumber, setConfigNumber] = useState(0);
   const showConfig = useCallback(
     (config: Record<string, unknown>, source: "answer" | "cached") => {
-      clearTuneRefusal();
+      if (!ownsCache()) return false;
       if (source === "answer") {
         // An older answer still on its way must not replace this one. The
         // cancel comes first: it puts back the state from before the read.
@@ -196,6 +261,8 @@ function Workspace() {
         queryClient.setQueryData(queryKeys.config(), config);
         renewTuningSnapshot(queryClient, config, taskBefore);
       }
+      if (!isMounted()) return true;
+      clearTuneRefusal();
       setConfigNumber((number) => number + 1);
       serverPathRef.current = dataPathOf(config);
       const panel = dataPanelRef.current;
@@ -204,7 +271,7 @@ function Workspace() {
       else setTask((config.task as string | undefined) ?? null);
       return true;
     },
-    [clearTuneRefusal, queryClient],
+    [clearTuneRefusal, isMounted, ownsCache, queryClient],
   );
   // Register the pending queue before the funnel's unmount cleanups run.
   useLayoutEffect(
@@ -213,25 +280,29 @@ function Workspace() {
     },
     [],
   );
+  const queueConfig = useRef(config);
+  if (ownsCache()) queueConfig.current = config;
   const writeFunnel = useConfigWriteFunnel({
     getCachedConfig: () =>
-      queryClient.getQueryData<Record<string, unknown>>(queryKeys.config()),
+      ownsCache()
+        ? queryClient.getQueryData<Record<string, unknown>>(queryKeys.config())
+        : queueConfig.current,
+    putConfig: (body) => send((id) => updateConfig(body, { shown: id })),
     // P-0110: the funnel only calls this on a 2xx, and a 2xx means the
     // backend saved the body. A rejection is a 422 the funnel reports as
     // `ok: false`, and its consumers re-fetch. P-0124: the answer's
     // `config` is the stored view; this is the only cache writer of the
     // funnel path, and a malformed answer leaves the cache untouched.
     onWriteCommitted: (saved, reason) => {
-      const replaced = REPLACING_REASONS.has(reason)
-        ? answeredConfig(saved)
-        : null;
-      if (replaced !== null) {
-        showConfig(replaced, "answer");
+      const answered = answeredConfig(saved);
+      if (answered !== null) queueConfig.current = answered;
+      if (!ownsCache()) return;
+      if (answered !== null && REPLACING_REASONS.has(reason)) {
+        showConfig(answered, "answer");
         return;
       }
       const taskBefore = cachedTask(queryClient);
       commitWriteAnswer(queryClient, saved);
-      const answered = answeredConfig(saved);
       if (answered !== null && answered.task !== taskBefore) {
         renewTuningSnapshot(queryClient, answered, taskBefore);
       }
@@ -258,6 +329,7 @@ function Workspace() {
   // snapshot of an older status over it.
   const hydrationRef = useRef<Promise<void> | null>(null);
   const handleDataChanged = useCallback(() => {
+    if (!isMounted() || !ownsCache()) return;
     clearTuneRefusal();
     setHasData(true);
     if (hydrationRef.current === null) {
@@ -267,7 +339,7 @@ function Workspace() {
       );
     }
     queryClient.invalidateQueries({ queryKey: queryKeys.config() });
-  }, [clearTuneRefusal, queryClient]);
+  }, [clearTuneRefusal, isMounted, ownsCache, queryClient]);
 
   // Issue #363: rehydrate the Data Panel exactly once after a reload
   // when the server reports a persisted snapshot. Subsequent runs are
@@ -281,8 +353,7 @@ function Workspace() {
         return Promise.resolve();
       }
       const data = config.data as Record<string, unknown> | undefined;
-      const path = dataPathOf(config);
-      if (!path) return Promise.resolve();
+      const path = status.data_ref.path;
       const shape = status.data_ref.shape;
       const hydration = panel
         .hydrateFromServer(
@@ -301,8 +372,6 @@ function Workspace() {
             filename: status.data_ref.filename,
             shape,
             asOf: statusRequestOf(status),
-            newPath:
-              serverPathRef.current !== null && path !== serverPathRef.current,
           },
         )
         // The columns, the split and the blocks of the config too, so a
@@ -311,8 +380,8 @@ function Workspace() {
           if (outcome === "failed") {
             throw new Error("the data could not be read");
           }
-          if (outcome === "replaced") return;
-          serverPathRef.current = path;
+          if (outcome === "replaced" || !isMounted() || !ownsCache()) return;
+          serverPathRef.current = dataPathOf(config);
           // The config may have been replaced since (P-0131).
           panel.alignWithServer(
             queryClient.getQueryData<Record<string, unknown>>(
@@ -329,14 +398,21 @@ function Workspace() {
       hydrationRef.current = hydration;
       return hydration;
     },
-    [queryClient],
+    [isMounted, ownsCache, queryClient],
   );
   useEffect(() => {
-    if (!workspaceStatus || !config) return;
+    if (
+      !config ||
+      loadInProgress.current ||
+      workspaceStatus.contents_id !== shown.current ||
+      statusRequestOf(workspaceStatus) <= loadStatusFloor.current
+    ) {
+      return;
+    }
     hydrate(workspaceStatus, config).catch((err) =>
       console.warn("Workspace rehydration failed:", err),
     );
-  }, [workspaceStatus, config, hydrate]);
+  }, [workspaceStatus, config, hydrate, shown]);
 
   // P-0129: whatever path the config has when a lock begins, an import of this
   // page included, is not news at the end of it.
@@ -353,28 +429,28 @@ function Workspace() {
   prepareUnlockRef.current = async (status) => {
     // An answer to a write from before the lock must not land after this.
     await whenWritesSettle(writeFunnel);
-    // Another client cleared the workspace, or loaded data whose path no config
-    // tells. Not so if this page has loaded data since that status: the next
-    // one will know it.
-    const showNoData = () => {
+    const stillCurrent = () =>
+      isMounted() &&
+      ownsCache() &&
+      !loadInProgress.current &&
+      statusRequestOf(status) > loadStatusFloor.current &&
+      status.contents_id === shown.current;
+    if (!stillCurrent()) return;
+    if (!status.has_data) {
       if (dataPanelRef.current?.clearData(statusRequestOf(status)) === false) {
         throw new Error("the status is older than the data");
       }
-      // Drop the config of the data that is gone. A page that never had any
-      // keeps its cache: dropping it would only fetch it again.
-      const cached = queryClient.getQueryData<Record<string, unknown>>(
-        queryKeys.config(),
-      );
-      const hadData = hydrationRef.current !== null || dataPathOf(cached);
+      const hadData = hydrationRef.current !== null || serverPathRef.current;
       hydrationRef.current = null;
       serverPathRef.current = null;
       setHasData(false);
       if (hadData) queryClient.removeQueries({ queryKey: queryKeys.config() });
       return () => {};
-    };
-    if (!status.has_data) return showNoData();
+    }
     const readConfig = async () => {
+      if (!stillCurrent()) throw new Error("the status is older than the data");
       await queryClient.cancelQueries({ queryKey: queryKeys.config() });
+      if (!stillCurrent()) throw new Error("the status is older than the data");
       return queryClient.fetchQuery({
         queryKey: queryKeys.config(),
         queryFn: ({ signal }) => fetchConfig({ signal }),
@@ -383,20 +459,7 @@ function Workspace() {
     };
     let fresh = await readConfig();
     for (;;) {
-      const path = dataPathOf(fresh);
-      // Another tab loaded other data, or saved a config for it: show that
-      // data. Data loaded here under a paused Tune is on the page already, and
-      // leaves the path of the config as it was.
-      const panel = dataPanelRef.current;
-      const otherData =
-        status.data_ref != null && panel?.showsData(status.data_ref) === false;
-      if (otherData && path === null) return showNoData();
-      if (
-        otherData ||
-        (path !== serverPathRef.current && path !== panel?.loadedPath)
-      ) {
-        hydrationRef.current = null;
-      }
+      if (!stillCurrent()) throw new Error("the status is older than the data");
       await hydrate(status, fresh);
       // Reading the data takes time, and another tab may have saved since.
       const now = await readConfig();
@@ -405,6 +468,7 @@ function Workspace() {
     }
     const config = fresh;
     return () => {
+      if (!stillCurrent()) return;
       serverPathRef.current = dataPathOf(config);
       dataPanelRef.current?.alignWithServer(config);
     };
@@ -421,61 +485,178 @@ function Workspace() {
   // body-less POST, which is backward-compatible with the server.
   const dataPanelRef = useRef<DataPanelHandle | null>(null);
 
-  const submitConfigOrUndefined = useCallback(async () => {
-    const handle = dataPanelRef.current;
-    if (!handle) return undefined;
-    try {
-      return await handle.getSubmitConfig();
-    } catch (err) {
-      // Fall through to body-less POST so the server still receives
-      // the run request; better to fit with ws.config than to cancel
-      // the user's click on a transient fetch failure. Warn via toast
-      // so the user understands why their latest Column Settings edits
-      // may not appear in the fitted model (race-fix observability,
-      // review feedback on P-0086).
-      toast.warning(
-        `Using last saved config for this run — live config unavailable (${getErrorMessage(err)})`,
-      );
-      return undefined;
-    }
-  }, []);
+  const { askAfterNow, isLocked, launch, recheck } = lock;
 
-  const { isLocked, launch, recheck } = lock;
-  // P-0129: the server refuses a write under the new job, so what the user
-  // changed just before a launch goes first.
   const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
+  const [loadedDataNumber, setLoadedDataNumber] = useState(0);
+  const loadedId = useRef<string | null>(null);
+
+  const takeLoadedConfig = useCallback(
+    async (id: string) => {
+      if (!isMounted() || !ownsCache()) return false;
+      const stored = await fetchConfig();
+      if (!isMounted() || !ownsCache()) return false;
+      const columns = { queryKey: queryKeys.columns() };
+      const tuning = { queryKey: queryKeys.tuningSnapshot() };
+      // An answer left by another opening of the old contents must not
+      // land between installing these caches and rendering the new data.
+      workspaceCacheContents.delete(queryClient);
+      const canFinish = () =>
+        isMounted() && !workspaceCacheContents.has(queryClient);
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: queryKeys.config() }),
+        queryClient.cancelQueries(columns),
+        queryClient.cancelQueries(tuning),
+      ]);
+      if (!canFinish()) return false;
+      queryClient.setQueryData(queryKeys.config(), stored);
+      const configRead = queryClient.getQueryState(queryKeys.config());
+      await Promise.allSettled([
+        queryClient.resetQueries(columns),
+        queryClient.resetQueries(tuning),
+      ]);
+      if (!canFinish()) return false;
+      await Promise.allSettled([
+        queryClient.getQueryData(columns.queryKey) ??
+          queryClient.fetchQuery({
+            ...columns,
+            queryFn: ({ signal }) => fetchColumns(undefined, signal),
+          }),
+        queryClient.getQueryData(tuning.queryKey) ??
+          queryClient.fetchQuery({
+            ...tuning,
+            queryFn: async ({ signal }) => ({
+              ...(await fetchTuningSnapshot({ signal })),
+              task: stored.task,
+            }),
+          }),
+      ]);
+      if (!canFinish()) return false;
+      releaseLoadReads.current = keepLoadReadsFresh(
+        configRead,
+        queryClient.getQueryState(columns.queryKey),
+      );
+      clearTuneRefusal();
+      setHasData(true);
+      hydrationRef.current = Promise.resolve();
+      serverPathRef.current = dataPathOf(stored);
+      setLoadedDataNumber((number) => number + 1);
+      setConfigNumber((number) => number + 1);
+      loadedId.current = id;
+      return true;
+    },
+    [clearTuneRefusal, isMounted, ownsCache, queryClient],
+  );
+
+  const loadData = useCallback(
+    async (perform: () => Promise<void>) => {
+      if (loadInProgress.current) return;
+      loadInProgress.current = true;
+      setLoadingData(true);
+      await whenWritesSettle(writeFunnelRef.current);
+      if (replaced.current || !ownsCache()) return;
+      if (!isMounted()) {
+        await perform();
+        return;
+      }
+      await replaceConfig(perform, () => {
+        // The query observers have enabled with the loaded cache states.
+        releaseLoadReads.current?.();
+        releaseLoadReads.current = null;
+        if (loadedId.current !== null) adopt(loadedId.current);
+        loadedId.current = null;
+        loadStatusFloor.current = askAfterNow();
+        loadInProgress.current = false;
+        setLoadingData(false);
+      });
+    },
+    [adopt, askAfterNow, isMounted, ownsCache, replaced, replaceConfig],
+  );
+
+  const importConfig = useCallback(
+    (file: File) => send((id) => uploadConfig(file, id)),
+    [send],
+  );
   const lockState = useMemo(
     () => ({
       ...lock.state,
       launch: <T,>(send: () => Promise<T>) =>
         launch(() => whenWritesSettle(writeFunnelRef.current), send),
-      replacing,
+      replacing: replacing || loadingData,
       replaceConfig,
+      loadingData,
+      loadData,
+      takeLoadedConfig,
+      loadedDataNumber,
+      importConfig,
+      isMounted,
+      stillCurrent,
       showConfig,
       configNumber,
     }),
-    [lock.state, launch, replacing, replaceConfig, showConfig, configNumber],
+    [
+      lock.state,
+      launch,
+      replacing,
+      replaceConfig,
+      loadingData,
+      loadData,
+      takeLoadedConfig,
+      loadedDataNumber,
+      importConfig,
+      isMounted,
+      stillCurrent,
+      showConfig,
+      configNumber,
+    ],
   );
   const startJob = useCallback(
     async (label: "Fit" | "Tune", run: typeof runFit) => {
+      if (loadInProgress.current || isLocked()) return;
       clearTuneRefusal();
-      if (isLocked()) return;
+      const selectLaunchedJob = pressLaunch();
       let sent: Record<string, unknown> | undefined;
+      let warning: string | undefined;
       try {
         const { job_id } = await launch(
           async () => {
             await whenWritesSettle(writeFunnelRef.current);
-            return submitConfigOrUndefined();
+            try {
+              return await dataPanelRef.current?.getSubmitConfig();
+            } catch (err) {
+              warning = getErrorMessage(err);
+              return undefined;
+            }
           },
-          (config) => {
+          async (config) => {
             sent = config;
-            return run(config);
+            const warn = () => {
+              if (warning !== undefined) {
+                toast.warning(
+                  `Using last saved config for this run — live config unavailable (${warning})`,
+                );
+              }
+            };
+            try {
+              const answer = await send((id) => run(config, id));
+              warn();
+              return answer;
+            } catch (err) {
+              if (!isWorkspaceReplaced(err)) warn();
+              throw err;
+            }
           },
         );
-        setCurrentJobId(job_id);
+        selectLaunchedJob(job_id);
       } catch (err) {
+        if (isWorkspaceReplaced(err)) return;
         const validationErrors = getValidationErrors(err);
-        if (label === "Tune" && validationErrors !== null && sent) {
+        if (
+          isMounted() &&
+          label === "Tune" &&
+          validationErrors !== null &&
+          sent
+        ) {
           refuse(validationErrors, sent);
         }
         toast.error(
@@ -487,14 +668,7 @@ function Workspace() {
         );
       }
     },
-    [
-      clearTuneRefusal,
-      isLocked,
-      launch,
-      refuse,
-      setCurrentJobId,
-      submitConfigOrUndefined,
-    ],
+    [clearTuneRefusal, isLocked, isMounted, launch, pressLaunch, refuse, send],
   );
   const handleFit = useCallback(() => startJob("Fit", runFit), [startJob]);
   const handleTune = useCallback(() => startJob("Tune", runTune), [startJob]);
@@ -510,7 +684,7 @@ function Workspace() {
   // UI re-syncs to whatever the backend kept.
   const handleApplyToFit = useCallback(
     async (fullConfig: Record<string, unknown>) => {
-      if (isWritePending(writeFunnel)) return; // P-0131, as Load Preset
+      if (loadInProgress.current || isWritePending(writeFunnel)) return;
       const result = await replaceConfig(async () => {
         const answer = await writeFunnel.enqueueWrite({
           kind: "replace",
@@ -524,6 +698,7 @@ function Workspace() {
         return answer;
       });
       if (!result.ok) {
+        if (result.error === "aborted") return;
         // BLUEPRINT §6.3: a 409 WORKSPACE_LOCKED is the quiet info toast
         // every other config writer shows.
         if (result.error === "locked") {
@@ -552,8 +727,17 @@ function Workspace() {
   // end only asks the server again.
   const handleJobDone = useCallback(() => {
     recheck();
+    const skip =
+      currentJobId !== null && currentJobId === skipFirstNoticeFor.current;
+    skipFirstNoticeFor.current = null;
+    if (skip) return;
+    // An unconfirmed cancel can report an end while the job still runs.
+    const job = currentJobId
+      ? queryClient.getQueryData<JobDetail>(queryKeys.job(currentJobId))
+      : undefined;
+    if (isTerminalStatus(job?.status)) lastToldJob.current = currentJobId;
     notify("LizyStudio", "Job completed");
-  }, [notify, recheck]);
+  }, [currentJobId, lastToldJob, notify, queryClient, recheck]);
 
   const handleJobStarted = useCallback(
     (childJobId: string) => {

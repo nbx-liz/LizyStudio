@@ -17,6 +17,7 @@ import {
   getErrorMessage,
   getValidationErrors,
   isWorkspaceLocked,
+  isWorkspaceReplaced,
   summarizeValidationErrors,
 } from "@/api/errors";
 import {
@@ -113,6 +114,11 @@ export function useModelPanelData({
     replacing,
     replaceConfig,
     showConfig,
+    loadingData,
+    loadedDataNumber,
+    importConfig,
+    isMounted,
+    stillCurrent,
   } = useWorkspaceLockState();
   const locked = running || configLocked;
   const history = useConfigHistory();
@@ -199,6 +205,14 @@ export function useModelPanelData({
     invalidateValidation();
     setErrors([]);
   }, [appliedConfigs, invalidateValidation]);
+
+  const clearHistory = history.clear;
+  useEffect(() => {
+    if (!loadedDataNumber) return;
+    clearHistory();
+    invalidateValidation();
+    setErrors([]);
+  }, [clearHistory, invalidateValidation, loadedDataNumber]);
 
   /** Validate the stored config a moment later, unless it changes first. */
   const validateSoon = useCallback(
@@ -351,25 +365,32 @@ export function useModelPanelData({
   // --------------------------------------------------------------------
   const handleImport = useCallback(
     async (file: File) => {
-      if (locked || isWritePending(writeFunnel)) return;
+      if (locked || replacing || isWritePending(writeFunnel)) return;
       try {
         const unusedPaths = await replaceConfig(async () => {
-          const result = await uploadConfig(file);
+          const result = await (importConfig ?? uploadConfig)(file);
+          const unusedPaths = unusedTunePaths(result.validation_errors);
+          const answered = answeredConfig(result);
+          if (isMounted?.() === false) {
+            if (answered !== null) showConfig(answered, "answer");
+            return unusedPaths;
+          }
           invalidateValidation();
           setErrors(result.validation_errors);
           // P-0131: the answer has the stored view, so nothing is read again.
-          const answered = answeredConfig(result);
           if (answered === null || !showConfig(answered, "answer")) {
             queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           }
-          return unusedTunePaths(result.validation_errors);
+          return unusedPaths;
         });
+        if (isMounted?.() === false && stillCurrent?.() === false) return;
         if (unusedPaths.length) {
           toast.warning(`Config imported. Not used: ${unusedPaths.join(", ")}`);
         } else {
           toast.success("Config imported");
         }
       } catch (err) {
+        if (isWorkspaceReplaced(err)) return;
         if (isWorkspaceLocked(err)) {
           toast.info(LOCKED_MESSAGE);
           onRefused();
@@ -381,8 +402,10 @@ export function useModelPanelData({
         if (validationErrors !== null) {
           // A refused import outranks any older validation: cancel the
           // pending timer and drop an in-flight result.
-          invalidateValidation();
-          setErrors(validationErrors);
+          if (isMounted?.() !== false) {
+            invalidateValidation();
+            setErrors(validationErrors);
+          }
           toast.error(
             `Import failed: ${summarizeValidationErrors(validationErrors)}`,
           );
@@ -393,12 +416,16 @@ export function useModelPanelData({
     },
     [
       queryClient,
+      importConfig,
       invalidateValidation,
+      isMounted,
       locked,
       onRefused,
+      replacing,
       writeFunnel,
       replaceConfig,
       showConfig,
+      stillCurrent,
     ],
   );
 
@@ -426,6 +453,7 @@ export function useModelPanelData({
       viaFunnel: boolean;
       answered: Record<string, unknown> | null;
       error?: unknown;
+      aborted?: boolean;
     }> => {
       if (writeFunnel) {
         const result = await writeFunnel.enqueueWrite({
@@ -445,6 +473,7 @@ export function useModelPanelData({
               ok: false,
               viaFunnel: true,
               answered: null,
+              aborted: result.error === "aborted",
               error: result.error === "locked" ? result : result.details,
             };
       }
@@ -495,16 +524,16 @@ export function useModelPanelData({
   // early if called then, so no other write can interleave between the
   // snapshot read and this commit.
   const handleUndo = useCallback(async () => {
-    if (locked || isWritePending(writeFunnel)) return;
+    if (locked || replacing || isWritePending(writeFunnel)) return;
     const prev = history.peekUndo();
     if (!prev) return;
     // P-0122 change 2: an entry without Tune state switches it off.
     const body = withTuningOffIfAbsent(prev);
-    const { ok, viaFunnel, answered, error } = await replaceConfig(() =>
-      sendThroughFunnelOrLegacy(body, "undo"),
+    const { ok, viaFunnel, answered, error, aborted } = await replaceConfig(
+      () => sendThroughFunnelOrLegacy(body, "undo"),
     );
     if (!ok) {
-      reportHistoryFailure("Undo", error);
+      if (!aborted) reportHistoryFailure("Undo", error);
       return;
     }
     history.undo();
@@ -528,21 +557,22 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     locked,
+    replacing,
     replaceConfig,
     invalidateValidation,
   ]);
 
   const handleRedo = useCallback(async () => {
-    if (locked || isWritePending(writeFunnel)) return;
+    if (locked || replacing || isWritePending(writeFunnel)) return;
     const next = history.peekRedo();
     if (!next) return;
     // P-0122 change 2: an entry without Tune state switches it off.
     const body = withTuningOffIfAbsent(next);
-    const { ok, viaFunnel, answered, error } = await replaceConfig(() =>
-      sendThroughFunnelOrLegacy(body, "redo"),
+    const { ok, viaFunnel, answered, error, aborted } = await replaceConfig(
+      () => sendThroughFunnelOrLegacy(body, "redo"),
     );
     if (!ok) {
-      reportHistoryFailure("Redo", error);
+      if (!aborted) reportHistoryFailure("Redo", error);
       return;
     }
     history.redo();
@@ -562,6 +592,7 @@ export function useModelPanelData({
     reportHistoryFailure,
     writeFunnel,
     locked,
+    replacing,
     replaceConfig,
     invalidateValidation,
   ]);
@@ -583,7 +614,7 @@ export function useModelPanelData({
       // Owner ruling (PR #781 round 2): no preset load while a config
       // write is pending, so its single write cannot coalesce with or
       // queue behind another one; the menu is disabled then too.
-      if (locked || isWritePending(writeFunnel)) return;
+      if (locked || replacing || isWritePending(writeFunnel)) return;
       const preset = loadPreset(name);
       if (!preset) return;
       // Issue #276: presets intentionally omit data-bound fields (path,
@@ -635,6 +666,7 @@ export function useModelPanelData({
       queryClient,
       writeFunnel,
       locked,
+      replacing,
       replaceConfig,
     ],
   );
@@ -648,7 +680,11 @@ export function useModelPanelData({
   // values default to "error" via ``isBlockingError``.
   const blockingErrors = errors.filter(isBlockingError);
   const fitEnabled =
-    hasData && !!config && !locked && blockingErrors.length === 0;
+    hasData &&
+    !!config &&
+    !locked &&
+    !loadingData &&
+    blockingErrors.length === 0;
   const allowEmptySpace =
     uiSchema?.capabilities?.tune?.allow_empty_space === true;
   const tuningSpace = (
@@ -673,6 +709,7 @@ export function useModelPanelData({
     emptyChoiceKeys.length === 0;
 
   const disabledReason = (() => {
+    if (loadingData) return "Loading data...";
     if (running) return "A job is currently running";
     if (paused) return "A Tune is paused";
     if (locked) return null; // for a moment, until the server has answered

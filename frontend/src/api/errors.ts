@@ -65,6 +65,15 @@ export function isWorkspaceLocked(err: unknown): boolean {
   );
 }
 
+/** True when a named request was refused because the contents changed. */
+export function isWorkspaceReplaced(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    getErrorCode(err) === "WORKSPACE_REPLACED"
+  );
+}
+
 /**
  * The `validation_errors` of a 422 `VALIDATION_ERROR` Problem Details body
  * (P-0110), or `null` when `err` is any other failure. A blocking config
