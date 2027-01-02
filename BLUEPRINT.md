@@ -2636,7 +2636,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 **Workspace 画面の lock (P-0129):** 画面は、どう開いたかに関係なく、`GET /api/workspace/status` の `active_job` で lock する（`useWorkspaceLock`）。
 
 - **lock の間:** `active_job` があるとき。加えて、画面が知りようのない間も lock する。画面を開いてから最初の status の答えまで、起動を送ってから、その答えのあとに送った status の答えまで、`WORKSPACE_LOCKED` を受けてから、そのあとに送った status の答えまで。答えの新旧は、request を送った順番で決める。
-- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても、前の request に答えがなくても続け、最初に来た答えを使う（答え待ちは 4 本までで、古い 2 本と新しい 2 本を残す。2 本目は 30 秒で打ち切り、その時間は打ち切るたびに 2 倍にする。最初の 1 本は打ち切らない）。lock でなければ定期的には取り直さない。window に戻ったときは 1 度取り直し、失敗するか答えがなければ、答えが 1 つ来るまで同じ間隔で続ける（P-0143）。
+- **status の取り直し:** lock の間だけ 2 秒ごと。失敗しても、前の request に答えがなくても続け、最初に来た答えを使う（答え待ちは 4 本までで、古い 2 本と新しい 2 本を残す。2 本目は 30 秒で打ち切り、その時間は打ち切るたびに 2 倍にする。最初の 1 本は打ち切らない）。lock でなければ定期的には取り直さない。window に戻ったときは 1 度取り直し（離れる動きをはさまずに 1 秒以内に続く `focus` と `visibilitychange` は、1 回の戻りと数える）、失敗するか答えがなければ、答えが 1 つ来るまで同じ間隔で続ける（P-0143）。
 - **止めるもの:** Data と Model の欄の入力、Undo / Redo、Preset の読み込み、Import、Apply to Fit、Fit / Tune、Re-tune / Resume、ショートカット。`paused` の間は、データの読み込みだけを使える。結果の表示、別の job の選択、Export、Raw Config、Preset の保存は止めない。
 - **config の送信:** lock の間は write funnel が何も送らない。自動の保存は、通知も出さずに待つ。画面が知る前に送って `WORKSPACE_LOCKED` で断られた自動の保存も通知しない。ユーザーの編集が断られたときは 1 回だけ通知する。起動（Fit / Tune / Re-tune / Resume）は、直前の編集の保存を待ってから送る。待つ間に別の job が分かるか、その保存が `WORKSPACE_LOCKED` で断られたら、起動しない。
 - **解けるとき:** 送信中の書き込みが終わるのを待ち、server の config を取り直し、画面の選択（データ、target、列、CV）をそれに合わせてから入力を戻す。取り直しに失敗したら、lock のまま 2 秒ごとにやり直す。その間、job がなければデータの読み込みだけを使える（preview を返せないデータでは、やり直しても直らないため）。読み込めば lock が解け、選択は server の config のものになる。config に保存する path は、欄に入力した文字ではなく、画面に出ているデータの path。別の tab がデータを入れ替えたことは、status の `contents_id` の違いで分かる。file 名と行・列数が同じでも分かる。違えば、合わせずに、いまの中身で開き直す（下の P-0143）。データを読み終えたら config をもう一度取り直し、別の tab の保存で変わっていれば合わせ直す。server にデータがなければ、画面のデータと選択も消す。合わせただけでは何も保存しない。足りない項目の補完（metrics など）だけが、そのあとに保存される。
@@ -2646,7 +2646,7 @@ Workspace の `workspace_result` は完了時に自動更新される。
 **Workspace 画面と中身の名前 (P-0143):** 開いた Workspace は、開いたときの `contents_id` を 1 つ持ち、config の書き込み、Import、Fit / Tune のすべてに header `X-Workspace-Contents` で載せる（`useShownContents`）。画面が送る名前は、見せている中身より新しくならない（INV-WC2）。
 
 - **開くとき:** まず status を読み、答えが来るまで「Loading the Workspace...」だけを出す（`useOpenWorkspace`）。失敗しても、答えのない要求が残っていても、読み直す。`refit_running` が true なら、false になるまで待つ。config、列、Tune の設定の cache が別の中身のものなら、開く前に捨てる。
-- **切り替え:** `WORKSPACE_REPLACED` で断られるか、status が別の名前を返したら、info の toast 「The Workspace has changed. Showing its current data and settings.」を 1 つ出し、server のいまの中身で開き直す。断られた編集は残らない。選んでいる job は替わらない。離れた Workspace があとで断られても、開き直しも toast も起こさない。
+- **切り替え:** `WORKSPACE_REPLACED` で断られるか、status が別の名前を返したら、info の toast 「The Workspace has changed. Showing its current data and settings.」を 1 つ出し、server のいまの中身で開き直す。断られた編集は残らない。選んでいる job は替わらない。離れた Workspace があとで `WORKSPACE_REPLACED` で断られても、開き直しも toast も起こさない。離れる前に始めた Fit、Tune、Import、データの読み込みが、ほかの理由で断られたり失敗したりしたときは、離れたあとも通知する。Import と読み込みの成功も通知するが、別の中身で開いたあとなら通知しない。
 - **データの path:** status の `data_ref.path` から取る。config が別の path を持っていても、path を持たなくても、読み込まれているデータを見せる。
 - **自分の読み込み:** 送りかけの書き込みが終わってから送る。結果を見せ終わるまで、入力、Undo / Redo、Import、別の読み込み、Fit / Tune（ショートカットを含む）を使えない。見せ終わったら、答えの `contents_id` に替え、Undo の履歴と書きかけの入力を捨てる。そのあと status を 1 度確かめ、別の名前なら切り替える。
 
