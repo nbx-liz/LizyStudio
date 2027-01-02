@@ -67,6 +67,7 @@ export function useWorkspaceLock(
   const lockedRef = useRef(true);
   const returnFloor = useRef<number | null>(null);
   const leftSinceReturn = useRef(false);
+  const lastReturn = useRef<{ event: string; time: number } | null>(null);
   /** Counts every sign of another job; the job may have ended since. */
   const rivalsRef = useRef(0);
   const receiveStatus = useCallback(
@@ -122,22 +123,40 @@ export function useWorkspaceLock(
     void refetch({ cancelRefetch: returnFloor.current === null });
   }, [refetch]);
 
+  // The handover compares only answers to requests sent after this floor.
+  const askAfterNow = useCallback(() => {
+    const request = lastStatusRequest();
+    if (mounted.current) {
+      returnFloor.current = request;
+      void refetch();
+    }
+    return request;
+  }, [refetch]);
+
   useEffect(() => {
-    const checkReturn = () => {
+    const checkReturn = ({ type }: Event) => {
       if (!mounted.current) return;
+      const time = performance.now();
+      const previous = lastReturn.current;
+      if (previous && previous.event !== type && time - previous.time < 1000) {
+        lastReturn.current = null;
+        return;
+      }
       // Focus and visibility can both ask while the same query is pending.
       const alreadyAsking = returnFloor.current !== null;
       if (alreadyAsking && !leftSinceReturn.current) return;
+      lastReturn.current = { event: type, time };
       leftSinceReturn.current = false;
       returnFloor.current = lastStatusRequest();
       void refetch({ cancelRefetch: !alreadyAsking });
     };
     const onLeave = () => {
       leftSinceReturn.current = true;
+      lastReturn.current = null;
     };
-    const onVisibilityChange = () => {
+    const onVisibilityChange = (event: Event) => {
       if (document.visibilityState === "hidden") onLeave();
-      else checkReturn();
+      else checkReturn(event);
     };
     window.addEventListener("focus", checkReturn);
     window.addEventListener("blur", onLeave);
@@ -299,7 +318,6 @@ export function useWorkspaceLock(
 
   return {
     status,
-    receiveStatus,
     /** P-0127: true once this mount's own status request was answered. */
     answeredSinceMount: isSuccess && isFetchedAfterMount,
     state,
@@ -309,5 +327,6 @@ export function useWorkspaceLock(
     lockNumber,
     launch,
     recheck,
+    askAfterNow,
   };
 }

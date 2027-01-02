@@ -74,6 +74,7 @@ const initial = () => ({
   refitRunning: false,
   statusReads: 0,
   currentJobId: null as string | null,
+  launchJobId: "job_mine",
   config: copy(CONFIG) as Config,
   active: null as Holder,
   hasData: true,
@@ -85,6 +86,7 @@ const initial = () => ({
   columnsFail: false,
   /** The config of the next import, when it is another one. */
   imported: null as Config | null,
+  importWarnings: [] as ValidationEntry[],
   /** Values of every column, as the server lists them: strings, cut off. */
   values: ["p1", "p2", "p3"],
   status: "ok" as "ok" | "fails" | "never",
@@ -183,7 +185,7 @@ const launch =
       }
       throw validationProblem(server.refusal);
     }
-    const answer = start("job_mine", call);
+    const answer = start(server.launchJobId, call);
     await gates.get(`${call} answer`);
     return answer;
   };
@@ -259,8 +261,9 @@ export const workspaceApi = {
     await send("import", undefined, shown);
     if (server.imported) server.config = copy(server.imported);
     const config = copy(server.config);
+    const validation_errors = copy(server.importWarnings);
     await gates.get("import answer");
-    return { config, validation_errors: [] };
+    return { config, validation_errors };
   },
   loadDataFromPath: async (path: string) => {
     server.sent.push({ call: "load", body: path });
@@ -276,10 +279,12 @@ export const workspaceApi = {
   },
   runFit: launch("fit"),
   runTune: launch("tune"),
-  fetchPreview: async () => ({
-    columns: ["a"],
-    data: [{ a: server.firstCell }],
-  }),
+  fetchPreview: async () => {
+    const answer = { columns: ["a"], data: [{ a: server.firstCell }] };
+    const gate = gates.get("preview");
+    if (gate) await gate;
+    return answer;
+  },
   fetchColumns: async () => {
     const columns = server.columns; // as asked, however late the answer
     await gates.get("columns");

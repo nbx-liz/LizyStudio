@@ -7,6 +7,7 @@ export function useShownContents(initialId: string, reopen: () => void) {
   const client = useQueryClient();
   const shown = useRef(initialId);
   const mounted = useRef(false);
+  const replaced = useRef(false);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -18,6 +19,18 @@ export function useShownContents(initialId: string, reopen: () => void) {
   const isMounted = useCallback(() => mounted.current, []);
   const ownsCache = useCallback(
     () => workspaceCacheContents.get(client) === shown.current,
+    [client],
+  );
+  const stillCurrent = useCallback(
+    (loadedId?: string) => {
+      const cached = workspaceCacheContents.get(client);
+      // The load's own handover can leave the cache unnamed.
+      return (
+        cached === shown.current ||
+        (loadedId !== undefined &&
+          (cached === undefined || cached === loadedId))
+      );
+    },
     [client],
   );
   const adopt = useCallback(
@@ -33,12 +46,15 @@ export function useShownContents(initialId: string, reopen: () => void) {
       try {
         return await request(shown.current);
       } catch (err) {
-        if (mounted.current && isWorkspaceReplaced(err)) reopen();
+        if (mounted.current && isWorkspaceReplaced(err)) {
+          replaced.current = true;
+          reopen();
+        }
         throw err;
       }
     },
     [reopen],
   );
 
-  return { shown, isMounted, ownsCache, adopt, send };
+  return { shown, isMounted, ownsCache, stillCurrent, replaced, adopt, send };
 }

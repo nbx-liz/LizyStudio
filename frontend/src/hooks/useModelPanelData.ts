@@ -118,6 +118,7 @@ export function useModelPanelData({
     loadedDataNumber,
     importConfig,
     isMounted,
+    stillCurrent,
   } = useWorkspaceLockState();
   const locked = running || configLocked;
   const history = useConfigHistory();
@@ -368,27 +369,25 @@ export function useModelPanelData({
       try {
         const unusedPaths = await replaceConfig(async () => {
           const result = await (importConfig ?? uploadConfig)(file);
+          const unusedPaths = unusedTunePaths(result.validation_errors);
+          if (isMounted?.() === false) return unusedPaths;
           const answered = answeredConfig(result);
-          if (isMounted?.() === false) {
-            if (answered !== null) showConfig(answered, "answer");
-            return null;
-          }
           invalidateValidation();
           setErrors(result.validation_errors);
           // P-0131: the answer has the stored view, so nothing is read again.
           if (answered === null || !showConfig(answered, "answer")) {
             queryClient.invalidateQueries({ queryKey: queryKeys.config() });
           }
-          return unusedTunePaths(result.validation_errors);
+          return unusedPaths;
         });
-        if (unusedPaths === null || isMounted?.() === false) return;
+        if (isMounted?.() === false && stillCurrent?.() === false) return;
         if (unusedPaths.length) {
           toast.warning(`Config imported. Not used: ${unusedPaths.join(", ")}`);
         } else {
           toast.success("Config imported");
         }
       } catch (err) {
-        if (isWorkspaceReplaced(err) || isMounted?.() === false) return;
+        if (isWorkspaceReplaced(err)) return;
         if (isWorkspaceLocked(err)) {
           toast.info(LOCKED_MESSAGE);
           onRefused();
@@ -400,8 +399,10 @@ export function useModelPanelData({
         if (validationErrors !== null) {
           // A refused import outranks any older validation: cancel the
           // pending timer and drop an in-flight result.
-          invalidateValidation();
-          setErrors(validationErrors);
+          if (isMounted?.() !== false) {
+            invalidateValidation();
+            setErrors(validationErrors);
+          }
           toast.error(
             `Import failed: ${summarizeValidationErrors(validationErrors)}`,
           );
@@ -421,6 +422,7 @@ export function useModelPanelData({
       writeFunnel,
       replaceConfig,
       showConfig,
+      stillCurrent,
     ],
   );
 

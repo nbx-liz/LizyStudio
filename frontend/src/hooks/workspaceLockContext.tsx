@@ -41,6 +41,7 @@ export interface WorkspaceLockState {
   loadedDataNumber?: number;
   importConfig?: typeof uploadConfig;
   isMounted?: () => boolean;
+  stillCurrent?: (loadedId?: string) => boolean;
   /** P-0131: run such an operation (see `useConfigReplacement`). */
   replaceConfig: <T>(write: () => Promise<T>) => Promise<T>;
   /**

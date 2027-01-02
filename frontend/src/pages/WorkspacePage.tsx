@@ -20,8 +20,6 @@ import { statusRequestOf, useConfig, useUiSchema } from "@/api/queries";
 import {
   cachedTask,
   keepLoadReadsFresh,
-  lastStatusRequest,
-  readWorkspaceStatus,
   renewTuningSnapshot,
   workspaceCacheContents,
 } from "@/api/queries/useWorkspace";
@@ -109,6 +107,7 @@ export function WorkspacePage() {
 function WorkspaceOpening() {
   const { opened, reopen } = useOpenWorkspace();
   const firstStatus = useRef<WorkspaceStatus | null>(null);
+  const lastToldJob = useRef<string | null>(null);
   if (opened) firstStatus.current ??= opened.status;
   const selection = useJobIdParam({
     fallbackJobId: firstStatus.current?.current_job_id,
@@ -134,6 +133,7 @@ function WorkspaceOpening() {
       key={statusRequestOf(opened.status)}
       openingStatus={opened.status}
       selection={selection}
+      lastToldJob={lastToldJob}
       reopen={reopenWorkspace}
     />
   );
@@ -142,10 +142,12 @@ function WorkspaceOpening() {
 function Workspace({
   openingStatus,
   selection,
+  lastToldJob,
   reopen,
 }: {
   openingStatus: WorkspaceStatus;
   selection: UseJobIdParamResult;
+  lastToldJob: { current: string | null };
   reopen: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -160,25 +162,17 @@ function Workspace({
   const {
     jobId: currentJobId,
     setJobId: setCurrentJobId,
-    selectionCount,
+    pressLaunch,
   } = selection;
-  const { shown, isMounted, ownsCache, adopt, send } = useShownContents(
-    openingStatus.contents_id,
-    reopen,
-  );
+  const { shown, isMounted, ownsCache, stillCurrent, replaced, adopt, send } =
+    useShownContents(openingStatus.contents_id, reopen);
+  const skipFirstNoticeFor = useRef(lastToldJob.current);
   const [loadingData, setLoadingData] = useState(false);
   const loadInProgress = useRef(false);
   const loadStatusFloor = useRef(0);
   const comparedStatus = useRef(statusRequestOf(openingStatus));
-  const checkingLoad = useRef<AbortController | null>(null);
   const releaseLoadReads = useRef<(() => void) | null>(null);
-  useLayoutEffect(
-    () => () => {
-      checkingLoad.current?.abort();
-      releaseLoadReads.current?.();
-    },
-    [],
-  );
+  useLayoutEffect(() => () => releaseLoadReads.current?.(), []);
 
   const observeStatus = useCallback(
     (status: WorkspaceStatus) => {
@@ -191,7 +185,6 @@ function Workspace({
         return;
       }
       comparedStatus.current = request;
-      checkingLoad.current?.abort();
       if (status.contents_id !== shown.current) reopen();
     },
     [isMounted, reopen, shown],
@@ -445,6 +438,7 @@ function Workspace({
       return () => {};
     }
     const readConfig = async () => {
+      if (!stillCurrent()) throw new Error("the status is older than the data");
       await queryClient.cancelQueries({ queryKey: queryKeys.config() });
       if (!stillCurrent()) throw new Error("the status is older than the data");
       return queryClient.fetchQuery({
@@ -481,7 +475,7 @@ function Workspace({
   // body-less POST, which is backward-compatible with the server.
   const dataPanelRef = useRef<DataPanelHandle | null>(null);
 
-  const { isLocked, launch, receiveStatus, recheck } = lock;
+  const { askAfterNow, isLocked, launch, recheck } = lock;
 
   const { replacing, replaceConfig } = useConfigReplacement(writeFunnelRef);
   const [loadedDataNumber, setLoadedDataNumber] = useState(0);
@@ -545,43 +539,28 @@ function Workspace({
   );
 
   const loadData = useCallback(
-    async (load: () => Promise<void>) => {
+    async (perform: () => Promise<void>) => {
       if (loadInProgress.current) return;
       loadInProgress.current = true;
-      checkingLoad.current?.abort();
       setLoadingData(true);
       await whenWritesSettle(writeFunnelRef.current);
-      if (!isMounted() || !ownsCache()) return;
-      await replaceConfig(load, () => {
+      if (replaced.current || !ownsCache()) return;
+      if (!isMounted()) {
+        await perform();
+        return;
+      }
+      await replaceConfig(perform, () => {
         // The query observers have enabled with the loaded cache states.
         releaseLoadReads.current?.();
         releaseLoadReads.current = null;
         if (loadedId.current !== null) adopt(loadedId.current);
         loadedId.current = null;
-        loadStatusFloor.current = lastStatusRequest();
+        loadStatusFloor.current = askAfterNow();
         loadInProgress.current = false;
         setLoadingData(false);
-        const controller = new AbortController();
-        checkingLoad.current = controller;
-        void readWorkspaceStatus(controller.signal)
-          .then((answer) => {
-            if (controller.signal.aborted) return;
-            receiveStatus(answer);
-            const cached = queryClient.getQueryData<WorkspaceStatus>(
-              queryKeys.workspaceStatus(),
-            );
-            if (!cached || statusRequestOf(cached) < statusRequestOf(answer)) {
-              queryClient.setQueryData(queryKeys.workspaceStatus(), answer);
-            }
-          })
-          .catch((err) => {
-            if (!controller.signal.aborted) {
-              console.warn("Workspace status after loading:", err);
-            }
-          });
       });
     },
-    [adopt, isMounted, ownsCache, queryClient, receiveStatus, replaceConfig],
+    [adopt, askAfterNow, isMounted, ownsCache, replaced, replaceConfig],
   );
 
   const importConfig = useCallback(
@@ -601,6 +580,7 @@ function Workspace({
       loadedDataNumber,
       importConfig,
       isMounted,
+      stillCurrent,
       showConfig,
       configNumber,
     }),
@@ -615,6 +595,7 @@ function Workspace({
       loadedDataNumber,
       importConfig,
       isMounted,
+      stillCurrent,
       showConfig,
       configNumber,
     ],
@@ -623,7 +604,7 @@ function Workspace({
     async (label: "Fit" | "Tune", run: typeof runFit) => {
       if (loadInProgress.current || isLocked()) return;
       clearTuneRefusal();
-      const selectionAtPress = selectionCount();
+      const selectLaunchedJob = pressLaunch();
       let sent: Record<string, unknown> | undefined;
       let warning: string | undefined;
       try {
@@ -656,11 +637,16 @@ function Workspace({
             }
           },
         );
-        if (selectionAtPress === selectionCount()) setCurrentJobId(job_id);
+        selectLaunchedJob(job_id);
       } catch (err) {
-        if (isWorkspaceReplaced(err) || !isMounted()) return;
+        if (isWorkspaceReplaced(err)) return;
         const validationErrors = getValidationErrors(err);
-        if (label === "Tune" && validationErrors !== null && sent) {
+        if (
+          isMounted() &&
+          label === "Tune" &&
+          validationErrors !== null &&
+          sent
+        ) {
           refuse(validationErrors, sent);
         }
         toast.error(
@@ -672,16 +658,7 @@ function Workspace({
         );
       }
     },
-    [
-      clearTuneRefusal,
-      isLocked,
-      isMounted,
-      launch,
-      refuse,
-      selectionCount,
-      send,
-      setCurrentJobId,
-    ],
+    [clearTuneRefusal, isLocked, isMounted, launch, pressLaunch, refuse, send],
   );
   const handleFit = useCallback(() => startJob("Fit", runFit), [startJob]);
   const handleTune = useCallback(() => startJob("Tune", runTune), [startJob]);
@@ -740,8 +717,13 @@ function Workspace({
   // end only asks the server again.
   const handleJobDone = useCallback(() => {
     recheck();
+    const skip =
+      currentJobId !== null && currentJobId === skipFirstNoticeFor.current;
+    skipFirstNoticeFor.current = null;
+    if (skip) return;
+    lastToldJob.current = currentJobId;
     notify("LizyStudio", "Job completed");
-  }, [notify, recheck]);
+  }, [currentJobId, lastToldJob, notify, recheck]);
 
   const handleJobStarted = useCallback(
     (childJobId: string) => {

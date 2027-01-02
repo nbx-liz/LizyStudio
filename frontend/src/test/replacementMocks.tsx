@@ -6,7 +6,7 @@
  */
 import { useRef } from "react";
 import { vi } from "vitest";
-import type { JobDetail, TuneResult } from "@/api/types";
+import type { JobDetail, TuneResult, ValidationEntry } from "@/api/types";
 import { useWorkspaceLockState } from "@/hooks/workspaceLockContext";
 import { makeJob } from "./helpers";
 import { validationProblem } from "./problemDetails";
@@ -88,7 +88,12 @@ function withTuning(sent: Config, before: Config): Config {
   return kept === null || kept === undefined ? rest : { ...rest, tuning: kept };
 }
 
-async function answer(write: () => Promise<{ config: unknown }>) {
+async function answer(
+  write: () => Promise<{
+    config: unknown;
+    validation_errors: ValidationEntry[];
+  }>,
+) {
   const before = server.config;
   if (page.outcome === "locked") server.rival = true;
   const id = server.contentsId;
@@ -103,7 +108,7 @@ async function answer(write: () => Promise<{ config: unknown }>) {
   server.config = page.stored(withTuning(saved.config as Config, before));
   const config = copy(server.config);
   await page.slowAnswer;
-  return { config, validation_errors: [] };
+  return { config, validation_errors: saved.validation_errors };
 }
 
 const textOf = (file: File) =>

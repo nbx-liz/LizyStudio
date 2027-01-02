@@ -53,8 +53,8 @@ export interface UseJobIdParamOptions {
 
 export interface UseJobIdParamResult {
   jobId: string | null;
-  /** Changes on every local selection or change to the URL's job. */
-  selectionCount: () => number;
+  /** Select the returned job if this launch still has priority. */
+  pressLaunch: () => (jobId: string) => void;
   /**
    * Update the job id. Pass `{ writeUrl: true }` to also push the new
    * value through `setSearchParams` (or clear the param if `next` is
@@ -93,7 +93,6 @@ export function useJobIdParam(
     if (urlParamRef.current !== urlParam) selections.current += 1;
     urlParamRef.current = urlParam;
   }, [urlParam]);
-  const selectionCount = useCallback(() => selections.current, []);
   const replacedParamRef = useRef<string | null | undefined>(undefined);
 
   // Re-sync state when the URL param changes after mount (e.g. user
@@ -122,17 +121,35 @@ export function useJobIdParam(
     setJobIdState(fallbackJobId);
   }, [urlParam, filter, fallbackJobId]);
 
+  const selectLocal = useCallback((next: string | null) => {
+    fallbackConsumedRef.current = true;
+    setJobIdState(next);
+    replacedParamRef.current = next === null ? undefined : urlParamRef.current;
+  }, []);
+
+  const presses = useRef(0);
+  const selectedPress = useRef(0);
+  const pressLaunch = useCallback(() => {
+    const press = ++presses.current;
+    const selection = selections.current;
+    return (jobId: string) => {
+      if (selection !== selections.current || press <= selectedPress.current) {
+        return;
+      }
+      selectedPress.current = press;
+      selectLocal(jobId);
+    };
+  }, [selectLocal]);
+
   const setJobId = useCallback(
     (next: string | null, opts?: { writeUrl?: boolean }) => {
       // Lock the fallback latch on any explicit user write so a later
       // workspaceStatus refetch cannot re-hydrate after the user
       // intentionally cleared or replaced the id.
       selections.current += 1;
-      fallbackConsumedRef.current = true;
-      setJobIdState(next);
-      replacedParamRef.current =
-        opts?.writeUrl || next === null ? undefined : urlParamRef.current;
+      selectLocal(next);
       if (opts?.writeUrl) {
+        replacedParamRef.current = undefined;
         setSearchParams(
           (prev) => {
             const sp = new URLSearchParams(prev);
@@ -147,8 +164,8 @@ export function useJobIdParam(
         );
       }
     },
-    [setSearchParams],
+    [selectLocal, setSearchParams],
   );
 
-  return { jobId, setJobId, selectionCount };
+  return { jobId, setJobId, pressLaunch };
 }

@@ -135,26 +135,38 @@ export function useDataLoad({
     if (loadsRef.current.running > 0 || loadingIsOff()) return;
     const perform = async () => {
       if (lockRef.current.dataLocked) return;
+      const mounted = () => lockRef.current.isMounted?.() !== false;
       keptRef.current = false;
       loadsRef.current.begun += 1;
       loadsRef.current.running += 1;
-      setLoading(true);
+      if (mounted()) setLoading(true);
       try {
         const { data_ref, contents_id } = await request();
-        if (lockRef.current.isMounted?.() === false) return;
-        accept(data_ref, data_ref.path);
         const shape: [number, number] = [
           data_ref.shape[0] ?? 0,
           data_ref.shape[1] ?? 0,
         ];
+        const finishIfDeparted = () => {
+          if (mounted()) return false;
+          if (lockRef.current.stillCurrent?.(contents_id) !== false) {
+            toast.success(success(shape));
+          }
+          return true;
+        };
+        if (finishIfDeparted()) return;
+        accept(data_ref, data_ref.path);
         setShape(shape);
         if (showUploadPath) putPath(data_ref.path);
         const prev = await fetchPreview(5);
+        if (finishIfDeparted()) return;
         setPreview(prev);
         const cols = await fetchColumns();
+        if (finishIfDeparted()) return;
         const takeConfig = lockRef.current.takeLoadedConfig;
-        if (takeConfig && !(await takeConfig(contents_id))) return;
-        if (lockRef.current.isMounted?.() === false) return;
+        if (takeConfig) {
+          const taken = await takeConfig(contents_id);
+          if (finishIfDeparted() || !taken) return;
+        }
 
         onColumnsLoaded(
           cols.columns,
@@ -166,12 +178,10 @@ export function useDataLoad({
         if (!takeConfig) onDataChanged();
         toast.success(success(shape));
       } catch (err) {
-        if (lockRef.current.isMounted?.() !== false) {
-          reportFailure(failure, err);
-        }
+        reportFailure(failure, err);
       } finally {
         loadsRef.current.running -= 1;
-        setLoading(false);
+        if (mounted()) setLoading(false);
       }
     };
     const loadData = lockRef.current.loadData;
