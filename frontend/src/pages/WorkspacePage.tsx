@@ -24,6 +24,7 @@ import {
   workspaceCacheContents,
 } from "@/api/queries/useWorkspace";
 import { queryKeys } from "@/api/queryKeys";
+import type { JobDetail } from "@/api/types";
 import {
   fetchColumns,
   fetchConfig,
@@ -62,12 +63,16 @@ import {
 } from "@/hooks/useConfigWritePending";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { type UseJobIdParamResult, useJobIdParam } from "@/hooks/useJobIdParam";
+import { isTerminalStatus } from "@/hooks/useJobProgress";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useOpenWorkspace } from "@/hooks/useOpenWorkspace";
 import { useShownContents } from "@/hooks/useShownContents";
 import { useTuneRefusal } from "@/hooks/useTuneRefusal";
-import { useWorkspaceLock } from "@/hooks/useWorkspaceLock";
+import {
+  useWorkspaceLock,
+  type WorkspaceReturn,
+} from "@/hooks/useWorkspaceLock";
 import { WorkspaceLockProvider } from "@/hooks/workspaceLockContext";
 import {
   isRefitRunning,
@@ -108,6 +113,7 @@ function WorkspaceOpening() {
   const { opened, reopen } = useOpenWorkspace();
   const firstStatus = useRef<WorkspaceStatus | null>(null);
   const lastToldJob = useRef<string | null>(null);
+  const lastReturn = useRef<WorkspaceReturn | null>(null);
   if (opened) firstStatus.current ??= opened.status;
   const selection = useJobIdParam({
     fallbackJobId: firstStatus.current?.current_job_id,
@@ -134,6 +140,7 @@ function WorkspaceOpening() {
       openingStatus={opened.status}
       selection={selection}
       lastToldJob={lastToldJob}
+      lastReturn={lastReturn}
       reopen={reopenWorkspace}
     />
   );
@@ -143,11 +150,13 @@ function Workspace({
   openingStatus,
   selection,
   lastToldJob,
+  lastReturn,
   reopen,
 }: {
   openingStatus: WorkspaceStatus;
   selection: UseJobIdParamResult;
   lastToldJob: { current: string | null };
+  lastReturn: { current: WorkspaceReturn | null };
   reopen: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -197,6 +206,7 @@ function Workspace({
     useCallback((status) => prepareUnlockRef.current(status), []),
     observeStatus,
     loadStatusFloor.current,
+    lastReturn,
   );
   const workspaceStatus = lock.status ?? openingStatus;
   const running = lock.training;
@@ -621,7 +631,7 @@ function Workspace({
           async (config) => {
             sent = config;
             const warn = () => {
-              if (warning !== undefined && isMounted()) {
+              if (warning !== undefined) {
                 toast.warning(
                   `Using last saved config for this run — live config unavailable (${warning})`,
                 );
@@ -721,9 +731,13 @@ function Workspace({
       currentJobId !== null && currentJobId === skipFirstNoticeFor.current;
     skipFirstNoticeFor.current = null;
     if (skip) return;
-    lastToldJob.current = currentJobId;
+    // An unconfirmed cancel can report an end while the job still runs.
+    const job = currentJobId
+      ? queryClient.getQueryData<JobDetail>(queryKeys.job(currentJobId))
+      : undefined;
+    if (isTerminalStatus(job?.status)) lastToldJob.current = currentJobId;
     notify("LizyStudio", "Job completed");
-  }, [currentJobId, lastToldJob, notify, recheck]);
+  }, [currentJobId, lastToldJob, notify, queryClient, recheck]);
 
   const handleJobStarted = useCallback(
     (childJobId: string) => {

@@ -370,8 +370,11 @@ export function useModelPanelData({
         const unusedPaths = await replaceConfig(async () => {
           const result = await (importConfig ?? uploadConfig)(file);
           const unusedPaths = unusedTunePaths(result.validation_errors);
-          if (isMounted?.() === false) return unusedPaths;
           const answered = answeredConfig(result);
+          if (isMounted?.() === false) {
+            if (answered !== null) showConfig(answered, "answer");
+            return unusedPaths;
+          }
           invalidateValidation();
           setErrors(result.validation_errors);
           // P-0131: the answer has the stored view, so nothing is read again.

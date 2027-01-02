@@ -134,8 +134,8 @@ export function useDataLoad({
   ) => {
     if (loadsRef.current.running > 0 || loadingIsOff()) return;
     const perform = async () => {
-      if (lockRef.current.dataLocked) return;
       const mounted = () => lockRef.current.isMounted?.() !== false;
+      if (mounted() && lockRef.current.dataLocked) return;
       keptRef.current = false;
       loadsRef.current.begun += 1;
       loadsRef.current.running += 1;

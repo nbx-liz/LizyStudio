@@ -32,6 +32,11 @@ interface Floor {
   launched: boolean;
 }
 
+export interface WorkspaceReturn {
+  event: string;
+  time: number;
+}
+
 /**
  * P-0129: the Workspace lock as the server sees it.
  *
@@ -48,6 +53,7 @@ export function useWorkspaceLock(
   prepareUnlock: (status: WorkspaceStatus) => Promise<(() => void) | undefined>,
   observeStatus?: (status: WorkspaceStatus) => void,
   alignmentFloor = 0,
+  sharedLastReturn?: { current: WorkspaceReturn | null },
 ) {
   const [floor, setFloor] = useState<Floor>(() => ({
     request: lastStatusRequest(),
@@ -67,7 +73,8 @@ export function useWorkspaceLock(
   const lockedRef = useRef(true);
   const returnFloor = useRef<number | null>(null);
   const leftSinceReturn = useRef(false);
-  const lastReturn = useRef<{ event: string; time: number } | null>(null);
+  const localLastReturn = useRef<WorkspaceReturn | null>(null);
+  const lastReturn = sharedLastReturn ?? localLastReturn;
   /** Counts every sign of another job; the job may have ended since. */
   const rivalsRef = useRef(0);
   const receiveStatus = useCallback(
@@ -127,6 +134,8 @@ export function useWorkspaceLock(
   const askAfterNow = useCallback(() => {
     const request = lastStatusRequest();
     if (mounted.current) {
+      // A return can ask for a newer answer during this check.
+      leftSinceReturn.current = true;
       returnFloor.current = request;
       void refetch();
     }
@@ -166,7 +175,7 @@ export function useWorkspaceLock(
       window.removeEventListener("blur", onLeave);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refetch]);
+  }, [lastReturn, refetch]);
 
   const holdUntilNextAnswer = useCallback(
     (launched: boolean) => {

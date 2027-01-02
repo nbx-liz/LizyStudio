@@ -1,4 +1,5 @@
 /** P-0143: late answers, Workspace returns and the end of a data handover. */
+import { onlineManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -10,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { STATUS_POLL_MS } from "@/api/queries";
+import { workspaceCacheContents } from "@/api/queries/useWorkspace";
 import { queryKeys } from "@/api/queryKeys";
 import {
   fetchColumns,
@@ -23,6 +25,7 @@ import { page } from "@/test/replacementMocks";
 import {
   BASE,
   button,
+  folds,
   freshPageForEachTest,
   mountWorkspaceRoutes,
   openTab,
@@ -144,10 +147,10 @@ async function pickTarget() {
   await waitFor(() => expect(target()).toBeEnabled());
 }
 
-function importYaml() {
+function importYaml(data: Record<string, unknown> = BASE.data) {
   const input = document.querySelector('input[type="file"][accept*="yaml"]');
   if (!input) throw new Error("Config import is missing");
-  const config = { ...BASE, split: { ...BASE.split, n_splits: 7 } };
+  const config = { ...BASE, data, split: { ...BASE.split, n_splits: 7 } };
   fireEvent.change(input, {
     target: { files: [new File([JSON.stringify(config)], "config.yaml")] },
   });
@@ -314,10 +317,9 @@ it.each([
 );
 
 it.each(["success", "warning"] as const)(
-  "tells the user about a departed import's %s without updating the cache",
+  "tells the user about a departed import's %s and the cache takes the answer",
   async (outcome) => {
     await open();
-    const cached = queryClient().getQueryData(queryKeys.config());
     const unused = "tuning.model_params";
     if (outcome === "warning") {
       server.importWarnings = [
@@ -337,7 +339,9 @@ it.each(["success", "warning"] as const)(
           ? { success: ["Config imported"] }
           : { warning: [`Config imported. Not used: ${unused}`] },
       );
-      expect(queryClient().getQueryData(queryKeys.config())).toBe(cached);
+      expect(queryClient().getQueryData(queryKeys.config())).toEqual(
+        server.config,
+      );
       expect(calls()).toEqual(["import"]);
     } finally {
       release();
@@ -845,4 +849,315 @@ it("finds a replacement during preview after the load answer", async () => {
   expect(server.statusReads).toBe(reads + 3);
   expect(calls()).toEqual(["load"]);
   expectToasts({ success: [loaded], info: [notice] });
+});
+
+it("keeps an import answered after a return in the next edit", async () => {
+  // A selected target would also trigger the Data panel's CV sync.
+  const data = { ...BASE.data, target: null };
+  server.config = { ...BASE, data };
+  await open();
+  const release = hold("import");
+  try {
+    importYaml(data);
+    await waitFor(() => expect(calls()).toEqual(["import"]));
+    go("Jobs");
+    go("Workspace");
+    await ready();
+    await act(async () => release());
+
+    const kept = await waitFor(() => expect(folds()).toHaveValue("7"), {
+      timeout: 1000,
+    })
+      .then(() => true)
+      .catch(() => false);
+    expect(kept, "P-0143: an import answered after a return is kept").toBe(
+      true,
+    );
+    await savedEdit("45", 2);
+    await settle();
+    expect(calls()).toEqual(["import", "PUT /config"]);
+    expect(server.sent[1].body).toMatchObject({
+      model: { params: { num_leaves: 45 } },
+      split: { n_splits: 7 },
+    });
+    expectToasts({ success: ["Config imported"] });
+  } finally {
+    release();
+  }
+});
+
+it("drops a departed load when its edit is refused as replaced", async () => {
+  await open();
+  const release = hold("PUT /config");
+  try {
+    edit("45");
+    load();
+    await waitFor(() => expect(calls()).toEqual(["PUT /config"]));
+    go("Jobs");
+    replaceData();
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(calls()).toEqual(["PUT /config"]);
+    expectToasts();
+    expect(server.dataPath).toBe("/other.csv");
+  } finally {
+    release();
+  }
+});
+
+it("sends a departed load once the job that locked the page has ended", async () => {
+  await open();
+  const release = hold("write answer");
+  try {
+    edit("45");
+    load();
+    await waitFor(() =>
+      expect(server.config).toMatchObject({
+        model: { params: { num_leaves: 45 } },
+      }),
+    );
+    expect(calls()).toEqual(["PUT /config"]);
+    server.active = RUNNING;
+    await returnBy();
+    expect(await screen.findByTestId("running-info-bar")).toBeVisible();
+    go("Jobs");
+    server.active = null;
+    server.jobs.job_other = makeJob({ job_id: "job_other" });
+    await act(async () => release());
+    await waitFor(() => expectToasts({ success: [loaded] }));
+    expect(calls()).toEqual(["PUT /config", "load"]);
+    expect(server.dataPath).toBe("/own.csv");
+  } finally {
+    release();
+  }
+});
+
+it.each(["succeeds", "fails validation"] as const)(
+  "warns about the saved config when a departed Fit %s",
+  async (outcome) => {
+    await open();
+    const reads = server.configReads;
+    server.configReadsToFail = 1;
+    const refused = outcome === "fails validation";
+    if (refused) server.refusal = [N_SPLITS_ERROR];
+    const release = hold(refused ? "fit" : "fit answer");
+    try {
+      fireEvent.click(button("Fit"));
+      await waitFor(() => expect(calls()).toEqual(["fit"]));
+      expect(server.configReads).toBe(reads + 1);
+      expect(server.sent[0].body).toBeUndefined();
+      go("Jobs");
+      await act(async () => release());
+      expectToasts({
+        warning: [
+          "Using last saved config for this run — live config unavailable (offline)",
+        ],
+        error: refused ? [`Fit failed: ${N_SPLITS_ERROR.message}`] : [],
+      });
+      expect(calls()).toEqual(["fit"]);
+      expect(server.configReads).toBe(reads + 1);
+    } finally {
+      release();
+    }
+  },
+);
+
+it("checks a return while the post-load status answer is pending", async () => {
+  await open();
+  const reads = server.statusReads;
+  const release = hold("status answer");
+  try {
+    load();
+    await expectHandover();
+    expect(server.statusReads).toBe(reads + 1);
+    replaceData();
+    await returnBy();
+    await act(async () => release());
+    expect(
+      await screen.findByRole(
+        "cell",
+        { name: "472" },
+        { timeout: STATUS_POLL_MS + 1000 },
+      ),
+    ).toBeVisible();
+    await ready();
+    expect(pathField()).toHaveValue("/other.csv");
+    expect(server.statusReads).toBe(reads + 4);
+    expect(calls()).toEqual(["load"]);
+    expectToasts({ success: [loaded], info: [notice] });
+  } finally {
+    release();
+  }
+});
+
+it("checks for a lost load answer while the query client is offline", async () => {
+  await open();
+  const reads = server.statusReads;
+  const release = hold("load answer");
+  server.loadErrorAfterSave = true;
+  try {
+    load();
+    await waitFor(() => expect(calls()).toEqual(["load"]));
+    onlineManager.setOnline(false);
+    await act(async () => release());
+    await waitFor(() => expect(server.statusReads).toBe(reads + 3));
+    expect(onlineManager.isOnline()).toBe(false);
+    expect(workspaceCacheContents.get(queryClient())).toBe(server.contentsId);
+    expectToasts({
+      error: ["Failed to load data: Connection lost"],
+      info: [notice],
+    });
+  } finally {
+    release();
+    onlineManager.setOnline(true);
+  }
+  await expectHandover();
+  expect(server.statusReads).toBe(reads + 3);
+  expect(calls()).toEqual(["load"]);
+  expectToasts({
+    error: ["Failed to load data: Connection lost"],
+    info: [notice],
+  });
+});
+
+it("counts focus and visibility as one return across a reopening", async () => {
+  await open();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const reads = server.statusReads;
+  replaceData();
+  await returnBy("visibilitychange");
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  await ready();
+  expect(server.statusReads).toBe(reads + 3);
+  await returnBy("focus");
+  expect(server.statusReads).toBe(reads + 3);
+  expect(calls()).toEqual([]);
+  expectToasts({ info: [notice] });
+});
+
+function watchNotifications() {
+  const notification = vi.fn(function Notification() {});
+  vi.stubGlobal(
+    "Notification",
+    Object.assign(notification, { permission: "granted" }),
+  );
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  return notification;
+}
+
+async function finishJob(jobId: string) {
+  server.active = null;
+  server.jobs[jobId] = makeJob({ job_id: jobId });
+  await act(async () => {
+    await queryClient().invalidateQueries({ queryKey: queryKeys.job(jobId) });
+  });
+}
+
+it("reports the real end after an unconfirmed Cancel and a reopening", async () => {
+  const notification = watchNotifications();
+  server.active = RUNNING;
+  server.cancelFails = true;
+  mountWorkspaceRoutes("/?job_id=job_other");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /^Cancel$/ }));
+  await user.click(await screen.findByRole("button", { name: /Yes, Cancel/ }));
+  await waitFor(() => expect(notification).toHaveBeenCalledTimes(1));
+  expect(server.cancels).toBe(1);
+  expect(server.active).toEqual(RUNNING);
+  expectToasts({ error: ["Failed to cancel job"] });
+
+  replaceData();
+  await returnBy();
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  expect(await results().findByText("Running")).toBeVisible();
+  expect(notification).toHaveBeenCalledTimes(1);
+
+  await finishJob("job_other");
+  await waitFor(() => expect(notification).toHaveBeenCalledTimes(2));
+  expect(server.cancels).toBe(1);
+  expect(calls()).toEqual([]);
+  expectToasts({ error: ["Failed to cancel job"], info: [notice] });
+});
+
+it("reports the end of a second job launched after a reopening", async () => {
+  const notification = watchNotifications();
+  await open("/?job_id=job_tuned");
+  expect(notification).toHaveBeenCalledTimes(1);
+  replaceData();
+  await returnBy();
+  expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+  await ready();
+  expect(notification).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(button("Fit"));
+  expect(await results().findByText("Running")).toBeVisible();
+  expect(server.active?.job_id).toBe("job_mine");
+  expect(notification).toHaveBeenCalledTimes(1);
+  await finishJob("job_mine");
+  await waitFor(() => expect(notification).toHaveBeenCalledTimes(2));
+  expect(calls()).toEqual(["fit"]);
+  expectToasts({ info: [notice] });
+});
+
+it("blocks both launch shortcuts while the handover cache has no name", async () => {
+  await open();
+  const reads = page.snapshotReads;
+  let release = () => {};
+  page.slowSnapshot = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    load();
+    await waitFor(() => expect(page.snapshotReads).toBe(reads + 1));
+    expect(workspaceCacheContents.has(queryClient())).toBe(false);
+    expect(pathField()).toBeDisabled();
+    expect(calls()).toEqual(["load"]);
+    const region = screen.getByRole("region", { name: "Data region" });
+    region.focus();
+    for (const shiftKey of [false, true]) {
+      expect(
+        fireEvent.keyDown(region, { key: "Enter", ctrlKey: true, shiftKey }),
+      ).toBe(false);
+    }
+    await settle();
+    expect(calls()).toEqual(["load"]);
+    expectToasts();
+  } finally {
+    page.slowSnapshot = null;
+    await act(async () => release());
+  }
+  await expectHandover();
+  await settle();
+  expect(page.snapshotReads).toBe(reads + 1);
+  expect(calls()).toEqual(["load"]);
+  expectToasts({ success: [loaded] });
+});
+
+it("drops a departed load after a saved edit when other contents are opened", async () => {
+  await open();
+  const release = hold("write answer");
+  try {
+    edit("45");
+    load();
+    await waitFor(() =>
+      expect(server.config).toMatchObject({
+        model: { params: { num_leaves: 45 } },
+      }),
+    );
+    expect(calls()).toEqual(["PUT /config"]);
+    go("Jobs");
+    replaceData();
+    go("Workspace");
+    expect(await screen.findByRole("cell", { name: "472" })).toBeVisible();
+    await ready();
+    await act(async () => release());
+    await settle();
+    expect(calls()).toEqual(["PUT /config"]);
+    expect(server.dataPath).toBe("/other.csv");
+    expectToasts();
+  } finally {
+    release();
+  }
 });

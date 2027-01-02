@@ -46,9 +46,9 @@ export function useShownContents(initialId: string, reopen: () => void) {
       try {
         return await request(shown.current);
       } catch (err) {
-        if (mounted.current && isWorkspaceReplaced(err)) {
+        if (isWorkspaceReplaced(err)) {
           replaced.current = true;
-          reopen();
+          if (mounted.current) reopen();
         }
         throw err;
       }

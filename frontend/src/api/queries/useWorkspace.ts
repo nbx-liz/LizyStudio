@@ -266,6 +266,8 @@ export function useWorkspaceStatus(options?: {
           },
         },
       ),
+    // The local server can answer while the browser reports offline.
+    networkMode: "always",
     // Every answer keeps its own object, which carries its request number.
     structuralSharing: false,
     refetchInterval: options?.refetchInterval,
