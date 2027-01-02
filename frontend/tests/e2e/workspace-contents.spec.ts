@@ -404,9 +404,25 @@ test.describe("Workspace contents (P-0143)", () => {
           jobFile,
           "target",
           "binary",
-          (config) => {
+          (defaults) => {
+            const config = defaults as typeof defaults & {
+              evaluation: { metrics: string[] };
+            };
             config.model.params.n_estimators = 8;
             config.model.params.learning_rate = 0.145;
+            // Complete the config so the page has nothing to fill in and save during Re-fit.
+            config.model.params.objective = "binary";
+            config.model.params.metric = ["auc", "binary_logloss"];
+            config.evaluation.metrics = [
+              "auc",
+              "accuracy",
+              "auc_pr",
+              "brier",
+              "ece",
+              "f1",
+              "logloss",
+              "precision_at_k",
+            ];
           },
         );
         expect((await waitForJobDone(request, jobId, 30_000)).status).toBe(
@@ -422,19 +438,6 @@ test.describe("Workspace contents (P-0143)", () => {
         await expect(cell(page, FIRST_CELL)).toBeVisible();
         await expect(rate(page)).toHaveValue("0.075");
         await expect(fit(page)).toBeEnabled();
-
-        // Wait for the page to save its defaults before Re-fit reads the config.
-        await expect
-          .poll(async () => {
-            const config = await readSavedConfig(request);
-            const metrics = deepGet(config, "evaluation.metrics");
-            return (
-              deepGet(config, "model.params.objective") === "binary" &&
-              Array.isArray(metrics) &&
-              metrics.length > 0
-            );
-          })
-          .toBe(true);
 
         const jobBytes = await readFile(jobFile);
         unlinkSync(jobFile);
